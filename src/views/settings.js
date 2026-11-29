@@ -791,6 +791,51 @@ function applyNemotronAvailability() {
 }
 
 // Reuse the same key inputs so switching modes never loses an unsaved key.
+// Set when OpenRouter refused the key during a dictation; cleared once the key
+// is edited, since only a new key can change the answer.
+let polishKeyRejected = false;
+
+let polishStatsVersion = 0;
+async function renderPolishStats() {
+  const note = document.getElementById("polishStats");
+  if (!note) return;
+  const version = ++polishStatsVersion;
+  let stats = null;
+  try {
+    stats = await ipc.invoke("get-polish-stats", 7);
+  } catch (error) {
+    console.warn("Failed to load polish stats:", error);
+  }
+  if (version !== polishStatsVersion) return;
+  const enabled = !!document.getElementById("polishCheck")?.checked;
+  // Past use stays visible after polish is turned off; nothing to say otherwise.
+  note.classList.toggle("hidden", !enabled && !(stats?.sent > 0));
+  note.textContent = window.TypeAloudI18n?.formatPolishStats(stats) ?? "";
+}
+
+// AI polish uses the OpenRouter key whatever engine transcribes, so the row
+// carries its own key field when the engine's key row is not on screen. Both
+// inputs edit the same saved key.
+function renderPolishFields() {
+  const check = document.getElementById("polishCheck");
+  const engineKey = document.getElementById("apiKeyOpenRouter");
+  const polishKey = document.getElementById("polishKeyOpenRouter");
+  if (!check || !engineKey || !polishKey) return;
+  if (document.activeElement !== polishKey) polishKey.value = engineKey.value;
+  const engineKeyShown = providerForSettings(currentSettings) === "openrouter";
+  const key = engineKey.value.trim();
+  // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
+  const problem = !key ? "settings.polish.keyMissing"
+    : polishKeyRejected ? "settings.polish.keyRejected"
+    : !key.startsWith("sk-or-") ? "settings.polish.keyWrongKind" : "";
+  document.getElementById("polishKeyField")?.classList.toggle("hidden", !check.checked || (engineKeyShown && !problem));
+  const note = document.getElementById("polishKeyMissing");
+  if (note) {
+    note.classList.toggle("hidden", !check.checked || !problem);
+    if (problem) note.textContent = translate(problem);
+  }
+}
+
 function toggleProviderFields(providerChoice) {
   const provider = localModelForProvider(providerChoice) ? "local" : providerChoice;
   const isLocal = provider === "local";
@@ -1756,8 +1801,28 @@ function bindEventHandlers() {
   const settingsPage = document.querySelector("#settings-page");
   settingsPage?.addEventListener("change", commitNow);
   for (const id of ["apiKeyOpenRouter", "apiKeyOpenAI"]) {
-    document.getElementById(id)?.addEventListener("input", () => renderEngineCards());
+    document.getElementById(id)?.addEventListener("input", () => {
+      if (id === "apiKeyOpenRouter") polishKeyRejected = false;
+      renderEngineCards();
+      renderPolishFields();
+    });
   }
+  ipc.on("polish-stats-updated", () => void renderPolishStats());
+  ipc.on("polish-key-rejected", () => {
+    polishKeyRejected = true;
+    renderPolishFields();
+  });
+  document.getElementById("polishKeyOpenRouter")?.addEventListener("input", (event) => {
+    polishKeyRejected = false;
+    const engineKey = document.getElementById("apiKeyOpenRouter");
+    if (engineKey) engineKey.value = event.target.value;
+    renderEngineCards();
+    renderPolishFields();
+  });
+  document.getElementById("polishCheck")?.addEventListener("change", () => {
+    renderPolishFields();
+    void renderPolishStats();
+  });
   settingsPage?.addEventListener("input", (event) => {
     // Selects and checkboxes already fired `change`; only free text needs the
     // debounce, and re-committing on every keystroke would rewrite the config
@@ -2257,7 +2322,9 @@ async function loadSettings() {
     toggleProviderFields(providerSelect?.value || providerChoice);
 
     if (apiKeyOpenRouter) {
-      apiKeyOpenRouter.value = apiKeys.apiKeyOpenRouter || apiKeys.apiKey || "";
+      // Never the legacy `apiKey` mirror: it can still hold a removed provider's
+      // key (Groq), which autosave would then store as the OpenRouter key.
+      apiKeyOpenRouter.value = apiKeys.apiKeyOpenRouter || "";
     }
     if (apiKeyOpenAI) {
       apiKeyOpenAI.value = apiKeys.apiKeyOpenAI || "";
@@ -2288,6 +2355,12 @@ async function loadSettings() {
     if (removeFillerWordsCheck) {
       removeFillerWordsCheck.checked = currentSettings.removeFillerWords !== false;
     }
+    const polishCheck = document.getElementById("polishCheck");
+    if (polishCheck) {
+      polishCheck.checked = currentSettings.polishEnabled === true;
+    }
+    renderPolishFields();
+    void renderPolishStats();
     const usageStatsCheck = document.getElementById("usageStatsCheck");
     if (usageStatsCheck) {
       usageStatsCheck.checked = currentSettings.usageStats !== false;
@@ -2515,6 +2588,8 @@ async function persistSettings(intent = null) {
         ?? currentSettings.mergeSpelledLetters !== false,
       removeFillerWords: document.getElementById("removeFillerWordsCheck")?.checked
         ?? currentSettings.removeFillerWords !== false,
+      polishEnabled: document.getElementById("polishCheck")?.checked
+        ?? currentSettings.polishEnabled === true,
       usageStats: document.getElementById("usageStatsCheck")?.checked
         ?? currentSettings.usageStats !== false,
       provider: target.provider,
@@ -2528,6 +2603,7 @@ async function persistSettings(intent = null) {
     if (saved === false) throw new Error(translate("settings.saveError"));
     currentSettings = { ...currentSettings, ...settings };
     toggleProviderFields(document.getElementById("providerSelect")?.value || providerForSettings(currentSettings));
+    renderPolishFields();
     if (intent) {
       engineActivationMessage = "";
     }

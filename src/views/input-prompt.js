@@ -41,6 +41,9 @@ const REMAINDER_VAD_TIMEOUT_MS = 1500;
 // for IPC delivery without imposing one deadline on a multi-chunk recording.
 const TRANSCRIPTION_STAGE_TIMEOUT_MS = 450000;
 const HISTORY_STAGE_TIMEOUT_MS = 5000;
+// Recording the assembled dictation includes AI polish, which may wait up to
+// 6 s for the model (polish::timeout_for) before falling back.
+const ASSEMBLED_HISTORY_TIMEOUT_MS = HISTORY_STAGE_TIMEOUT_MS + 6000;
 // A hold recording this long shows the double-tap tip, a few times at most and
 // never again once the user has locked a recording.
 const LOCK_TIP_AFTER_MS = 30000;
@@ -395,6 +398,8 @@ class VoiceInputPrompt {
     this.cancelInProgress = false;
     this.cancelGateToken = null;
     this.transcriptionInProgressCount = 0;
+    // Set while the finished transcript is out for AI polish (polish.rs).
+    this.isPolishing = false;
     this.activeTranscriptionSessionIds = new Set();
     this.cancelledTranscriptionSessionIds = new Set();
     this.localTranscriptionTail = Promise.resolve();
@@ -503,6 +508,14 @@ class VoiceInputPrompt {
   }
 
   setupEventListeners() {
+    // The backend finished transcribing and sent the text to AI polish; the
+    // wait that remains is the model's, so say so instead of "Transcribing".
+    ipc.on("transcription-polishing", () => {
+      if (this.transcriptionInProgressCount === 0) return;
+      this.isPolishing = true;
+      this.updateStatusText();
+    });
+
     // Qwen emits preview text while decoding after release; Nemotron emits it
     // during recording. Preview text is never inserted. The selected engine's
     // authoritative final replaces it before insertion and history storage.
@@ -926,7 +939,7 @@ class VoiceInputPrompt {
     }
 
     if (this.transcriptionInProgressCount > 0) {
-      this.statusText.textContent = t("inputPrompt.transcribing");
+      this.statusText.textContent = t(this.isPolishing ? "inputPrompt.polishing" : "inputPrompt.transcribing");
       this.statusText.style.color = "";
       return;
     }
@@ -2266,7 +2279,7 @@ class VoiceInputPrompt {
     }
     try {
       const recorded = recordingSession ? await this.waitForSessionStage(recordingSession, "history",
-        () => ipc.invoke("record-assembled-transcription", text), HISTORY_STAGE_TIMEOUT_MS) :
+        () => ipc.invoke("record-assembled-transcription", text), ASSEMBLED_HISTORY_TIMEOUT_MS) :
         await ipc.invoke("record-assembled-transcription", text);
       return typeof recorded === "string" ? recorded : text;
     } catch (error) {
@@ -3255,6 +3268,7 @@ class VoiceInputPrompt {
     let terminalState = "completed";
 
     this.transcriptionInProgressCount += 1;
+    this.isPolishing = false;
     this.activeTranscriptionSessionIds.add(sessionId);
     this.updateStatusText();
     try {
@@ -3512,6 +3526,7 @@ class VoiceInputPrompt {
       this.cancelledTranscriptionSessionIds.delete(sessionId);
       this.activeTranscriptionSessionIds.delete(sessionId);
       this.transcriptionInProgressCount = Math.max(0, this.transcriptionInProgressCount - 1);
+      if (this.transcriptionInProgressCount === 0) this.isPolishing = false;
       recordingSession.lifecycle.processingFinished = true;
       if ((recordingSession.lifecycle.state !== "ready" || terminalState !== "completed") &&
         !["completed", "cancelled", "failed"].includes(recordingSession.lifecycle.state)) {

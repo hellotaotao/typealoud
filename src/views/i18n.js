@@ -322,6 +322,8 @@
           noSpeech: "No speech detected",
           captureIncomplete: "Recording incomplete. The part that was recorded is saved and can be re-transcribed.",
         },
+        showOriginalTitle: "Show the text before AI polish",
+        showPolishedTitle: "Show the polished text",
         copyTitle: "Copy text",
         deleteTitle: "Delete",
         playTitle: "Play recording (debug)",
@@ -403,6 +405,18 @@
             "Qwen detects the language automatically and does not use this setting.",
           groupCommon: "Common",
           groupAll: "All languages",
+        },
+        polish: {
+          title: "AI polish",
+          description: "After transcribing, a language model fixes self-corrections (\"three, no, four\" → \"four\"), drops verbal tics and repairs punctuation. Everything else stays word for word.",
+          privacy: "Sends the transcribed text, never the audio, to OpenRouter with your key; OpenRouter passes it to OpenAI with zero data retention. If it fails or takes too long, the original text is inserted. History keeps the original.",
+          keyMissing: "Needs an OpenRouter API key. Polishing an hour of dictation costs about one or two US cents.",
+          keyWrongKind: "This does not look like an OpenRouter key (they start with sk-or-). Polish will not work with it.",
+          keyRejected: "OpenRouter refused this key (wrong, revoked or out of credit), so dictations were inserted without polish.",
+          homeTitle: "AI polish",
+          statsSummary: "Last 7 days: polished {sent} times, {changed} of them changed the text. OpenRouter charged {cost}.",
+          statsTimedOut: "{count} more timed out; anything charged for those is not counted.",
+          statsNone: "Nothing polished in the last 7 days yet.",
         },
         removeFillerWords: {
           title: "Remove filler words",
@@ -648,6 +662,7 @@
         cancelled: "Cancelled",
         processing: "Processing...",
         transcribing: "Transcribing audio...",
+        polishing: "Polishing...",
         recordingWithDuration: "Recording {duration}",
         transcribingCount: "Transcribing ({count})",
         inserting: "Inserting...",
@@ -998,6 +1013,8 @@
           noSpeech: "未检测到语音",
           captureIncomplete: "录音不完整，已保存录到的部分，可以重新转写。",
         },
+        showOriginalTitle: "换回润色前的原文",
+        showPolishedTitle: "显示润色后的文字",
         copyTitle: "复制文本",
         deleteTitle: "删除",
         playTitle: "播放录音（调试）",
@@ -1079,6 +1096,18 @@
             "Qwen 会自动识别语言，用不上这项设置。",
           groupCommon: "常用",
           groupAll: "全部语言",
+        },
+        polish: {
+          title: "AI 润色",
+          description: "转写完由大模型整理一遍：说错了自己改口的地方（「三点，不对，四点」→「四点」）、口头禅和重复去掉，标点补齐。其余的字一个不改。",
+          privacy: "会把转写出来的文字（不是录音）用你的 key 发给 OpenRouter，再由它转给 OpenAI 处理，要求零保留。失败或太慢时直接插入原文，History 里也留着原文。",
+          keyMissing: "需要一个 OpenRouter API key。润色一小时的口述大约花一两美分。",
+          keyWrongKind: "这不像 OpenRouter 的 key（应该以 sk-or- 开头），用它润色不了。",
+          keyRejected: "OpenRouter 拒绝了这个 key（填错了、已作废或余额不足），刚才的口述都没有润色，直接插入了原文。",
+          homeTitle: "AI 润色",
+          statsSummary: "过去 7 天：润色 {sent} 次，其中 {changed} 次改了文字。OpenRouter 实际扣费 {cost}。",
+          statsTimedOut: "另有 {count} 次超时，这几次如果扣了费，没算进去。",
+          statsNone: "过去 7 天还没有润色过。",
         },
         removeFillerWords: {
           title: "去掉语气词",
@@ -1319,6 +1348,7 @@
         cancelled: "已取消",
         processing: "处理中...",
         transcribing: "正在转写...",
+        polishing: "整理中...",
         recordingWithDuration: "录音中 {duration}",
         transcribingCount: "转写中（{count}）",
         inserting: "正在输入文字...",
@@ -1483,8 +1513,23 @@
     return key ? t(`activity.retryErrors.${key}`) : reason;
   }
 
+  // One line for a get_polish_stats tally. Costs are tiny, so small amounts
+  // keep four decimals instead of rounding to $0.00.
+  function formatPolishStats(stats) {
+    if (!stats || !(stats.sent > 0)) return t("settings.polish.statsNone");
+    const cost = Number(stats.cost) || 0;
+    const money = cost === 0 ? "$0"
+      : cost < 0.0001 ? "< $0.0001"
+      : cost < 0.01 ? "$" + cost.toFixed(4)
+      : "$" + cost.toFixed(2);
+    let line = t("settings.polish.statsSummary", { sent: stats.sent, changed: stats.changed || 0, cost: money });
+    if (stats.timedOut > 0) line += " " + t("settings.polish.statsTimedOut", { count: stats.timedOut });
+    return line;
+  }
+
   window.TypeAloudI18n = {
     localizeRetryError,
+    formatPolishStats,
     initI18n,
     setLanguage,
     getLanguage,

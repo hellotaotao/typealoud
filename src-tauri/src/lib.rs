@@ -15,6 +15,8 @@ mod native_capture;
 mod nemotron_asr;
 mod scrub;
 mod platform;
+mod polish;
+mod polish_stats;
 mod prompt_visibility;
 // The Windows binary test harness carries the application's common-controls
 // manifest; the library unit-test executable does not. Never ship the fixture.
@@ -282,6 +284,7 @@ pub fn run() {
       commands::cleanup_microphone,
       commands::cancel_transcription,
       commands::record_assembled_transcription,
+      commands::get_polish_stats,
       commands::save_recovered_transcription,
       commands::start_live_transcription,
       commands::push_live_audio,

@@ -1042,8 +1042,89 @@ fn prepare_final_transcription(raw: &str) -> String {
   crate::terms::Terms::new(&crate::dictionary::terms(&dictionary)).correct(&text)
 }
 
-fn record_successful_transcription(
+// AI polish of a finished, formatted transcript (polish.rs). Returns the text
+// to insert and, when polish changed it, the text it replaced, which History
+// keeps so the user can switch back. Never fails: every problem falls back to
+// the unpolished text. Logs carry counts and reasons, never text.
+async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: String) -> (String, Option<String>) {
+  use crate::polish_stats::Outcome;
+  let tally = |outcome: Outcome, cost: Option<f64>| {
+    crate::polish_stats::record(outcome, cost);
+    let _ = app.emit("polish-stats-updated", ());
+  };
+  let config = match settings::read_config() {
+    Ok(config) => config,
+    Err(_) => return (text, None),
+  };
+  let api_key = config.api_key_openrouter.trim();
+  if !config.polish_enabled || api_key.is_empty() {
+    return (text, None);
+  }
+  let chars = text.chars().count();
+  let terms = crate::dictionary::terms(&config.dictionary);
+  if let Err(skip) = crate::polish::should_polish(&text, &terms) {
+    log::info!("polish: skipped reason={} chars={chars}", skip.label());
+    tally(Outcome::Skipped, None);
+    return (text, None);
+  }
+  let _ = app.emit("transcription-polishing", ());
+  let started = std::time::Instant::now();
+  let limit = crate::polish::timeout_for(&text);
+  let answer = match tokio::time::timeout(limit, crate::polish::request(client, api_key, &text, &terms)).await {
+    Ok(Ok(answer)) => answer,
+    Ok(Err(error)) => {
+      // A bad key fails every dictation the same way; tell Settings so the
+      // user is not left believing polish works.
+      if let Some(rejected) = error.downcast_ref::<crate::polish::KeyRejected>() {
+        let _ = app.emit("polish-key-rejected", rejected.0.as_u16());
+      }
+      log::warn!("polish: failed chars={chars} ms={} error={error:#}", started.elapsed().as_millis());
+      tally(Outcome::Failed, None);
+      return (text, None);
+    }
+    Err(_) => {
+      log::warn!("polish: timed out chars={chars} limit_ms={}", limit.as_millis());
+      tally(Outcome::TimedOut, None);
+      return (text, None);
+    }
+  };
+  let polished = match crate::polish::accept(&text, &answer.text) {
+    Ok(polished) => polished,
+    Err(reason) => {
+      log::warn!("polish: rejected reason={reason} chars={chars} answer_chars={}", answer.text.chars().count());
+      tally(Outcome::Rejected, answer.cost);
+      return (text, None);
+    }
+  };
+  // The model may undo a spelling the user asked for, so the dictionary's
+  // rules and terms get the last word again.
+  let polished = crate::terms::Terms::new(&crate::dictionary::terms(&config.dictionary)).correct(
+    &crate::dictionary::apply_replacements(&polished, &crate::dictionary::replacements(&config.dictionary)),
+  );
+  log::info!(
+    "polish: done chars={chars} out_chars={} ms={} changed={} cost={:?}",
+    polished.chars().count(),
+    started.elapsed().as_millis(),
+    polished != text,
+    answer.cost,
+  );
+  tally(if polished == text { Outcome::Unchanged } else { Outcome::Changed }, answer.cost);
+  if polished == text {
+    (text, None)
+  } else {
+    (polished, Some(text))
+  }
+}
+
+/// AI polish over the last `days` local days, for Settings and Home.
+#[tauri::command]
+pub fn get_polish_stats(days: Option<i64>) -> crate::polish_stats::Tally {
+  crate::polish_stats::summary(days.unwrap_or(7).clamp(1, 90))
+}
+
+async fn record_successful_transcription(
   app: &AppHandle,
+  client: &reqwest::Client,
   raw: &str,
   failure_id: Option<&str>,
   audio_for_debug: Option<(Vec<u8>, String)>,
@@ -1058,17 +1139,21 @@ fn record_successful_transcription(
   }
   if text.trim().is_empty() {
     if let Some(id) = failure_id {
-      if let Err(error) = history::finish_pending_transcription(id, &text) {
+      if let Err(error) = history::finish_pending_transcription(id, &text, None) {
         log::warn!("failed to record empty retry result: {error:#}");
       }
       let _ = app.emit("activity-updated", ());
     }
     return text;
   }
+  let (text, original) = polish_final_text(app, client, text).await;
   // Resolve a prior failure or append the success in one locked History write.
   let mut debug_entry_id = None;
-  let saved = history::record_transcription(&text, failure_id, || {
-    let entry = activity_entry(&text, true, None);
+  let saved = history::record_transcription(&text, original.as_deref(), failure_id, || {
+    let mut entry = activity_entry(&text, true, None);
+    if let Some(original) = &original {
+      entry["original"] = json!(original);
+    }
     debug_entry_id = entry["id"].as_str().map(str::to_owned);
     entry
   });
@@ -1094,8 +1179,12 @@ fn record_successful_transcription(
 /// text so the inserted string and the history row cannot drift apart, matching
 /// what transcribe_audio returns on the unchunked path.
 #[tauri::command]
-pub fn record_assembled_transcription(app: AppHandle, text: String) -> String {
-  record_successful_transcription(&app, &text, None, None)
+pub async fn record_assembled_transcription(
+  app: AppHandle,
+  state: State<'_, AppState>,
+  text: String,
+) -> Result<String, String> {
+  Ok(record_successful_transcription(&app, &state.http_client, &text, None, None).await)
 }
 
 // Recovery has a strict persistence acknowledgement, unlike the best-effort
@@ -1163,6 +1252,7 @@ pub async fn push_live_audio(request: tauri::ipc::Request<'_>) -> Result<bool, S
 #[tauri::command]
 pub async fn finish_live_transcription(
   app: AppHandle,
+  state: State<'_, AppState>,
   session_id: u64,
   capture_incomplete: Option<bool>,
 ) -> Result<String, String> {
@@ -1172,7 +1262,7 @@ pub async fn finish_live_transcription(
     return Ok(crate::scrub::scrub_transcription(&raw));
   }
   // Nemotron's live session has no retried upload behind it, so no row to resolve.
-  Ok(record_successful_transcription(&app, &raw, None, None))
+  Ok(record_successful_transcription(&app, &state.http_client, &raw, None, None).await)
 }
 
 #[tauri::command]
@@ -1381,10 +1471,11 @@ pub async fn transcribe_audio(
     // diagnosing first-word drop / quality). Never in release.
     Ok(raw) => Ok(record_successful_transcription(
       &app,
+      &state.http_client,
       &raw,
       failure_id.as_deref(),
       audio_for_recovery.filter(|_| cfg!(debug_assertions)).map(|audio| (audio, mime.clone())),
-    )),
+    ).await),
     Err(error) => {
       if is_cancellation_error(&error) {
         return Err("TRANSCRIPTION_CANCELLED".into());
@@ -2457,8 +2548,13 @@ pub async fn retranscribe_pending(
     }
   };
   let text = prepare_final_transcription(&raw);
+  let (text, original) = if text.trim().is_empty() {
+    (text, None)
+  } else {
+    polish_final_text(&app, &state.http_client, text).await
+  };
 
-  if !history::finish_pending_transcription(&id, &text).map_err(|error| {
+  if !history::finish_pending_transcription(&id, &text, original.as_deref()).map_err(|error| {
     log::warn!("failed to save retry result: {error:#}");
     RetryError::ResultSave.code().to_owned()
   })? {

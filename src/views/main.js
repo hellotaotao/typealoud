@@ -197,6 +197,10 @@ function bindEvents() {
     if (onboardingVisible()) void obRefreshMicState();
   });
 
+  ipc.on("polish-stats-updated", () => {
+    void renderPolishCard();
+  });
+
   ipc.on("activity-updated", async () => {
     if (onboardingVisible() && obCurrent === "practice") {
       obPracticeActivity = true;
@@ -923,7 +927,43 @@ function closeEngineMenu(event) {
   renderEngineCard();
 }
 
+// Home's AI polish card: the last 7 days of use and what OpenRouter charged.
+// Shown only while polish is on; Settings carries the same line.
+let polishCardVersion = 0;
+async function renderPolishCard() {
+  const card = document.getElementById("polish-card");
+  if (!card) return;
+  const version = ++polishCardVersion;
+  if (!cachedSettings?.polishEnabled) {
+    card.classList.add("hidden");
+    return;
+  }
+  let stats = null;
+  try {
+    stats = await ipc.invoke("get-polish-stats", 7);
+  } catch (error) {
+    console.warn("Failed to load polish stats:", error);
+  }
+  if (version !== polishCardVersion) return;
+  const row = document.createElement("div");
+  row.className = "engine-row";
+  const header = document.createElement("div");
+  header.className = "engine-header";
+  header.appendChild(makeIcon("auto_awesome"));
+  const title = document.createElement("div");
+  title.className = "engine-title";
+  title.textContent = t("settings.polish.homeTitle");
+  header.appendChild(title);
+  row.appendChild(header);
+  const line = document.createElement("div");
+  line.className = "engine-sub";
+  line.textContent = window.TypeAloudI18n.formatPolishStats(stats);
+  card.replaceChildren(row, line);
+  card.classList.remove("hidden");
+}
+
 function renderEngineCard() {
+  void renderPolishCard();
   const card = document.getElementById("engine-card");
   if (!card) {
     return;
@@ -2224,9 +2264,16 @@ function activityDisplayText(activity) {
 // Rows the user opened to read in full. Kept by id because every
 // "activity-updated" rebuilds the list, which would otherwise fold them again.
 const expandedActivityIds = new Set();
+// Polished rows the user switched back to the text before AI polish.
+const originalShownIds = new Set();
 
 function buildActivityRow(activity) {
-  const rawText = activityDisplayText(activity);
+  // A polished row keeps the transcript it replaced, the user's only remedy
+  // when polish got something wrong.
+  const original = activity.pending !== true && activity.success !== false
+    && typeof activity.original === "string" && activity.original.trim() ? activity.original : null;
+  const showOriginal = !!original && originalShownIds.has(activity.id);
+  const rawText = showOriginal ? original : activityDisplayText(activity);
   // A hung local decode that the input-prompt saved for recovery: no text yet,
   // just a stored clip the user can re-transcribe (see retranscribe_pending).
   const isPending = activity.pending === true;
@@ -2309,6 +2356,22 @@ function buildActivityRow(activity) {
     retryBtn.addEventListener("click", () => retranscribePending(activity.id, retryBtn));
     actions.appendChild(retryBtn);
   } else {
+    if (original) {
+      const originalBtn = document.createElement("button");
+      originalBtn.className = "icon-btn";
+      originalBtn.type = "button";
+      const label = t(showOriginal ? "activity.showPolishedTitle" : "activity.showOriginalTitle");
+      originalBtn.title = label;
+      originalBtn.setAttribute("aria-label", label);
+      originalBtn.setAttribute("aria-pressed", String(showOriginal));
+      originalBtn.appendChild(makeIcon(showOriginal ? "auto_awesome" : "undo"));
+      originalBtn.addEventListener("click", () => {
+        if (showOriginal) originalShownIds.delete(activity.id);
+        else originalShownIds.add(activity.id);
+        item.replaceWith(buildActivityRow(activity));
+      });
+      actions.appendChild(originalBtn);
+    }
     const copyBtn = document.createElement("button");
     copyBtn.className = "icon-btn";
     copyBtn.type = "button";

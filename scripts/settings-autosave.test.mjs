@@ -36,7 +36,7 @@ for (const state of ["absent", "partial", "downloading", "ready"]) {
       providerForSettings: (settings) => settings.provider,
       setSelectValue: (element, value) => { element.value = value; },
       updateModelOptions() {},
-      toggleProviderFields() {},
+      toggleProviderFields() {}, renderPolishFields() {}, renderPolishStats: async () => {},
       renderEngineCards() {},
       renderLocalModelPanel() {},
       inspectedLocalModel: null,

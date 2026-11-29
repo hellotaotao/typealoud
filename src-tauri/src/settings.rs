@@ -107,6 +107,10 @@ pub struct AppConfig {
   pub merge_spelled_letters: bool,
   #[serde(default = "default_remove_filler_words")]
   pub remove_filler_words: bool,
+  /// AI polish of the final text through OpenRouter on the user's own key
+  /// (polish.rs). Off until the user turns it on: it sends text off the machine.
+  #[serde(default)]
+  pub polish_enabled: bool,
   #[serde(default = "default_ui_language")]
   pub ui_language: String,
   #[serde(default = "default_ui_theme")]
@@ -165,6 +169,7 @@ impl Default for AppConfig {
       language: default_language(),
       merge_spelled_letters: default_merge_spelled_letters(),
       remove_filler_words: default_remove_filler_words(),
+      polish_enabled: false,
       ui_language: default_ui_language(),
       ui_theme: default_ui_theme(),
       model: default_model(),
@@ -226,6 +231,7 @@ pub struct SettingsPayload {
   pub language: String,
   pub merge_spelled_letters: bool,
   pub remove_filler_words: bool,
+  pub polish_enabled: bool,
   pub ui_language: String,
   pub ui_theme: String,
   pub model: String,
@@ -293,6 +299,7 @@ impl SettingsPayload {
       language: config.language.clone(),
       merge_spelled_letters: config.merge_spelled_letters,
       remove_filler_words: config.remove_filler_words,
+      polish_enabled: config.polish_enabled,
       ui_language: config.ui_language.clone(),
       ui_theme: config.ui_theme.clone(),
       model: config.model.clone(),

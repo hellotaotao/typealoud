@@ -1,7 +1,7 @@
 # 云端润色
 
 **日期：** 2026-10-13
-**状态：** 中转服务已写好，放在官网仓库 `typealoud-web`（`api/polish.js`、`relay/`），随官网部署；2026-11-21 起经 Vercel AI Gateway 调模型（见"中转服务"一节）。配好存储和 Gateway 付费账户前返回 503；客户端未接入。提示词在该仓库的 `relay/prompt.js`，测试用例在它的 `scripts/polish-eval/`。
+**状态：** 中转服务已写好，放在官网仓库 `typealoud-web`（`api/polish.js`、`relay/`），随官网部署；2026-11-21 起经 Vercel AI Gateway 调模型（见"中转服务"一节）。配好存储和 Gateway 付费账户前返回 503，客户端也还没接它。2026-11-28 起客户端先走另一条路：用户自己的 OpenRouter key 直连 OpenRouter（`openai/gpt-6-luna`，要求零保留、只走 OpenAI），默认关闭，见文末"先走 OpenRouter"一节。提示词在该仓库的 `relay/prompt.js`，测试用例在它的 `scripts/polish-eval/`。
 
 ## 要解决的问题
 
@@ -186,3 +186,15 @@ POST /v1/polish
 ## 这份测试的局限
 
 样本来自一个说话人、一台机器，共 73 条。真实口述取自 History，已经过本地的口头禅清理，所以"嗯、呃"的处理主要靠手写用例覆盖。别人的说话习惯（方言词、不同的口头禅、不同的改口方式）没有覆盖，熟人试用是补这一块的机会。
+
+## 先走 OpenRouter（2026-11-28）
+
+中转服务没开通前，客户端先用用户自己的 OpenRouter key 直连。理由有三条：费用由用户自己付；文字不经过 TypeAloud 的服务器，隐私上最硬；OpenRouter 的转写已经接好了，中转服务却还没在线上测过。代价是只有填了 OpenRouter key 的人能用，所以开关默认关闭。
+
+和上面设计不同的地方：
+
+- 请求从客户端直接发到 `https://openrouter.ai/api/v1/chat/completions`，参数是 `reasoning.effort: "none"` 和 `provider: { zdr: true, data_collection: "deny", only: ["openai"] }`。没有额度和预算这几道闸，花的是用户自己的钱。
+- 提示词复制到了客户端（`src-tauri/src/data/polish-prompt.txt`），并多了一条：用户词典里的词跟着原文一起发（放在用户消息的 `<词典>` 标签里，系统提示词保持不变以便缓存），发音相近、按上下文明显指词典里某个词的地方改成词典写法。原因是本地的术语纠正故意不改普通英文单词（`terms.rs`），"Cloud App"这类错只能靠上下文判断。相应地，跳过规则多一条：句子里有英文词和词典里的词拼写接近但不相同，也发出去。
+- 快速档还没开，要等用真 key 测过 OpenRouter 怎么选 OpenAI 的 priority 档以后再定。
+- 跳过规则、本地校验、超时、History 存原文、失败直接用原文，都按上面的设计实现（`polish.rs`、`commands.rs` 的 `polish_final_text`）。
+- 费用统计：OpenRouter 每次响应的 `usage.cost` 就是这次实际扣的钱，按天累加在本机 `polish-stats.json`（`polish_stats.rs`），设置的润色那一行和首页卡片显示过去 7 天的次数、改了文字的次数和扣费。超时的请求可能也扣了费但拿不到金额，单独计数并提示。

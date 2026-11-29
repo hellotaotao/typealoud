@@ -35,6 +35,7 @@
     "cleanup-microphone": "cleanup_microphone",
     "cancel-transcription": "cancel_transcription",
     "record-assembled-transcription": "record_assembled_transcription",
+    "get-polish-stats": "get_polish_stats",
     "save-recovered-transcription": "save_recovered_transcription",
     "start-live-transcription": "start_live_transcription",
     "push-live-audio": "push_live_audio",
@@ -118,6 +119,7 @@
       ["sampleRate", "sample_rate"],
     ],
     "record-assembled-transcription": [["text"]],
+    "get-polish-stats": [["days"]],
     "save-recovered-transcription": [["recovery"]],
     "finish-live-transcription": [
       ["sessionId", "session_id"],

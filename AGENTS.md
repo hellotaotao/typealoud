@@ -220,6 +220,21 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   hesitation fillers (`filler.rs`, when `remove_filler_words` is enabled) and merges space-separated
   single letters (when `merge_spelled_letters` is enabled); both default on. Run it only on
   complete results before History/insertion, never on individual chunks or live partials.
+- `polish.rs` — optional AI polish (`polish_enabled`, off by default): each finished transcript is
+  sent as text to OpenRouter on the user's own key (`openai/gpt-6-luna`, reasoning off, `zdr`,
+  OpenAI only), after `prepare_final_transcription` and before History. The dictionary's terms go
+  with the text, so the model can fix sound-alikes `terms.rs` leaves alone on purpose ("Cloud App"
+  for "Claude App"), and the dictionary's rules and terms run again on the answer. **Invariants:** polish never fails a dictation (skip, error,
+  timeout or a rejected answer all keep the unpolished text, silently); `accept` rejects answers
+  that add more than 10% new letters, grow over 20%, drop over 60% of a long text, or refuse;
+  History keeps the replaced text as `original`; logs carry counts, never text. The prompt
+  (`data/polish-prompt.txt`) started as a copy of the website relay's `relay/prompt.js` and adds
+  the dictionary rule; check edits with that repository's `scripts/polish-eval/`. The relay itself
+  is not used yet.
+- `polish_stats.rs` — local per-day tally of polish (sent, changed, skipped, failed, timed out) and
+  of OpenRouter's `usage.cost` for each answer, which is the amount actually charged, in
+  `polish-stats.json` (90 days, numbers only, never sent anywhere). `get_polish_stats` feeds the
+  last-7-days line in Settings and the Home polish card.
 - `dictionary.rs` — parses the user dictionary (one stored string, same separators as the
   Dictionary page). Plain entries and the wanted side of `heard => wanted` rules form the cloud
   prompt; the rules rewrite every engine's final text after `finalize_transcription`. Users never
@@ -284,7 +299,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 Vercel AI Gateway, zero data retention required on every request) and returns the
 cleaned text. Its code, prompt, limits and eval cases live in the public `hellotaotao/typealoud-web`
 repository (`api/polish.js`, `relay/`, `scripts/polish-eval/`), which is the Vercel project behind
-typealoud.app. The app does not call it yet. Design and measurements:
+typealoud.app. The app does not call it yet; for now it polishes through OpenRouter on the user's
+own key (`polish.rs`). Design and measurements:
 `docs/superpowers/specs/2026-10-13-cloud-polish-design.md`. The relay never stores or logs text,
 and its prompt and model parameters are fixed on the server; keep both true when changing it.
 

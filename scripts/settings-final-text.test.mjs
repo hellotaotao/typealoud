@@ -34,7 +34,7 @@ function harness(toggle, enabled) {
       throw new Error(`Unexpected command: ${command}`);
     } },
     initI18n() {}, applyTheme() {}, setSelectValue() {}, applyNemotronAvailability() {},
-    toggleProviderFields() {}, renderSettingChoices() {}, renderEngineCards() {}, showSaveStatus() {},
+    toggleProviderFields() {}, renderPolishFields() {}, renderPolishStats: async () => {}, renderSettingChoices() {}, renderEngineCards() {}, showSaveStatus() {},
     renderShortcutPicker() {},
     refreshLocalModelStatus: async () => {}, refreshGpuRuntimeStatus: async () => {},
     checkMicrophonePermissionStatus: async () => {}, checkAccessibilityStatus: async () => {},

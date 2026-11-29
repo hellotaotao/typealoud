@@ -334,8 +334,10 @@ pub fn append_failed_audio_in(
 // Empty automatic retries and all manual retry results use this transition.
 // Keep the row pending on empty text; release the clip only after nonempty text
 // is persisted. A competing result can only claim a still-pending row.
-pub fn finish_pending_transcription(id: &str, text: &str) -> Result<bool> {
-  finish_pending_transcription_in(&settings::history_path()?, &settings::debug_audio_dir()?, id, text)
+pub fn finish_pending_transcription(id: &str, text: &str, original: Option<&str>) -> Result<bool> {
+  finish_pending_transcription_with_original_in(
+    &settings::history_path()?, &settings::debug_audio_dir()?, id, text, original,
+  )
 }
 
 // Partial text is preserved by the frontend; retain this clip but retire the
@@ -349,11 +351,18 @@ fn refresh_incomplete_retry_in(path: &Path, id: &str, text: &str) -> Result<bool
   refresh_pending_failure_in(path, id, reason.code(), reason.code(), true)
 }
 
+#[cfg(test)]
 pub fn finish_pending_transcription_in(path: &Path, audio_dir: &Path, id: &str, text: &str) -> Result<bool> {
+  finish_pending_transcription_with_original_in(path, audio_dir, id, text, None)
+}
+
+fn finish_pending_transcription_with_original_in(
+  path: &Path, audio_dir: &Path, id: &str, text: &str, original: Option<&str>,
+) -> Result<bool> {
   if text.trim().is_empty() {
     return refresh_pending_failure_in(path, id, RetryError::NoSpeech.code(), RetryError::NoSpeech.code(), true);
   }
-  let resolved = resolve_failed_audio_in(path, id, text)?;
+  let resolved = resolve_failed_audio_with_original_in(path, id, text, original)?;
   if resolved {
     if let Err(error) = delete_debug_audio_in(audio_dir, id) {
       log::warn!("failed to release resolved recording: {error:#}");
@@ -362,7 +371,14 @@ pub fn finish_pending_transcription_in(path: &Path, audio_dir: &Path, id: &str, 
   Ok(resolved)
 }
 
+#[cfg(test)]
 pub fn resolve_failed_audio_in(path: &Path, failure_id: &str, text: &str) -> Result<bool> {
+  resolve_failed_audio_with_original_in(path, failure_id, text, None)
+}
+
+fn resolve_failed_audio_with_original_in(
+  path: &Path, failure_id: &str, text: &str, original: Option<&str>,
+) -> Result<bool> {
   anyhow::ensure!(!text.trim().is_empty(), "cannot resolve a recording without text");
   let _guard = history_lock();
   let mut entries = read_history_entries_from(path)?;
@@ -371,12 +387,13 @@ pub fn resolve_failed_audio_in(path: &Path, failure_id: &str, text: &str) -> Res
   }) else {
     return Ok(false);
   };
-  settle_pending_entry(entry, failure_id, text);
+  settle_pending_entry(entry, failure_id, text, original);
   write_history_entries_to(path, &entries)?;
   Ok(true)
 }
 
-fn settle_pending_entry(entry: &mut Value, failure_id: &str, text: &str) {
+// `original` is the text before AI polish, kept so History can switch back to it.
+fn settle_pending_entry(entry: &mut Value, failure_id: &str, text: &str, original: Option<&str>) {
   let timestamp = entry
     .get("timestamp")
     .cloned()
@@ -388,18 +405,33 @@ fn settle_pending_entry(entry: &mut Value, failure_id: &str, text: &str) {
     "success": true,
     "error": null,
   });
+  if let Some(original) = original {
+    entry["original"] = json!(original);
+  }
 }
 
 // Build a fresh entry lazily: a retry resolving an existing row needs neither a
 // second History read nor a new debug-audio copy.
 pub fn record_transcription(
-  text: &str, failure_id: Option<&str>, make_entry: impl FnOnce() -> Value,
+  text: &str, original: Option<&str>, failure_id: Option<&str>, make_entry: impl FnOnce() -> Value,
 ) -> Result<Vec<String>> {
-  record_transcription_in(&settings::history_path()?, text, failure_id, HISTORY_CAP, make_entry)
+  record_transcription_with_original_in(
+    &settings::history_path()?, text, original, failure_id, HISTORY_CAP, make_entry,
+  )
 }
 
+#[cfg(test)]
 fn record_transcription_in(
   path: &Path, text: &str, failure_id: Option<&str>, cap: usize, make_entry: impl FnOnce() -> Value,
+) -> Result<Vec<String>> {
+  record_transcription_with_original_in(path, text, None, failure_id, cap, make_entry)
+}
+
+// The caller's `make_entry` builds a fresh row and carries `original` itself;
+// only a settled pending row needs it passed through here.
+fn record_transcription_with_original_in(
+  path: &Path, text: &str, original: Option<&str>, failure_id: Option<&str>, cap: usize,
+  make_entry: impl FnOnce() -> Value,
 ) -> Result<Vec<String>> {
   anyhow::ensure!(!text.trim().is_empty(), "cannot record empty transcription");
   anyhow::ensure!(cap > 0, "history capacity must be positive");
@@ -411,7 +443,7 @@ fn record_transcription_in(
   if let Some(id) = failure_id {
     if let Some(entry) = entries.iter_mut().find(|entry| entry["id"] == id && entry["pending"] == true) {
       let audio_id = entry["audioId"].as_str().map(str::to_owned);
-      settle_pending_entry(entry, id, text);
+      settle_pending_entry(entry, id, text, original);
       write_history_entries_to(path, &entries)?;
       return Ok(audio_id.into_iter().collect());
     }
@@ -958,6 +990,36 @@ mod tests {
     assert_eq!(entries[0]["audioId"], retry_id);
     assert_eq!(fs::read_dir(&audio_dir).unwrap().count(), 1, "one recording, one clip");
     assert_eq!(read_debug_audio_in(&audio_dir, retry_id).unwrap().0, vec![4, 2]);
+  }
+
+  // A polished retry keeps the text polish replaced, like a fresh row does,
+  // so History can switch back to it.
+  #[test]
+  fn a_polished_retry_keeps_the_unpolished_text() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("history.json");
+    let audio_dir = temp.path().join("audio");
+    let retry_id = "failed-1788040000000-12";
+    append_failed_audio_in(
+      &path, &audio_dir, Some(retry_id), "Transcription failed: operation timed out",
+      "operation timed out", &[4, 2], "audio/wav", 100,
+    ).unwrap();
+    record_transcription_with_original_in(
+      &path, "polished words", Some("raw words"), Some(retry_id), 100, || unreachable!(),
+    ).unwrap();
+    let entry = read_history_entry_in(&path, retry_id).unwrap().unwrap();
+    assert_eq!(entry["text"], "polished words");
+    assert_eq!(entry["original"], "raw words");
+
+    let manual_id = "failed-1788040000000-13";
+    append_failed_audio_in(
+      &path, &audio_dir, Some(manual_id), "Transcription failed", "x", &[1], "audio/wav", 100,
+    ).unwrap();
+    assert!(finish_pending_transcription_with_original_in(
+      &path, &audio_dir, manual_id, "tidy", Some("messy"),
+    ).unwrap());
+    let entry = read_history_entry_in(&path, manual_id).unwrap().unwrap();
+    assert_eq!((entry["text"].as_str(), entry["original"].as_str()), (Some("tidy"), Some("messy")));
   }
 
   // The other half of the retry story: when the second attempt SUCCEEDS, the row

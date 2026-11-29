@@ -41,7 +41,7 @@ function harness(options = {}) {
     camelKey: value => value,
     isQwenChoice: value => value === "local-qwen" || value === "local-qwen-large",
     engineRowFor: value => value === "local-qwen-large" ? "local-qwen" : value,
-    toggleProviderFields() {}, updateModelOptions() {}, renderSettingChoices() {}, refreshLocalModelStatus: async () => {},
+    toggleProviderFields() {}, renderPolishFields() {}, renderPolishStats: async () => {}, updateModelOptions() {}, renderSettingChoices() {}, refreshLocalModelStatus: async () => {},
   });
   vm.runInContext(activationSource + "\n" + section("function inspectEngine", "function handleThemeChange"), context);
   return { context, fields, saved, calls };

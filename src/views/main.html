@@ -233,6 +233,7 @@
       <div id="readiness-card" class="readiness-card"></div>
       <div id="update-card" class="update-card hidden"></div>
       <div id="engine-card" class="engine-card"></div>
+      <div id="polish-card" class="engine-card polish-card hidden"></div>
 
       <div class="recent-activity">
         <div class="section-row">
@@ -549,6 +550,28 @@
                   <option value="yo">Yorùbá (Yoruba)</option>
                   </optgroup>
                 </select>
+              </div>
+            </div>
+
+            <div class="setting-item" id="polishSettingItem">
+              <div class="setting-info">
+                <div class="setting-title" id="polishTitle" data-i18n="settings.polish.title">AI polish</div>
+                <div class="setting-description" id="polishDescription" data-i18n="settings.polish.description">
+                  After transcribing, a language model fixes self-corrections, drops verbal tics and repairs punctuation, without rewording anything else.
+                </div>
+                <p class="setting-note" id="polishPrivacyNote" data-i18n="settings.polish.privacy">Sends the transcribed text (never the audio) to OpenRouter with your key, which passes it to OpenAI with zero data retention. If it fails or is slow, the original text is inserted.</p>
+                <p class="setting-note hidden" id="polishKeyMissing">Needs an OpenRouter API key.</p>
+                <p class="setting-note hidden" id="polishStats" aria-live="polite"></p>
+                <div class="api-key-field hidden" id="polishKeyField">
+                  <input type="password" class="input api-key-input" id="polishKeyOpenRouter" placeholder="OpenRouter API key" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.openrouterPlaceholder" data-i18n-attr="placeholder" />
+                  <button type="button" class="reveal-btn material-icons" data-target="polishKeyOpenRouter" aria-label="Show key" title="Show key" data-i18n="settings.apiKey.reveal" data-i18n-attr="aria-label,title">visibility</button>
+                </div>
+              </div>
+              <div class="setting-control">
+                <label class="switch">
+                  <input type="checkbox" id="polishCheck" aria-labelledby="polishTitle" aria-describedby="polishDescription">
+                  <span class="slider"></span>
+                </label>
               </div>
             </div>
 
