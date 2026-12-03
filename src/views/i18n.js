@@ -269,6 +269,8 @@
       update: {
         checkShort: "Check for updates",
         checkingShort: "Checking…",
+        upToDateShort: "Up to date",
+        retryShort: "Update failed — click to retry",
         downloadingShort: "Downloading {version}",
         restartShort: "Restart to update",
         readyTitle: "{version} is downloaded — restart to use it",
@@ -986,6 +988,8 @@
       update: {
         checkShort: "检查更新",
         checkingShort: "检查中…",
+        upToDateShort: "已是最新版",
+        retryShort: "更新失败，点击重试",
         downloadingShort: "下载 {version}",
         restartShort: "重启更新",
         readyTitle: "{version} 已下好，重启即可用上",

@@ -175,8 +175,12 @@ body {
   transition: background 0.15s;
 }
 
-.sidebar-version:hover {
+.sidebar-version:not([aria-disabled="true"]):hover {
   background: var(--nav-item-hover-bg);
+}
+
+.sidebar-version[aria-disabled="true"] {
+  cursor: default;
 }
 
 .sidebar-version:focus-visible {

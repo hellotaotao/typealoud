@@ -269,6 +269,16 @@ test("software update is reachable without the tray or three clicks", () => {
   }
 });
 
+test("the Settings update controls live inside General's About section", () => {
+  const general = sectionSource("settings-panel-app");
+  const about = general.match(/<section\b[^>]*aria-labelledby="settingsAboutTitle"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+  assert.ok(about, "General should contain a dedicated About section");
+  for (const id of ["settingsAboutTitle", "settingsBuildLine", "revealAppBtn", "updateStatus", "checkUpdatesBtn", "installUpdateBtn"]) {
+    assert.match(about, new RegExp(`id="${id}"`));
+  }
+  assert.equal(general.match(/id="checkUpdatesBtn"/g)?.length, 1);
+});
+
 test("System settings contains a collapsed diagnostic log viewer with refresh and copy", () => {
   const system = sectionSource("settings-panel-app");
   const app = system;
@@ -338,9 +348,8 @@ test("settings groups keep their spacing", () => {
   assert.match(settingsCss, /#settings-page \.setting-group\s*\{[^}]*margin-bottom:\s*14px/);
 });
 
-test("model setup opens Dictation while update checks still open App", () => {
+test("model setup opens Dictation", () => {
   assert.match(settingsJs, /target\.startsWith\("local-model"\)[\s\S]*?activateSettingsTab\("dictation"\)/);
-  assert.match(mainJs, /settingsTarget: "app"/);
   assert.match(settingsJs, /const SETTINGS_TABS = \["dictation", "text", "app"\]/);
 });
 

@@ -219,7 +219,7 @@
            App → scroll as the only route. This row is always on screen. -->
       <button class="sidebar-version" id="sidebarVersion" type="button">
         <span id="appVersion" class="app-version"></span>
-        <span id="sidebarVersionAction" class="sidebar-version-action"></span>
+        <span id="sidebarVersionAction" class="sidebar-version-action" aria-live="polite"></span>
       </button>
     </div>
   </div>
@@ -756,24 +756,6 @@
 
             <div class="setting-item">
               <div class="setting-info">
-                <div class="setting-title" data-i18n="settings.updates.title">Software updates</div>
-                <div class="setting-description" data-i18n="settings.updates.description">
-                  New versions download in the background; you choose when to restart.
-                </div>
-              </div>
-              <div class="setting-control">
-                <div id="updateStatus" class="permission-status"></div>
-                <button class="btn btn-secondary" id="checkUpdatesBtn" data-i18n="settings.updates.check">
-                  Check for updates
-                </button>
-                <button class="btn btn-primary hidden" id="installUpdateBtn" data-i18n="settings.updates.restart">
-                  Restart to update
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-item">
-              <div class="setting-info">
                 <div class="setting-title" id="usageStatsTitle" data-i18n="settings.usageStats.title">Anonymous usage statistics</div>
                 <div class="setting-description" id="usageStatsDescription" data-i18n="settings.usageStats.description">
                   Once a day, send how many dictations and characters, which engine, app and system version. Never audio or text. Turning this off also deletes the counts not yet sent.
@@ -908,17 +890,37 @@
                 </div>
               </details>
             </div>
+          </div>
 
+          <section class="setting-group" aria-labelledby="settingsAboutTitle">
             <div class="setting-item">
               <div class="setting-info">
-                <div class="setting-title" data-i18n="settings.about.title">About</div>
+                <div class="setting-title" id="settingsAboutTitle" data-i18n="settings.about.title">About</div>
                 <div class="setting-description settings-build-line" id="settingsBuildLine"></div>
               </div>
               <div class="setting-control">
                 <button class="btn btn-secondary" id="revealAppBtn" type="button" data-i18n="settings.about.reveal">Show in Finder</button>
               </div>
             </div>
-          </div>
+
+            <div class="setting-item">
+              <div class="setting-info">
+                <div class="setting-title" data-i18n="settings.updates.title">Software updates</div>
+                <div class="setting-description" data-i18n="settings.updates.description">
+                  New versions download in the background; you choose when to restart.
+                </div>
+              </div>
+              <div class="setting-control">
+                <div id="updateStatus" class="permission-status" role="status"></div>
+                <button class="btn btn-secondary" id="checkUpdatesBtn" data-i18n="settings.updates.check">
+                  Check for updates
+                </button>
+                <button class="btn btn-primary hidden" id="installUpdateBtn" data-i18n="settings.updates.restart">
+                  Restart to update
+                </button>
+              </div>
+            </div>
+          </section>
         </section>
       </div>
     </div>

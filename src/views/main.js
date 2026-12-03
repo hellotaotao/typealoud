@@ -255,6 +255,8 @@ function bindEvents() {
     // applyI18n resets the clear button's text via its data-i18n attribute, so
     // drop any in-progress two-step confirm to keep its state consistent.
     resetClearButton();
+    renderSidebarVersion();
+    renderUpdateCard();
     await refreshReadiness();
     renderRecent();
     renderHistory();
@@ -690,15 +692,16 @@ function selectedEngineValue() {
     : "local-qwen";
 }
 
-// --- Software update: two entry points outside Settings -------------------
-// The updater already broadcasts `update-status` (idle | checking | downloading
-// | ready | upToDate | error); until now only the Settings page listened, so a
-// downloaded build announced itself in the tray — invisible when the icon is in
-// the menu-bar overflow — and nowhere else.
+// The sidebar can run a check; Home only announces downloaded updates.
 let updateStatus = { state: "idle", version: "" };
+let sidebarCheckRequested = false;
 
 function updateReady() {
   return updateStatus.state === "ready" && !!updateStatus.version;
+}
+
+function updateCheckBusy() {
+  return updateStatus.state === "checking" || updateStatus.state === "downloading";
 }
 
 function renderSidebarVersion() {
@@ -708,22 +711,25 @@ function renderSidebarVersion() {
     return;
   }
   row.classList.toggle("update-ready", updateReady());
+  row.setAttribute("aria-disabled", String(updateCheckBusy() || updateStatus.state === "storeManaged"));
+  row.title = "";
   if (updateReady()) {
     action.textContent = t("update.restartShort");
     row.title = t("update.readyTitle", { version: updateStatus.version });
   } else if (updateStatus.state === "downloading") {
     action.textContent = t("update.downloadingShort", { version: updateStatus.version });
-    row.title = "";
   } else if (updateStatus.state === "checking") {
     action.textContent = t("update.checkingShort");
-    row.title = "";
   } else if (updateStatus.state === "storeManaged") {
     // Microsoft Store build: nothing to check from here.
     action.textContent = "";
-    row.title = "";
+  } else if (sidebarCheckRequested && updateStatus.state === "upToDate") {
+    action.textContent = t("update.upToDateShort");
+    row.title = t("update.checkShort");
+  } else if (sidebarCheckRequested && updateStatus.state === "error") {
+    action.textContent = t("update.retryShort");
   } else {
     action.textContent = t("update.checkShort");
-    row.title = "";
   }
 }
 
@@ -801,25 +807,31 @@ function applyUpdateStatus(status) {
 
 function setupUpdateAffordances() {
   renderSidebarVersion();
-  // The row is useful even if the updater channel never answers (dev builds
-  // skip update checks entirely) — it still routes to Settings. So a failure
-  // here must not take the rest of init down with it.
   try {
     ipc.on("update-status", (_event, payload) => applyUpdateStatus(payload));
-    ipc.invoke("get-update-status").then(applyUpdateStatus).catch(() => {});
+    const beforeSnapshot = updateStatus;
+    ipc.invoke("get-update-status").then(status => {
+      // An event or a click can supersede this initial snapshot.
+      if (updateStatus === beforeSnapshot) applyUpdateStatus(status);
+    }).catch(() => {});
   } catch (error) {
     console.warn("Update status unavailable:", error);
   }
 
-  document.getElementById("sidebarVersion")?.addEventListener("click", () => {
-    // Ready: restart straight from here. Otherwise this is the one-click route
-    // to the update row that used to take three.
+  document.getElementById("sidebarVersion")?.addEventListener("click", async () => {
+    if (updateCheckBusy() || updateStatus.state === "storeManaged") return;
     if (updateReady()) {
-      void installUpdate();
+      await installUpdate();
       return;
     }
-    void showPage("settings", { settingsTarget: "app" });
-    void ipc.invoke("check-for-updates").catch(() => {});
+    sidebarCheckRequested = true;
+    applyUpdateStatus({ state: "checking" });
+    try {
+      applyUpdateStatus(await ipc.invoke("check-for-updates"));
+    } catch (error) {
+      console.error("Failed to check for updates:", error);
+      applyUpdateStatus({ state: "error" });
+    }
   });
 }
 
