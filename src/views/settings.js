@@ -1040,10 +1040,11 @@ async function deleteStoredKey(editor) {
 }
 
 // How AI polish runs, mirroring polish::route in Rust: "typealoud" (the
-// free relay, default, no key) or "own" (the user's OpenAI key, straight to
-// OpenAI). The choice itself stays out of sight until the user asks for it.
+// free relay, default, no key), or "openai" / "openrouter" (the user's own
+// key). The choice itself stays out of sight until the user asks for it.
 function normalizePolishMode(value) {
-  return value === "own" ? "own" : "typealoud";
+  if (value === "openai" || value === "own") return "openai";
+  return value === "openrouter" ? "openrouter" : "typealoud";
 }
 let polishMode = "typealoud";
 let polishChoicesOpen = false;
@@ -1053,38 +1054,51 @@ function setPolishMode(mode) {
   renderPolishFields();
 }
 
-// The polish row enters no key itself. In own-key mode it says whether the
-// OpenAI key is there and works, and sends the user to the API keys section.
+// The polish row enters no key itself. On an own key it says whether that
+// key is there and works, and sends the user to the API keys section.
 function renderPolishFields() {
   const check = document.getElementById("polishCheck");
   const note = document.getElementById("polishKeyStatus");
   if (!check || !note) return;
   const on = check.checked;
-  const own = polishMode === "own";
-  const showChoices = on && (polishChoicesOpen || own);
+  const provider = polishMode === "typealoud" ? "" : polishMode;
+  const showChoices = on && (polishChoicesOpen || !!provider);
   const choices = document.getElementById("polishModeChoices");
   choices?.classList.toggle("hidden", !showChoices);
   choices?.querySelectorAll("[data-polish-mode]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.polishMode === polishMode));
   });
   const privacy = document.getElementById("polishPrivacyNote");
-  if (privacy) privacy.textContent = translate(own ? "settings.polish.privacyOwn" : "settings.polish.privacyTypeAloud");
+  if (privacy) {
+    privacy.textContent = translate(provider === "openai" ? "settings.polish.privacyOpenAI"
+      : provider === "openrouter" ? "settings.polish.privacyOpenRouter"
+      : "settings.polish.privacyTypeAloud");
+  }
   document.getElementById("polishUseOwnBtn")?.classList.toggle("hidden", !on || showChoices);
+  const name = KEY_PROVIDER_NAMES[provider];
   let message = "";
-  let problem = false;
-  if (own && !storedKey("openai")) {
-    message = translate("settings.polish.keyMissing");
-    problem = true;
-  } else if (own && polishKeyRejected === "openai") {
-    message = translate("settings.polish.keyRejected");
-    problem = true;
-  } else if (own) {
-    message = translate("settings.polish.routeOpenAI");
+  let problem = true;
+  if (!provider) {
+    problem = false;
+  } else if (!storedKey(provider)) {
+    message = translate("settings.polish.keyMissing", { provider: name });
+  } else if (polishKeyRejected === provider) {
+    message = translate("settings.polish.keyRejected", { provider: name });
+  } else if (provider === "openrouter" && !storedKey("openrouter").startsWith("sk-or-")) {
+    // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
+    message = translate("settings.polish.keyWrongKind");
+  } else {
+    message = translate("settings.polish.usesKey", { provider: name });
+    problem = false;
   }
   note.textContent = message;
   note.classList.toggle("hidden", !on || !message);
   note.dataset.tone = problem ? "warn" : "";
-  document.getElementById("polishAddKeyBtn")?.classList.toggle("hidden", !on || !problem);
+  const addKey = document.getElementById("polishAddKeyBtn");
+  if (addKey) {
+    addKey.textContent = provider ? translate("settings.polish.addKey", { provider: name }) : "";
+    addKey.classList.toggle("hidden", !on || !problem);
+  }
 }
 
 // Opens the Dictation tab at the API keys and puts the cursor in the editor
@@ -2059,15 +2073,17 @@ function bindEventHandlers() {
   settingsPage?.addEventListener("change", commitNow);
   setupKeyEditors();
   ipc.on("polish-stats-updated", () => void renderPolishStats());
-  ipc.on("polish-key-rejected", () => {
-    polishKeyRejected = "openai";
+  ipc.on("polish-key-rejected", (_event, provider) => {
+    polishKeyRejected = provider === "openrouter" ? "openrouter" : "openai";
     renderPolishFields();
   });
-  document.getElementById("polishAddKeyBtn")?.addEventListener("click", () => revealKeyEditor("openai"));
+  document.getElementById("polishAddKeyBtn")?.addEventListener("click", () => {
+    revealKeyEditor(polishMode === "openrouter" ? "openrouter" : "openai");
+  });
   document.getElementById("polishUseOwnBtn")?.addEventListener("click", () => {
     polishChoicesOpen = true;
     renderPolishFields();
-    document.querySelector('#polishModeChoices [data-polish-mode="own"]')?.focus();
+    document.querySelector('#polishModeChoices [data-polish-mode="openai"]')?.focus();
   });
   document.getElementById("polishModeChoices")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-polish-mode]");

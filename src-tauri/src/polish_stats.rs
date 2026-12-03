@@ -1,6 +1,7 @@
 //! Local tally of AI polish (polish.rs): how often it ran, how often it changed
-//! the text, and what it cost the user. Polish on their own OpenAI key is
-//! priced from the answer's token counts at list price; polish through
+//! the text, and what it cost the user. On an OpenRouter key that is the
+//! `usage.cost` OpenRouter returns, the amount taken from the user's credit; on
+//! an OpenAI key the answer's token counts at list price; polish through
 //! TypeAloud's relay is free and adds nothing. A request that timed out on our
 //! side may still have been charged; those are counted apart so the shortfall
 //! is visible.

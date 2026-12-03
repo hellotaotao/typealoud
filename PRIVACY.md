@@ -24,8 +24,9 @@ TypeAloud has no account and no sign-up.
 | After an app update, if an installed local Qwen runtime needs replacement | GitHub or the TypeAloud website | Only the updated runtime files. Downloads retry later if offline; no recordings or model weights are sent. |
 | Only if you choose OpenAI | OpenAI, directly with your own key | The recorded audio of each dictation, and the dictionary's words (for an automatic replacement, only the corrected spelling). TypeAloud's servers are not involved. |
 | Only if you choose OpenRouter | OpenRouter, directly with your own key; OpenRouter passes the audio to the company running the chosen model (for Qwen, a hosting provider such as DeepInfra; for MAI, Microsoft Azure) | The recorded audio of each dictation, the app's name in OpenRouter's attribution headers, and, with the MAI model only, the dictionary's words (for an automatic replacement, only the corrected spelling). TypeAloud's servers are not involved. |
-| Only if you turn on AI polish (the default way) | TypeAloud's polish server (`typealoud.app`), which passes the text to OpenAI through Vercel AI Gateway, with zero data retention required on every request | The text of each finished dictation, except very short ones, the dictionary's words (for an automatic replacement, only the corrected spelling), the app version, and a random ID made for this purpose, which the server counts the free daily allowance against. The server keeps no text: it stores only that day's character counts for the ID and for a salted hash of your IP address, both deleted after two days. Never the audio or History. |
+| Only if you turn on AI polish (the default way) | TypeAloud's polish server (`typealoud.app`), which passes the text to OpenAI through Vercel AI Gateway; what OpenAI does with it falls under OpenAI's API terms | The text of each finished dictation, except very short ones, the dictionary's words (for an automatic replacement, only the corrected spelling), the app version, and a random ID made for this purpose, which the server counts the free daily allowance against. The server keeps no text: it stores only that day's character counts for the ID and for a salted hash of your IP address, both deleted after two days. Never the audio or History. |
 | Only if you turn on AI polish and choose your own OpenAI key | OpenAI, directly with your own key | The same text and dictionary words. TypeAloud's servers are not involved. |
+| Only if you turn on AI polish and choose your own OpenRouter key | OpenRouter, directly with your own key; OpenRouter passes the text only to OpenAI | The same text and dictionary words, and the app's name in OpenRouter's attribution headers. TypeAloud's servers are not involved. |
 | Once a day, unless turned off | PostHog, EU region (Frankfurt) | Anonymous usage statistics, described below. |
 
 With AI polish on, the app may also send a connection probe to the configured AI polish provider
@@ -118,8 +119,9 @@ TypeAloud 没有账号，也不需要注册。
 | App 更新后，已安装的本地千问运行包需要更新时 | GitHub 或 TypeAloud 官网 | 只下载新的运行包。离线时稍后重试，不发送录音或模型权重。 |
 | 仅当你选择 OpenAI | OpenAI，用你自己的 key 直连 | 每次听写的录音和词典，不经过 TypeAloud 的服务器 |
 | 仅当你选择 OpenRouter | OpenRouter，用你自己的 key 直连；OpenRouter 再把录音交给运行所选模型的公司（千问是 DeepInfra 等托管商，MAI 是微软 Azure） | 每次听写的录音、OpenRouter 署名请求头里的应用名称；只有用 MAI 模型时才发送词典。不经过 TypeAloud 的服务器 |
-| 仅当你打开 AI 润色（默认方式） | TypeAloud 的润色服务器（`typealoud.app`），由它经 Vercel AI Gateway 交给 OpenAI，每个请求都要求零数据留存 | 每次听写完成后的文字（很短的不发）、词典里的词（自动替换只发改正后的写法）、App 版本号，以及专为此生成的随机 ID，服务器按它计算每天的免费额度。服务器不保存文字，只记当天这个 ID 和你 IP 地址加盐哈希后的字数，两天后删除。不发送录音和历史记录 |
+| 仅当你打开 AI 润色（默认方式） | TypeAloud 的润色服务器（`typealoud.app`），由它经 Vercel AI Gateway 交给 OpenAI；OpenAI 如何处理这些文字按它的 API 条款 | 每次听写完成后的文字（很短的不发）、词典里的词（自动替换只发改正后的写法）、App 版本号，以及专为此生成的随机 ID，服务器按它计算每天的免费额度。服务器不保存文字，只记当天这个 ID 和你 IP 地址加盐哈希后的字数，两天后删除。不发送录音和历史记录 |
 | 仅当你打开 AI 润色并选择用自己的 OpenAI key | OpenAI，用你自己的 key 直连 | 同样的文字和词典里的词，不经过 TypeAloud 的服务器 |
+| 仅当你打开 AI 润色并选择用自己的 OpenRouter key | OpenRouter，用你自己的 key 直连；OpenRouter 只把文字转给 OpenAI | 同样的文字和词典里的词，以及 OpenRouter 署名请求头里的应用名称，不经过 TypeAloud 的服务器 |
 | 每天一次（可关闭） | PostHog 欧盟节点（法兰克福） | 匿名使用统计，见下文 |
 
 开启 AI 润色后，App 也可能在录音结束时向所用的润色服务发一次请求，提前建立连接。

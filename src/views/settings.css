@@ -119,10 +119,10 @@
   display: none;
 }
 
-/* How AI polish runs: TypeAloud's relay or the user's own OpenAI key. */
+/* How AI polish runs: TypeAloud's relay or one of the user's own keys. */
 #settings-page .polish-mode-choices {
   margin-top: 10px;
-  width: 340px;
+  width: 480px;
 }
 
 #settings-page .polish-mode-choices.hidden {

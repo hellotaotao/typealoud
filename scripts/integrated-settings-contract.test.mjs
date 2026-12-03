@@ -146,11 +146,13 @@ test("API keys are entered in one place", () => {
   assert.doesNotMatch(sectionSource("settings-panel-text"), /key-editor|api-key-input/);
   assert.match(settingsJs, /place\(\["modelItem", "engineActivation"\]\)/);
   assert.match(settingsJs, /function revealKeyEditor/);
-  // Polish needs a key only in own-key mode, and that key is the OpenAI one.
-  assert.match(settingsJs, /addEventListener\("click", \(\) => revealKeyEditor\("openai"\)\)/);
+  // Polish needs a key only on an own key, OpenAI's or OpenRouter's, and
+  // its "add key" button opens that key's editor.
+  assert.match(settingsJs, /revealKeyEditor\(polishMode === "openrouter" \? "openrouter" : "openai"\)/);
   assert.match(mainHtml, /id="polishModeChoices"/);
-  assert.match(mainHtml, /data-polish-mode="typealoud"/);
-  assert.match(mainHtml, /data-polish-mode="own"/);
+  for (const mode of ["typealoud", "openai", "openrouter"]) {
+    assert.match(mainHtml, new RegExp(`data-polish-mode="${mode}"`));
+  }
 });
 
 test("translate mode is gone end to end", () => {

@@ -224,10 +224,10 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   complete results before History/insertion, never on individual chunks or live partials.
 - `polish.rs` — optional AI polish (`polish_enabled`, off by default; onboarding asks once): each
   finished transcript is sent as text to OpenAI's `gpt-6-luna` (reasoning off), by default through
-  TypeAloud's free relay (below; no key, a random `polish_install_id` for its daily allowance), or
-  with `polish_mode` "own" straight to OpenAI on the user's OpenAI key (`polish::route`). Own-key
-  mode without a key does not polish; it never falls back to the relay. OpenRouter keys are not
-  used for polish. It runs after `prepare_final_transcription` and before History. The dictionary's terms go
+  TypeAloud's free relay (below; no key, a random `polish_install_id` for its daily allowance). The
+  user can pick their own key instead: `polish_mode` "openai" goes straight to OpenAI, "openrouter"
+  goes through OpenRouter pinned to OpenAI (`provider.only`) (`polish::route`). A chosen key that is
+  missing means no polish; it never falls back to the relay or to the other key. It runs after `prepare_final_transcription` and before History. The dictionary's terms go
   with the text, so the model can fix sound-alikes `terms.rs` leaves alone on purpose ("Cloud App"
   for "Claude App"), and the dictionary's rules and terms run again on the answer. **Invariants:** polish never fails a dictation (skip, error,
   timeout or a rejected answer all keep the unpolished text, silently); `accept` rejects answers
@@ -238,7 +238,7 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   with that repository's `scripts/polish-eval/`.
 - `polish_stats.rs` — local per-day tally of polish (sent, changed, skipped, failed, timed out) and
   of each answer's cost (OpenRouter's `usage.cost`, the amount charged; for OpenAI direct, token
-  counts at list price), in
+  counts at list price; nothing for the relay), in
   `polish-stats.json` (90 days, numbers only, never sent anywhere). `get_polish_stats` feeds the
   last-7-days line in Settings and the Home polish card.
 - `dictionary.rs` — parses the user dictionary (one stored string, same separators as the
@@ -302,8 +302,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 ### Polish relay (in the website repository)
 
 `POST https://typealoud.app/v1/polish` (`{ text, terms, installId, appVersion }` → `{ text }`)
-forwards dictated text to the polish model (OpenAI through Vercel AI Gateway, zero data retention
-required on every request) and returns the cleaned text. It is the default polish route
+forwards dictated text to the polish model (OpenAI through Vercel AI Gateway; what OpenAI keeps is
+under its API terms, the promise is that the relay keeps nothing) and returns the cleaned text. It is the default polish route
 (`polish_mode` "typealoud"). Its code, prompt, limits and eval cases live in the public
 `hellotaotao/typealoud-web` repository (`api/polish.js`, `relay/`, `scripts/polish-eval/`), which
 is the Vercel project behind typealoud.app. Design and measurements:

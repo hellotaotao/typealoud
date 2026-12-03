@@ -86,13 +86,19 @@ pub fn normalize_local_compute(value: &str) -> &'static str {
   crate::local_asr::ComputePreference::parse(value).as_str()
 }
 
-/// How AI polish runs: "own" sends the text to OpenAI on the user's own
-/// OpenAI key; anything else means the default, TypeAloud's free relay.
+/// How AI polish runs: through TypeAloud's free relay (the default), or on
+/// the user's own key, OpenAI directly or OpenRouter pinned to OpenAI.
 pub const POLISH_MODE_TYPEALOUD: &str = "typealoud";
-pub const POLISH_MODE_OWN: &str = "own";
+pub const POLISH_MODE_OPENAI: &str = "openai";
+pub const POLISH_MODE_OPENROUTER: &str = "openrouter";
 
 pub fn normalize_polish_mode(value: &str) -> &'static str {
-  if value == POLISH_MODE_OWN { POLISH_MODE_OWN } else { POLISH_MODE_TYPEALOUD }
+  match value {
+    // "own" was the OpenAI key's name in an unreleased build.
+    POLISH_MODE_OPENAI | "own" => POLISH_MODE_OPENAI,
+    POLISH_MODE_OPENROUTER => POLISH_MODE_OPENROUTER,
+    _ => POLISH_MODE_TYPEALOUD,
+  }
 }
 
 fn default_shortcut() -> String {
@@ -120,8 +126,8 @@ pub struct AppConfig {
   /// it sends text off the machine.
   #[serde(default)]
   pub polish_enabled: bool,
-  /// "typealoud" (the free relay, default) or "own" (the user's OpenAI key);
-  /// see `normalize_polish_mode` and polish::route.
+  /// "typealoud" (the free relay, default), "openai" or "openrouter" (the
+  /// user's own key); see `normalize_polish_mode` and polish::route.
   #[serde(default)]
   pub polish_mode: String,
   /// Random ID the relay counts its free daily quota against. Made on the
@@ -504,16 +510,28 @@ fn migrate_removed_providers(config: &mut AppConfig) {
   }
 }
 
-/// Before the free relay (2026-12-04) polish always ran on the user's own key.
-/// A config written then, with polish on and an OpenAI key saved, keeps
-/// polishing on that key instead of moving to the relay unasked.
+/// Before the free relay (2026-12-04) polish always ran on the user's own key:
+/// OpenAI's when saved, unless the old `polishRoute` picked OpenRouter. A
+/// config written then, with polish on, keeps polishing on that key instead
+/// of moving to the relay unasked.
 fn migrate_polish_mode(config: &mut AppConfig, text: &str) {
-  let has_mode = serde_json::from_str::<serde_json::Value>(text)
-    .map(|value| value.get("polishMode").is_some())
-    .unwrap_or(true);
-  if !has_mode && config.polish_enabled && !config.api_key_openai.trim().is_empty() {
-    config.polish_mode = POLISH_MODE_OWN.into();
+  let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else {
+    return;
+  };
+  if raw.get("polishMode").is_some() || !config.polish_enabled {
+    return;
   }
+  let openai = !config.api_key_openai.trim().is_empty();
+  let openrouter = !config.api_key_openrouter.trim().is_empty();
+  let picked_openrouter = raw.get("polishRoute").and_then(|value| value.as_str()) == Some("openrouter");
+  config.polish_mode = if openrouter && (picked_openrouter || !openai) {
+    POLISH_MODE_OPENROUTER
+  } else if openai {
+    POLISH_MODE_OPENAI
+  } else {
+    POLISH_MODE_TYPEALOUD
+  }
+  .into();
 }
 
 fn mutate_config_at(
@@ -609,14 +627,21 @@ mod tests {
   fn polish_on_an_own_key_stays_on_it_and_new_configs_use_the_relay() {
     let temp = tempfile::TempDir::new().unwrap();
     let path = temp.path().join(CONFIG_FILE_NAME);
-    fs::write(&path, r#"{"polishEnabled":true,"apiKeyOpenAI":"sk-a","provider":"local"}"#).unwrap();
-    assert_eq!(read_config_from_path(&path).unwrap().polish_mode, POLISH_MODE_OWN);
-    // Without an OpenAI key it could not have been polishing directly.
-    fs::write(&path, r#"{"polishEnabled":true,"apiKeyOpenRouter":"sk-or-b","provider":"local"}"#).unwrap();
-    assert_eq!(normalize_polish_mode(&read_config_from_path(&path).unwrap().polish_mode), POLISH_MODE_TYPEALOUD);
+    let mode = |json: &str| {
+      fs::write(&path, json).unwrap();
+      normalize_polish_mode(&read_config_from_path(&path).unwrap().polish_mode)
+    };
+    assert_eq!(mode(r#"{"polishEnabled":true,"apiKeyOpenAI":"sk-a","provider":"local"}"#), POLISH_MODE_OPENAI);
+    assert_eq!(mode(r#"{"polishEnabled":true,"apiKeyOpenRouter":"sk-or-b","provider":"local"}"#), POLISH_MODE_OPENROUTER);
+    let both = r#""apiKeyOpenAI":"sk-a","apiKeyOpenRouter":"sk-or-b","provider":"local""#;
+    assert_eq!(mode(&format!(r#"{{"polishEnabled":true,{both}}}"#)), POLISH_MODE_OPENAI);
+    assert_eq!(mode(&format!(r#"{{"polishEnabled":true,"polishRoute":"openrouter",{both}}}"#)), POLISH_MODE_OPENROUTER);
+    // Polish off, or no key: the relay, which is also the new-install default.
+    assert_eq!(mode(&format!(r#"{{{both}}}"#)), POLISH_MODE_TYPEALOUD);
+    assert_eq!(mode(r#"{"polishEnabled":true,"provider":"local"}"#), POLISH_MODE_TYPEALOUD);
+    assert_eq!(normalize_polish_mode("own"), POLISH_MODE_OPENAI);
     // A mode the user saved is never overridden.
-    fs::write(&path, r#"{"polishEnabled":true,"apiKeyOpenAI":"sk-a","polishMode":"typealoud","provider":"local"}"#).unwrap();
-    assert_eq!(read_config_from_path(&path).unwrap().polish_mode, POLISH_MODE_TYPEALOUD);
+    assert_eq!(mode(r#"{"polishEnabled":true,"apiKeyOpenAI":"sk-a","polishMode":"typealoud","provider":"local"}"#), POLISH_MODE_TYPEALOUD);
   }
 
   use super::*;

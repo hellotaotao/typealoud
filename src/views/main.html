@@ -516,12 +516,12 @@
               <input type="hidden" id="apiKeyOpenAI" />
               <div class="api-key-row" id="apiKeyFieldOpenAI">
                 <div class="api-key-label">OpenAI</div>
-                <p class="api-key-use" data-i18n="settings.apiKey.openaiUse">For OpenAI transcription, and for AI polish on your own key.</p>
+                <p class="api-key-use" data-i18n="settings.apiKey.openaiUse">For OpenAI transcription, and for AI polish when you pick it.</p>
                 <div class="key-editor" id="keyEditorOpenAI" data-provider="openai"></div>
               </div>
               <div class="api-key-row" id="apiKeyFieldOpenRouter">
                 <div class="api-key-label">OpenRouter</div>
-                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription.</p>
+                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription, and for AI polish when you pick it.</p>
                 <div class="key-editor" id="keyEditorOpenRouter" data-provider="openrouter"></div>
               </div>
             </div>
@@ -656,16 +656,17 @@
                   After transcribing, a language model fixes self-corrections, drops verbal tics and repairs punctuation, without rewording anything else.
                 </div>
                 <!-- How polish runs: TypeAloud's free relay (default) or the
-                     user's own OpenAI key. Shown once the user asks for the
-                     choice, or while the own key is in use. -->
+                     user's own OpenAI or OpenRouter key. Shown once the user
+                     asks for the choice, or while an own key is in use. -->
                 <div class="segmented-choices polish-mode-choices hidden" id="polishModeChoices" role="group" aria-labelledby="polishTitle">
                   <button type="button" class="setting-choice" data-polish-mode="typealoud" aria-pressed="true" data-i18n="settings.polish.modeTypeAloud">TypeAloud (free)</button>
-                  <button type="button" class="setting-choice" data-polish-mode="own" aria-pressed="false" data-i18n="settings.polish.modeOwn">My own OpenAI key</button>
+                  <button type="button" class="setting-choice" data-polish-mode="openai" aria-pressed="false" data-i18n="settings.polish.modeOpenAI">My OpenAI key</button>
+                  <button type="button" class="setting-choice" data-polish-mode="openrouter" aria-pressed="false" data-i18n="settings.polish.modeOpenRouter">My OpenRouter key</button>
                 </div>
                 <p class="setting-note" id="polishPrivacyNote"></p>
-                <button type="button" class="link-btn hidden" id="polishUseOwnBtn" data-i18n="settings.polish.useOwn">Rather not go through TypeAloud? Use your own OpenAI key</button>
+                <button type="button" class="link-btn hidden" id="polishUseOwnBtn" data-i18n="settings.polish.useOwn">Rather not go through TypeAloud? Use your own API key</button>
                 <p class="setting-note hidden" id="polishKeyStatus" aria-live="polite"></p>
-                <button type="button" class="link-btn hidden" id="polishAddKeyBtn" data-i18n="settings.polish.addKey">Add an OpenAI key</button>
+                <button type="button" class="link-btn hidden" id="polishAddKeyBtn"></button>
                 <p class="setting-note hidden" id="polishStats" aria-live="polite"></p>
               </div>
               <div class="setting-control">

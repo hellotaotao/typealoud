@@ -1,7 +1,7 @@
 # 云端润色
 
 **日期：** 2026-10-13
-**状态：** 中转服务已写好，放在官网仓库 `typealoud-web`（`api/polish.js`、`relay/`），随官网部署；2026-11-21 起经 Vercel AI Gateway 调模型（见"中转服务"一节）。配好存储和 Gateway 付费账户前返回 503，客户端也还没接它。2026-11-28 起客户端先走另一条路：用户自己的 OpenRouter key 直连 OpenRouter（`openai/gpt-6-luna`，只走 OpenAI，不要求零保留）；2026-12-03 起有 OpenAI key 时直连 OpenAI，默认关闭，见文末"先走 OpenRouter"一节。提示词在该仓库的 `relay/prompt.js`，测试用例在它的 `scripts/polish-eval/`。
+**状态：** 中转服务已写好，放在官网仓库 `typealoud-web`（`api/polish.js`、`relay/`），随官网部署；2026-11-21 起经 Vercel AI Gateway 调模型（见"中转服务"一节）。配好存储和 Gateway 付费账户前返回 503，客户端也还没接它。2026-11-28 起客户端先走另一条路：用户自己的 OpenRouter key 直连 OpenRouter（`openai/gpt-6-luna`，只走 OpenAI，不要求零保留）；2026-12-03 起有 OpenAI key 时直连 OpenAI，默认关闭，见文末"先走 OpenRouter"一节。2026-12-04 起客户端默认走这个中转服务（免费，不用 key），用户也可以改用自己的 OpenAI key 或 OpenRouter key，三选一，选了自己的 key 却没填就不润色，不会回落到中转；中转也不再要求零保留，见"中转服务"一节末尾。提示词在该仓库的 `relay/prompt.js`，测试用例在它的 `scripts/polish-eval/`。
 
 ## 要解决的问题
 
@@ -138,7 +138,7 @@ POST /v1/polish
 **为什么经 AI Gateway 而不是直连 OpenAI（2026-11-21 改）。** 中转服务这一层省不掉：客户端是开源的，Gateway 的凭证放进客户端就等于公开，额度和固定提示词也只能在服务端执行。Gateway 替换的只是中转服务调模型的那一段，换来三样东西：
 
 - 不用保管模型的 API key。函数部署在 Vercel，每次调用自带项目的 OIDC 令牌，直接拿它调 Gateway。
-- 每个请求都要求零保留（`zeroDataRetention: true`），并限定只走 OpenAI（`only: ["openai"]`）。Gateway 只把请求发给和它签了零保留协议的服务商，做不到就直接失败，不会悄悄留存。直连 OpenAI 要单独申请才有零保留。条件是 Gateway 账户得是付费的（Pro 或买过 Gateway 额度），Hobby 会被拒。
+- （2026-12-04 前）每个请求都要求零保留（`zeroDataRetention: true`），并限定只走 OpenAI（`only: ["openai"]`）。2026-12-04 起去掉零保留，只保留"只走 OpenAI"："不保存"指的是 TypeAloud 的中转不保存文字，OpenAI 那边按它自己的 API 条款处理，不需要我们替它承诺。零保留对 Gateway 账户的付费要求也随之不适用。Gateway 只把请求发给和它签了零保留协议的服务商，做不到就直接失败，不会悄悄留存。直连 OpenAI 要单独申请才有零保留。条件是 Gateway 账户得是付费的（Pro 或买过 Gateway 额度），Hobby 会被拒。
 - 花费按 Gateway 记的真实成本算，预算和告警在 Gateway 里设，中转服务不再维护价格表。Gateway 按厂商标价收费，不加价。
 
 模型名改成 `openai/gpt-6-luna`；快速档用 `serviceTier: "fast"`，Gateway 把它当作 OpenAI 的 priority 档，价格和当初实测的快速档一致（输入 0.2、缓存 0.02、输出 1.0 美元每百万 token）。

@@ -1,8 +1,9 @@
 // AI polish: one final transcript goes, as text only, to OpenAI's model.
-// Two ways, picked in Settings (`polish_mode`): by default through TypeAloud's
-// free relay (https://typealoud.app/v1/polish, which calls OpenAI and keeps
-// nothing), or, for users who would rather not go through TypeAloud, straight
-// from this machine to OpenAI on their own OpenAI key. The model fixes
+// Picked in Settings (`polish_mode`): by default through TypeAloud's free
+// relay (https://typealoud.app/v1/polish, which calls OpenAI and keeps
+// nothing), or, for users who would rather not go through TypeAloud, on their
+// own key: straight to OpenAI, or through OpenRouter pinned to OpenAI (which
+// measured slightly faster from Australia on 2026-12-03). The model fixes
 // self-corrections, drops verbal tics, splits comma-joined speech into
 // sentences and writes numbers as digits where written Chinese would;
 // everything else stays word for word. Design and measurements:
@@ -18,8 +19,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
+/// The same model either way; only the name differs.
 const OPENAI_MODEL: &str = "gpt-6-luna";
+const OPENROUTER_MODEL: &str = "openai/gpt-6-luna";
 const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
+const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
 /// The relay takes the text and the dictionary's terms and answers with the
 /// polished text. Its prompt and model parameters are fixed on the server.
 const RELAY_ENDPOINT: &str = "https://typealoud.app/v1/polish";
@@ -34,7 +38,8 @@ const OPENAI_PRICE_CACHED_INPUT: f64 = 0.01;
 const OPENAI_PRICE_OUTPUT: f64 = 0.50;
 /// The priority tier answers sooner at twice the list price. The user is
 /// waiting with the text held back, and a heavy month still costs under a
-/// dollar. OpenAI reports the tier it used as "fast".
+/// dollar. Both OpenAI and OpenRouter (pinned to OpenAI) accept this value;
+/// OpenAI reports the tier it used as "fast", OpenRouter as "priority".
 const SERVICE_TIER: &str = "priority";
 const PRIORITY_PRICE_FACTOR: f64 = 2.0;
 
@@ -45,6 +50,8 @@ pub enum Route {
   TypeAloud,
   /// OpenAI directly, on the user's own OpenAI key.
   OpenAI,
+  /// OpenRouter, pinned to OpenAI, on the user's own OpenRouter key.
+  OpenRouter,
 }
 
 impl Route {
@@ -52,6 +59,7 @@ impl Route {
     match self {
       Self::TypeAloud => RELAY_ORIGIN,
       Self::OpenAI => OPENAI_ENDPOINT,
+      Self::OpenRouter => OPENROUTER_ENDPOINT,
     }
   }
 
@@ -59,20 +67,22 @@ impl Route {
     match self {
       Route::TypeAloud => "typealoud",
       Route::OpenAI => "openai",
+      Route::OpenRouter => "openrouter",
     }
   }
 }
 
-/// The route for the saved `polish_mode`, with the OpenAI key when it is the
-/// user's own. Own-key mode without a key does not polish (Settings says so)
-/// rather than quietly sending the text through TypeAloud instead.
-pub fn route<'a>(mode: &str, openai_key: &'a str) -> Option<(Route, &'a str)> {
-  if crate::settings::normalize_polish_mode(mode) == crate::settings::POLISH_MODE_OWN {
-    let key = openai_key.trim();
-    (!key.is_empty()).then_some((Route::OpenAI, key))
-  } else {
-    Some((Route::TypeAloud, ""))
-  }
+/// The route for the saved `polish_mode`, with the user's key for that route.
+/// A chosen key that is missing means no polish (Settings says so), never a
+/// quiet switch to TypeAloud or to the other key.
+pub fn route<'a>(mode: &str, openai_key: &'a str, openrouter_key: &'a str) -> Option<(Route, &'a str)> {
+  use crate::settings::{normalize_polish_mode, POLISH_MODE_OPENAI, POLISH_MODE_OPENROUTER};
+  let (route, key) = match normalize_polish_mode(mode) {
+    POLISH_MODE_OPENAI => (Route::OpenAI, openai_key.trim()),
+    POLISH_MODE_OPENROUTER => (Route::OpenRouter, openrouter_key.trim()),
+    _ => return Some((Route::TypeAloud, "")),
+  };
+  (!key.is_empty()).then_some((route, key))
 }
 
 /// Same-host cloud transcription already opens the shared connection.
@@ -80,7 +90,7 @@ pub fn preconnect_route(config: &crate::settings::AppConfig, session_provider: &
   if !config.polish_enabled || !matches!(session_provider, "local" | "openai" | "openrouter") {
     return None;
   }
-  let (route, _) = route(&config.polish_mode, &config.api_key_openai)?;
+  let (route, _) = route(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter)?;
   (route.label() != session_provider).then_some(route)
 }
 
@@ -270,23 +280,36 @@ fn wrap_transcript(text: &str, terms: &[&str]) -> String {
   }
 }
 
-/// The chat request sent to OpenAI on the user's own key.
-pub fn request_body(text: &str, terms: &[&str]) -> Value {
+/// The chat request sent on the user's own key, to OpenAI or OpenRouter.
+pub fn request_body(route: Route, text: &str, terms: &[&str]) -> Value {
+  let messages = json!([
+    { "role": "system", "content": PROMPT },
+    { "role": "user", "content": wrap_transcript(text, terms) },
+  ]);
   // Chinese runs about 0.7 tokens per character; the margin covers English
   // and added punctuation, and bounds what a runaway answer can cost.
   let max_tokens = text.chars().count() * 2 + 64;
-  json!({
-    "model": OPENAI_MODEL,
-    "messages": [
-      { "role": "system", "content": PROMPT },
-      { "role": "user", "content": wrap_transcript(text, terms) },
-    ],
-    // Thinking adds seconds to every dictation and is billed as output.
-    "reasoning_effort": "none",
-    "max_completion_tokens": max_tokens,
-    "store": false,
-    "service_tier": SERVICE_TIER,
-  })
+  // Thinking adds seconds to every dictation and is billed as output.
+  match route {
+    Route::OpenRouter => json!({
+      "model": OPENROUTER_MODEL,
+      "messages": messages,
+      "reasoning": { "effort": "none" },
+      "max_tokens": max_tokens,
+      "service_tier": SERVICE_TIER,
+      // Only OpenAI itself runs the model, never another host OpenRouter
+      // could pick, so the privacy notice can name who processes the text.
+      "provider": { "only": ["openai"] },
+    }),
+    _ => json!({
+      "model": OPENAI_MODEL,
+      "messages": messages,
+      "reasoning_effort": "none",
+      "max_completion_tokens": max_tokens,
+      "store": false,
+      "service_tier": SERVICE_TIER,
+    }),
+  }
 }
 
 /// The request sent to TypeAloud's relay. `install_id` is the random ID its
@@ -312,15 +335,15 @@ fn openai_cost(usage: &Value, tier: Option<&str>) -> Option<f64> {
   Some(list * factor / 1e6)
 }
 
-/// OpenAI refused the user's key itself (wrong key, revoked, or out of
+/// The provider refused the user's key itself (wrong key, revoked, or out of
 /// credit), as opposed to a passing network or model problem. Retrying cannot
 /// help; the user has to fix the key.
 #[derive(Debug)]
-pub struct KeyRejected(pub reqwest::StatusCode);
+pub struct KeyRejected(pub Route, pub reqwest::StatusCode);
 
 impl std::fmt::Display for KeyRejected {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "polish key rejected by openai {}", self.0)
+    write!(f, "polish key rejected by {} {}", self.0.label(), self.1)
   }
 }
 
@@ -329,24 +352,30 @@ impl std::error::Error for KeyRejected {}
 pub struct Answer {
   /// The model's text, unchecked.
   pub text: String,
-  /// What this request cost the user in US dollars: for their own OpenAI key
-  /// the token counts at list price; none for the free relay.
+  /// What this request cost the user in US dollars: OpenRouter's `usage.cost`,
+  /// for OpenAI the token counts at list price; none for the free relay.
   pub cost: Option<f64>,
-  /// The service tier OpenAI says it used, for the log.
+  /// The service tier the provider says it used, for the log.
   pub tier: Option<String>,
 }
 
 /// Sends `text` with the dictionary's `terms` and returns the model's answer.
-/// `credential` is the user's OpenAI key, or for the relay the install ID.
+/// `credential` is the user's key, or for the relay the install ID.
 pub async fn request(client: &reqwest::Client, route: Route, credential: &str, text: &str, terms: &[&str]) -> Result<Answer> {
   let builder = match route {
-    Route::OpenAI => client.post(OPENAI_ENDPOINT).bearer_auth(credential).json(&request_body(text, terms)),
+    Route::OpenAI => client.post(OPENAI_ENDPOINT).bearer_auth(credential).json(&request_body(route, text, terms)),
+    Route::OpenRouter => client
+      .post(OPENROUTER_ENDPOINT)
+      .header("HTTP-Referer", "https://typealoud.app")
+      .header("X-Title", "TypeAloud")
+      .bearer_auth(credential)
+      .json(&request_body(route, text, terms)),
     Route::TypeAloud => client.post(RELAY_ENDPOINT).json(&relay_body(text, terms, credential)),
   };
   let response = builder.send().await.context("polish request failed")?;
   let status = response.status();
-  if route == Route::OpenAI && matches!(status.as_u16(), 401 | 402 | 403) {
-    return Err(KeyRejected(status).into());
+  if route != Route::TypeAloud && matches!(status.as_u16(), 401 | 402 | 403) {
+    return Err(KeyRejected(route, status).into());
   }
   if !status.is_success() {
     // The body may echo the request; only the status is worth keeping. From
@@ -354,17 +383,15 @@ pub async fn request(client: &reqwest::Client, route: Route, credential: &str, t
     anyhow::bail!("polish {} error {status}", route.label());
   }
   let value: Value = response.json().await.context("polish response unreadable")?;
-  Ok(match route {
-    Route::OpenAI => {
-      let tier = value["service_tier"].as_str().map(str::to_string);
-      Answer {
-        text: answer_text(&value["choices"][0]["message"]["content"]),
-        cost: openai_cost(&value["usage"], tier.as_deref()),
-        tier,
-      }
-    }
-    Route::TypeAloud => Answer { text: answer_text(&value["text"]), cost: None, tier: None },
-  })
+  if route == Route::TypeAloud {
+    return Ok(Answer { text: answer_text(&value["text"]), cost: None, tier: None });
+  }
+  let tier = value["service_tier"].as_str().map(str::to_string);
+  let cost = match route {
+    Route::OpenRouter => value["usage"]["cost"].as_f64(),
+    _ => openai_cost(&value["usage"], tier.as_deref()),
+  };
+  Ok(Answer { text: answer_text(&value["choices"][0]["message"]["content"]), cost, tier })
 }
 
 fn answer_text(value: &Value) -> String {
@@ -486,22 +513,28 @@ mod tests {
     assert_eq!(preconnect_route(&config, "local"), Some(Route::TypeAloud));
     assert_eq!(preconnect_route(&config, "openai"), Some(Route::TypeAloud));
     assert_eq!(preconnect_route(&config, "unknown"), None);
-    config.polish_mode = "own".into();
+    config.polish_mode = "openai".into();
     assert_eq!(preconnect_route(&config, "local"), None);
     config.api_key_openai = "openai-test".into();
     assert_eq!(preconnect_route(&config, "openrouter"), Some(Route::OpenAI));
     assert_eq!(preconnect_route(&config, "openai"), None);
+    config.polish_mode = "openrouter".into();
+    config.api_key_openrouter = "router-test".into();
+    assert_eq!(preconnect_route(&config, "openai"), Some(Route::OpenRouter));
+    assert_eq!(preconnect_route(&config, "openrouter"), None);
   }
 
-  // Real request. Run by hand: with OPENAI_API_KEY=sk-... it goes to OpenAI
-  // on that key (a fraction of a cent), without it through the relay:
+  // Real request. Run by hand: with OPENAI_API_KEY=sk-... (or
+  // OPENROUTER_API_KEY=sk-or-...) on that key, a fraction of a cent; with
+  // neither, through the relay:
   //   cargo test --lib polish::tests::live -- --ignored --nocapture
   #[tokio::test]
   #[ignore]
   async fn live_polish() {
     let openai = std::env::var("OPENAI_API_KEY").unwrap_or_default();
-    let mode = if openai.is_empty() { "typealoud" } else { "own" };
-    let (route, key) = route(mode, &openai).unwrap();
+    let openrouter = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+    let mode = if !openai.is_empty() { "openai" } else if !openrouter.is_empty() { "openrouter" } else { "typealoud" };
+    let (route, key) = route(mode, &openai, &openrouter).unwrap();
     let key = if route == Route::TypeAloud { "live-test-0000000000" } else { key };
     let client = reqwest::Client::new();
     for text in [
@@ -599,7 +632,7 @@ mod tests {
 
   #[test]
   fn openai_request_keeps_thinking_off_and_is_not_stored() {
-    let body = request_body("明天三点开会，不对，是四点。", &[]);
+    let body = request_body(Route::OpenAI, "明天三点开会，不对，是四点。", &[]);
     assert_eq!(body["model"], OPENAI_MODEL);
     assert_eq!(body["reasoning_effort"], "none");
     assert_eq!(body["store"], false);
@@ -610,12 +643,24 @@ mod tests {
   }
 
   #[test]
-  fn typealoud_is_the_default_and_own_mode_needs_an_openai_key() {
-    assert_eq!(route("", "sk-a"), Some((Route::TypeAloud, "")));
-    assert_eq!(route("bogus", ""), Some((Route::TypeAloud, "")));
-    assert_eq!(route("own", " sk-a "), Some((Route::OpenAI, "sk-a")));
-    // Never falls back to the relay: the user chose not to go through it.
-    assert_eq!(route("own", "  "), None);
+  fn openrouter_request_keeps_thinking_off_and_stays_with_openai() {
+    let body = request_body(Route::OpenRouter, "明天三点开会，不对，是四点。", &[]);
+    assert_eq!(body["model"], OPENROUTER_MODEL);
+    assert_eq!(body["reasoning"]["effort"], "none");
+    assert_eq!(body["provider"], json!({ "only": ["openai"] }));
+    assert_eq!(body["service_tier"], "priority");
+  }
+
+  #[test]
+  fn typealoud_is_the_default_and_an_own_key_must_be_there() {
+    assert_eq!(route("", "sk-a", "sk-or-b"), Some((Route::TypeAloud, "")));
+    assert_eq!(route("bogus", "", ""), Some((Route::TypeAloud, "")));
+    assert_eq!(route("openai", " sk-a ", "sk-or-b"), Some((Route::OpenAI, "sk-a")));
+    assert_eq!(route("own", "sk-a", ""), Some((Route::OpenAI, "sk-a")));
+    assert_eq!(route("openrouter", "sk-a", " sk-or-b "), Some((Route::OpenRouter, "sk-or-b")));
+    // Never falls back to the relay or to the other key: the user chose this one.
+    assert_eq!(route("openai", "  ", "sk-or-b"), None);
+    assert_eq!(route("openrouter", "sk-a", ""), None);
   }
 
   #[test]
@@ -643,13 +688,13 @@ mod tests {
 
   #[test]
   fn dictionary_terms_ride_in_the_user_message() {
-    let body = request_body("打开 Cloud App 看一下", &["Claude App", " ", "Supabase"]);
+    let body = request_body(Route::OpenRouter, "打开 Cloud App 看一下", &["Claude App", " ", "Supabase"]);
     assert_eq!(
       body["messages"][1]["content"],
       "<词典>\nClaude App\nSupabase\n</词典>\n<转写>\n打开 Cloud App 看一下\n</转写>"
     );
     let long = "x".repeat(MAX_TERM_CHARS + 1);
-    let body = request_body("text", &[long.as_str()]);
+    let body = request_body(Route::OpenAI, "text", &[long.as_str()]);
     assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("<转写>"));
   }
 

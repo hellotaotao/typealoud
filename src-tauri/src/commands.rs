@@ -1201,7 +1201,7 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   if !config.polish_enabled {
     return (text, None);
   }
-  let Some((route, api_key)) = crate::polish::route(&config.polish_mode, &config.api_key_openai) else {
+  let Some((route, api_key)) = crate::polish::route(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter) else {
     return (text, None);
   };
   let chars = text.chars().count();
@@ -1214,11 +1214,11 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     return (text, None);
   }
   let credential = match route {
-    crate::polish::Route::OpenAI => api_key.to_string(),
     crate::polish::Route::TypeAloud => match relay_install_id(&config) {
       Some(id) => id,
       None => return (text, None),
     },
+    _ => api_key.to_string(),
   };
   let _ = app.emit("transcription-polishing", ());
   let started = std::time::Instant::now();
@@ -1228,8 +1228,8 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     Ok(Err(error)) => {
       // A bad key fails every dictation the same way; tell Settings so the
       // user is not left believing polish works.
-      if error.downcast_ref::<crate::polish::KeyRejected>().is_some() {
-        let _ = app.emit("polish-key-rejected", ());
+      if let Some(rejected) = error.downcast_ref::<crate::polish::KeyRejected>() {
+        let _ = app.emit("polish-key-rejected", rejected.0.label());
       }
       log::warn!("polish: failed route={} chars={chars} ms={} error={error:#}", route.label(), started.elapsed().as_millis());
       tally(Outcome::Failed, None);
