@@ -186,6 +186,14 @@
           usageDesc:
             "Once a day: how many dictations and characters, which engine, app and system version. Never audio, text or anything that identifies you. You can turn this off in Settings any time.",
         },
+        polish: {
+          title: "Turn on AI polish?",
+          lead: "After you speak, AI tidies the text: self-corrections and filler words go, punctuation is fixed, and every other word stays.",
+          before: "um let's meet at three, no wait, four, and uh tell everyone",
+          after: "Let's meet at four, and tell everyone.",
+          checkTitle: "Turn on AI polish",
+          checkDesc: "Free from TypeAloud. The transcribed text, never the audio, goes through TypeAloud's server to OpenAI, and the server keeps none of it. Dictation works fine without it. You can change this in Settings any time, or polish on your own OpenAI key instead.",
+        },
         mic: {
           title: "Let TypeAloud hear you",
           lead: "It records only while you hold the shortcut — release, and it stops.",
@@ -413,18 +421,18 @@
         polish: {
           title: "AI polish",
           description: "After transcribing, a language model fixes self-corrections (\"three, no, four\" → \"four\"), drops verbal tics and repairs punctuation. Everything else stays word for word.",
-          privacy: "Sends the transcribed text, never the audio, to OpenAI: directly with an OpenAI key, or through OpenRouter, which passes it only to OpenAI. If it fails or takes too long, the original text is inserted. History keeps the original.",
+          privacyTypeAloud: "Free from TypeAloud, no API key needed. The transcribed text, never the audio, goes through TypeAloud's server to OpenAI, and the server keeps none of it. If it fails or takes too long, the original text is inserted.",
+          privacyOwn: "The transcribed text, never the audio, goes straight from this computer to OpenAI, not through TypeAloud, and is billed to your own OpenAI account. If it fails or takes too long, the original text is inserted.",
+          useOwn: "Rather not go through TypeAloud? Use your own OpenAI key",
+          modeTypeAloud: "TypeAloud (free)",
+          modeOwn: "My own OpenAI key",
           routeOpenAI: "Uses your OpenAI key.",
-          routeOpenRouter: "Uses your OpenRouter key.",
-          routeLabel: "Polish with",
-          routeOptionOpenAI: "OpenAI key, directly to OpenAI",
-          routeOptionOpenRouter: "OpenRouter key, through OpenRouter to OpenAI",
-          keyMissing: "Needs an OpenAI or OpenRouter API key. Polishing an hour of dictation costs about one or two US cents.",
-          addKey: "Add an API key",
-          keyWrongKind: "This does not look like an OpenRouter key (they start with sk-or-). Polish will not work with it.",
-          keyRejected: "{provider} refused this key (wrong, revoked or out of credit), so dictations were inserted without polish.",
+          keyMissing: "No OpenAI key yet, so polish is paused and dictations are inserted as transcribed.",
+          addKey: "Add an OpenAI key",
+          keyRejected: "OpenAI refused this key (wrong, revoked or out of credit), so dictations were inserted without polish.",
           homeTitle: "AI polish",
           statsSummary: "Last 7 days: polished {sent} times, {changed} of them changed the text. Cost about {cost}.",
+          statsSummaryFree: "Last 7 days: polished {sent} times, {changed} of them changed the text.",
           statsFailed: "{count} requests failed and were not polished.",
           statsTimedOut: "{count} more timed out; anything charged for those is not counted.",
           statsNone: "Nothing polished in the last 7 days yet.",
@@ -567,9 +575,9 @@
         },
         apiKey: {
           title: "API keys",
-          description: "Only cloud transcription and AI polish need one. Stored only on this computer.",
-          openaiUse: "For OpenAI transcription and AI polish. With both keys filled in, polish uses this one.",
-          openrouterUse: "For OpenRouter transcription and AI polish.",
+          description: "Only cloud transcription, and AI polish on your own key, need one. Stored only on this computer.",
+          openaiUse: "For OpenAI transcription, and for AI polish on your own key.",
+          openrouterUse: "For OpenRouter transcription.",
           openrouterPlaceholder: "OpenRouter API key",
           openaiPlaceholder: "OpenAI API key",
           reveal: "Show key",
@@ -910,6 +918,14 @@
           usageDesc:
             "每天一次：听写了几次、多少字，用的哪个引擎、软件和系统版本。不含录音、文字，也没有能认出你的信息。随时可以在设置里关掉。",
         },
+        polish: {
+          title: "要开 AI 润色吗？",
+          lead: "说完的话再由 AI 整理一遍：说错了又改口的地方、口头禅去掉，标点补齐，其余的字一个不动。",
+          before: "嗯明天三点开会，啊不对，是四点，那个记得通知一下大家",
+          after: "明天四点开会，记得通知一下大家。",
+          checkTitle: "开启 AI 润色",
+          checkDesc: "由 TypeAloud 免费提供。转写出来的文字（不是录音）会经 TypeAloud 的服务器交给 OpenAI 整理，服务器不保存。不开也能正常听写，以后随时可以在设置里开关，或改用自己的 OpenAI key。",
+        },
         mic: {
           title: "先让 TypeAloud 听到你",
           lead: "只在你按住快捷键时录音，松手即停。",
@@ -1135,18 +1151,18 @@
         polish: {
           title: "AI 润色",
           description: "转写完由大模型整理一遍：说错了自己改口的地方（「三点，不对，四点」→「四点」）、口头禅和重复去掉，标点补齐。其余的字一个不改。",
-          privacy: "会把转写出来的文字（不是录音）发给 OpenAI 处理：用 OpenAI key 时直连，用 OpenRouter key 时经它转交，它只转给 OpenAI。失败或太慢时直接插入原文，History 里也留着原文。",
+          privacyTypeAloud: "由 TypeAloud 免费提供，不用 API key。转写出来的文字（不是录音）经 TypeAloud 的服务器交给 OpenAI 整理，服务器不保存。失败或太慢时直接插入原文。",
+          privacyOwn: "转写出来的文字（不是录音）直接从这台电脑发给 OpenAI，不经过 TypeAloud，费用记在你自己的 OpenAI 账户。失败或太慢时直接插入原文。",
+          useOwn: "不想经过 TypeAloud？改用自己的 OpenAI key",
+          modeTypeAloud: "TypeAloud 免费",
+          modeOwn: "我自己的 OpenAI key",
           routeOpenAI: "正在用你的 OpenAI key。",
-          routeOpenRouter: "正在用你的 OpenRouter key。",
-          routeLabel: "润色用",
-          routeOptionOpenAI: "OpenAI key，直连 OpenAI",
-          routeOptionOpenRouter: "OpenRouter key，经 OpenRouter 转给 OpenAI",
-          keyMissing: "需要一个 OpenAI 或 OpenRouter 的 API key。润色一小时的口述大约花一两美分。",
-          addKey: "填写 API Key",
-          keyWrongKind: "这不像 OpenRouter 的 key（应该以 sk-or- 开头），用它润色不了。",
-          keyRejected: "{provider} 拒绝了这个 key（填错了、已作废或余额不足），刚才的口述都没有润色，直接插入了原文。",
+          keyMissing: "还没填 OpenAI key，这期间润色暂停，口述照常插入原文。",
+          addKey: "填写 OpenAI key",
+          keyRejected: "OpenAI 拒绝了这个 key（填错了、已作废或余额不足），刚才的口述都没有润色，直接插入了原文。",
           homeTitle: "AI 润色",
           statsSummary: "过去 7 天：润色 {sent} 次，其中 {changed} 次改了文字，花费约 {cost}。",
+          statsSummaryFree: "过去 7 天：润色 {sent} 次，其中 {changed} 次改了文字。",
           statsFailed: "另有 {count} 次请求失败，没有润色。",
           statsTimedOut: "另有 {count} 次超时，这几次如果扣了费，没算进去。",
           statsNone: "过去 7 天还没有润色过。",
@@ -1287,9 +1303,9 @@
         },
         apiKey: {
           title: "API Key",
-          description: "只有云端转写和 AI 润色需要，只保存在这台电脑上。",
-          openaiUse: "用于 OpenAI 云端转写和 AI 润色。两个 key 都填了时，润色用这个。",
-          openrouterUse: "用于 OpenRouter 云端转写和 AI 润色。",
+          description: "只有云端转写，和选了「用自己的 OpenAI key」的润色需要。只保存在这台电脑上。",
+          openaiUse: "用于 OpenAI 云端转写，以及选了「用自己的 key」的 AI 润色。",
+          openrouterUse: "用于 OpenRouter 云端转写。",
           openrouterPlaceholder: "OpenRouter API Key",
           openaiPlaceholder: "OpenAI API Key",
           reveal: "显示 API Key",
@@ -1586,7 +1602,8 @@
       : "$" + cost.toFixed(2);
     // "Polished" counts only answered requests; failures and timeouts are said apart.
     const answered = Math.max(0, stats.sent - (stats.failed || 0) - (stats.timedOut || 0));
-    let line = t("settings.polish.statsSummary", { sent: answered, changed: stats.changed || 0, cost: money });
+    // Polish through TypeAloud's relay costs the user nothing, so no amount.
+    let line = t(cost === 0 ? "settings.polish.statsSummaryFree" : "settings.polish.statsSummary", { sent: answered, changed: stats.changed || 0, cost: money });
     if (stats.failed > 0) line += " " + t("settings.polish.statsFailed", { count: stats.failed });
     if (stats.timedOut > 0) line += " " + t("settings.polish.statsTimedOut", { count: stats.timedOut });
     return line;

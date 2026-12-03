@@ -1039,48 +1039,52 @@ async function deleteStoredKey(editor) {
   afterStoredKeyChange(provider);
 }
 
-// Which saved key AI polish uses, mirroring polish::route in Rust: with both
-// keys saved, the one picked in the polish row (OpenAI by default); with one,
-// that one.
-function polishKeyProvider() {
-  const openai = !!storedKey("openai");
-  const openrouter = !!storedKey("openrouter");
-  if (openai && openrouter) {
-    return document.getElementById("polishRouteSelect")?.value === "openrouter" ? "openrouter" : "openai";
-  }
-  if (openai) return "openai";
-  if (openrouter) return "openrouter";
-  return "";
+// How AI polish runs, mirroring polish::route in Rust: "typealoud" (the
+// free relay, default, no key) or "own" (the user's OpenAI key, straight to
+// OpenAI). The choice itself stays out of sight until the user asks for it.
+function normalizePolishMode(value) {
+  return value === "own" ? "own" : "typealoud";
+}
+let polishMode = "typealoud";
+let polishChoicesOpen = false;
+
+function setPolishMode(mode) {
+  polishMode = normalizePolishMode(mode);
+  renderPolishFields();
 }
 
-// The polish row enters no key itself. It says which saved key it uses, or
-// what is wrong with it, and sends the user to the API keys section.
+// The polish row enters no key itself. In own-key mode it says whether the
+// OpenAI key is there and works, and sends the user to the API keys section.
 function renderPolishFields() {
   const check = document.getElementById("polishCheck");
   const note = document.getElementById("polishKeyStatus");
-  const addKey = document.getElementById("polishAddKeyBtn");
   if (!check || !note) return;
-  const provider = polishKeyProvider();
-  // With both keys the picker itself says which key is in use.
-  const bothKeys = !!storedKey("openai") && !!storedKey("openrouter");
-  document.getElementById("polishRouteRow")?.classList.toggle("hidden", !check.checked || !bothKeys);
+  const on = check.checked;
+  const own = polishMode === "own";
+  const showChoices = on && (polishChoicesOpen || own);
+  const choices = document.getElementById("polishModeChoices");
+  choices?.classList.toggle("hidden", !showChoices);
+  choices?.querySelectorAll("[data-polish-mode]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.polishMode === polishMode));
+  });
+  const privacy = document.getElementById("polishPrivacyNote");
+  if (privacy) privacy.textContent = translate(own ? "settings.polish.privacyOwn" : "settings.polish.privacyTypeAloud");
+  document.getElementById("polishUseOwnBtn")?.classList.toggle("hidden", !on || showChoices);
   let message = "";
-  let problem = true;
-  if (!provider) {
+  let problem = false;
+  if (own && !storedKey("openai")) {
     message = translate("settings.polish.keyMissing");
-  } else if (polishKeyRejected === provider) {
-    message = translate("settings.polish.keyRejected", { provider: KEY_PROVIDER_NAMES[provider] });
-  } else if (provider === "openrouter" && !storedKey("openrouter").startsWith("sk-or-")) {
-    // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
-    message = translate("settings.polish.keyWrongKind");
-  } else {
-    message = bothKeys ? "" : translate(provider === "openai" ? "settings.polish.routeOpenAI" : "settings.polish.routeOpenRouter");
-    problem = false;
+    problem = true;
+  } else if (own && polishKeyRejected === "openai") {
+    message = translate("settings.polish.keyRejected");
+    problem = true;
+  } else if (own) {
+    message = translate("settings.polish.routeOpenAI");
   }
   note.textContent = message;
-  note.classList.toggle("hidden", !check.checked || !message);
+  note.classList.toggle("hidden", !on || !message);
   note.dataset.tone = problem ? "warn" : "";
-  addKey?.classList.toggle("hidden", !check.checked || !problem);
+  document.getElementById("polishAddKeyBtn")?.classList.toggle("hidden", !on || !problem);
 }
 
 // Opens the Dictation tab at the API keys and puts the cursor in the editor
@@ -2055,12 +2059,22 @@ function bindEventHandlers() {
   settingsPage?.addEventListener("change", commitNow);
   setupKeyEditors();
   ipc.on("polish-stats-updated", () => void renderPolishStats());
-  ipc.on("polish-key-rejected", (_event, provider) => {
-    polishKeyRejected = provider === "openrouter" ? "openrouter" : "openai";
+  ipc.on("polish-key-rejected", () => {
+    polishKeyRejected = "openai";
     renderPolishFields();
   });
-  document.getElementById("polishAddKeyBtn")?.addEventListener("click", () => revealKeyEditor(polishKeyProvider() || "openai"));
-  document.getElementById("polishRouteSelect")?.addEventListener("change", () => renderPolishFields());
+  document.getElementById("polishAddKeyBtn")?.addEventListener("click", () => revealKeyEditor("openai"));
+  document.getElementById("polishUseOwnBtn")?.addEventListener("click", () => {
+    polishChoicesOpen = true;
+    renderPolishFields();
+    document.querySelector('#polishModeChoices [data-polish-mode="own"]')?.focus();
+  });
+  document.getElementById("polishModeChoices")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-polish-mode]");
+    if (!button || normalizePolishMode(button.dataset.polishMode) === polishMode) return;
+    setPolishMode(button.dataset.polishMode);
+    commitNow();
+  });
   document.getElementById("polishCheck")?.addEventListener("change", () => {
     renderPolishFields();
     void renderPolishStats();
@@ -2602,10 +2616,7 @@ async function loadSettings() {
     if (polishCheck) {
       polishCheck.checked = currentSettings.polishEnabled === true;
     }
-    const polishRouteSelect = document.getElementById("polishRouteSelect");
-    if (polishRouteSelect) {
-      polishRouteSelect.value = currentSettings.polishRoute === "openrouter" ? "openrouter" : "";
-    }
+    polishMode = normalizePolishMode(currentSettings.polishMode);
     renderPolishFields();
     void renderPolishStats();
     const usageStatsCheck = document.getElementById("usageStatsCheck");
@@ -2837,8 +2848,8 @@ async function persistSettings(intent = null) {
         ?? currentSettings.removeFillerWords !== false,
       polishEnabled: document.getElementById("polishCheck")?.checked
         ?? currentSettings.polishEnabled === true,
-      polishRoute: document.getElementById("polishRouteSelect")?.value
-        ?? currentSettings.polishRoute ?? "",
+      polishMode: document.getElementById("polishModeChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishMode
+        ?? currentSettings.polishMode ?? "typealoud",
       usageStats: document.getElementById("usageStatsCheck")?.checked
         ?? currentSettings.usageStats !== false,
       provider: target.provider,
@@ -2937,6 +2948,10 @@ window.TypeAloudSettings = {
   inspectEngine,
   runEngineChange,
   save: saveSettings,
+  refreshPolish: () => {
+    renderPolishFields();
+    void renderPolishStats();
+  },
 };
 
 document.documentElement.setAttribute("data-settings-handlers-exposed", "1");

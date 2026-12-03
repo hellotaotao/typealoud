@@ -13,7 +13,7 @@ function extract(name) {
 }
 
 test("named onboarding DOM follows approved page order and has scroll-safe content", () => {
-  assert.deepEqual([...html.matchAll(/data-ob-step="([^"]+)"/g)].map(match=>match[1]),["welcome","privacy","engine","microphone","accessibility","shortcut","practice"]);
+  assert.deepEqual([...html.matchAll(/data-ob-step="([^"]+)"/g)].map(match=>match[1]),["welcome","privacy","engine","polish","microphone","accessibility","shortcut","practice"]);
   assert.match(css,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.match(css,/\.onboard-page\s*\{[^}]*overflow-y:\s*auto/s);
   assert.match(css,/\.onboard-page-content\s*\{[^}]*margin-block:\s*auto/s);

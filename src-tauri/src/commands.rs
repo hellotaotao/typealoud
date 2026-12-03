@@ -603,7 +603,9 @@ pub fn save_settings(
     // its empty fields back over them.
     config.api_key_openrouter = existing.api_key_openrouter.clone();
     config.api_key_openai = existing.api_key_openai.clone();
-    config.polish_route = settings::normalize_polish_route(&config.polish_route).into();
+    config.polish_mode = settings::normalize_polish_mode(&config.polish_mode).into();
+    // Not a form field; made by the first relay request.
+    config.polish_install_id = existing.polish_install_id.clone();
     if config.provider == crate::local_asr::LOCAL_PROVIDER {
       // The form's key fields are hidden for the local provider; keep the stored
       // legacy key instead of clobbering it with the (empty) local selection.
@@ -714,6 +716,19 @@ pub fn set_usage_stats(enabled: bool) -> Result<bool, String> {
   if !enabled {
     crate::usage::delete_local_data();
   }
+  Ok(true)
+}
+
+// The checkbox on the onboarding AI polish page. Settings saves the same field
+// through save_settings.
+#[tauri::command]
+pub fn set_polish_enabled(enabled: bool) -> Result<bool, String> {
+  log::info!("command:set_polish_enabled enabled={enabled}");
+  settings::mutate_config(|config| {
+    config.polish_enabled = enabled;
+    Ok(())
+  })
+  .map_err(stringify_error)?;
   Ok(true)
 }
 
@@ -1186,7 +1201,7 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   if !config.polish_enabled {
     return (text, None);
   }
-  let Some((route, api_key)) = crate::polish::route(&config.api_key_openai, &config.api_key_openrouter, &config.polish_route) else {
+  let Some((route, api_key)) = crate::polish::route(&config.polish_mode, &config.api_key_openai) else {
     return (text, None);
   };
   let chars = text.chars().count();
@@ -1198,16 +1213,23 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     tally(Outcome::Skipped, None);
     return (text, None);
   }
+  let credential = match route {
+    crate::polish::Route::OpenAI => api_key.to_string(),
+    crate::polish::Route::TypeAloud => match relay_install_id(&config) {
+      Some(id) => id,
+      None => return (text, None),
+    },
+  };
   let _ = app.emit("transcription-polishing", ());
   let started = std::time::Instant::now();
   let limit = crate::polish::timeout_for(&text);
-  let answer = match tokio::time::timeout(limit, crate::polish::request(client, route, api_key, &text, &terms)).await {
+  let answer = match tokio::time::timeout(limit, crate::polish::request(client, route, &credential, &text, &terms)).await {
     Ok(Ok(answer)) => answer,
     Ok(Err(error)) => {
       // A bad key fails every dictation the same way; tell Settings so the
       // user is not left believing polish works.
-      if let Some(rejected) = error.downcast_ref::<crate::polish::KeyRejected>() {
-        let _ = app.emit("polish-key-rejected", rejected.0.label());
+      if error.downcast_ref::<crate::polish::KeyRejected>().is_some() {
+        let _ = app.emit("polish-key-rejected", ());
       }
       log::warn!("polish: failed route={} chars={chars} ms={} error={error:#}", route.label(), started.elapsed().as_millis());
       tally(Outcome::Failed, None);
@@ -1247,6 +1269,27 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     (text, None)
   } else {
     (polished, Some(text))
+  }
+}
+
+/// The random ID the relay counts this install's free allowance against,
+/// made and saved on first use.
+fn relay_install_id(config: &settings::AppConfig) -> Option<String> {
+  if !config.polish_install_id.is_empty() {
+    return Some(config.polish_install_id.clone());
+  }
+  let saved = settings::mutate_config(|config| {
+    if config.polish_install_id.is_empty() {
+      config.polish_install_id = uuid::Uuid::new_v4().to_string();
+    }
+    Ok(())
+  });
+  match saved {
+    Ok(config) => Some(config.polish_install_id),
+    Err(error) => {
+      log::warn!("polish: could not save the relay install id: {error:#}");
+      None
+    }
   }
 }
 

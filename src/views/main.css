@@ -983,6 +983,40 @@ body {
   color: var(--text-soft);
 }
 
+/* AI polish page: one before/after example. */
+.ob-polish-example {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 22px;
+}
+
+.ob-polish-example .material-icons {
+  font-size: 18px;
+  color: var(--text-soft);
+}
+
+.ob-polish-before,
+.ob-polish-after {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.ob-polish-before {
+  color: var(--text-soft);
+}
+
+.ob-polish-after {
+  color: var(--app-text);
+  background: var(--panel-bg);
+}
+
 /* Pages 3/4: permission points + reassurance + action row */
 .ob-points {
   display: flex;

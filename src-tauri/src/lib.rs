@@ -316,6 +316,7 @@ pub fn run() {
       commands::save_dictionary,
       commands::set_onboarding_completed,
       commands::set_usage_stats,
+      commands::set_polish_enabled,
       commands::set_record_shortcut,
       commands::set_hotkey_probe,
       commands::dismiss_shortcut_prompt,

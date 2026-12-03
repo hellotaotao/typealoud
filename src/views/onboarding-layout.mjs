@@ -2,7 +2,7 @@
 export function onboardingSteps(os) {
   // The shortcut step follows Accessibility: on macOS the key can't be heard,
   // and so can't be tested, until that permission is granted.
-  return ["welcome", "privacy", "engine", "microphone", ...(os === "macos" ? ["accessibility"] : []), "shortcut", "practice"];
+  return ["welcome", "privacy", "engine", "polish", "microphone", ...(os === "macos" ? ["accessibility"] : []), "shortcut", "practice"];
 }
 
 export function onboardingEngineLayout(localTier, nemotronSupported) {

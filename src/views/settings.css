@@ -119,23 +119,26 @@
   display: none;
 }
 
-/* AI polish's key choice, shown only when both keys are saved. */
-#settings-page .polish-route {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  color: var(--text-soft);
-  font-size: 12.5px;
+/* How AI polish runs: TypeAloud's relay or the user's own OpenAI key. */
+#settings-page .polish-mode-choices {
+  margin-top: 10px;
+  width: 340px;
 }
 
-#settings-page .polish-route.hidden {
+#settings-page .polish-mode-choices.hidden {
   display: none;
 }
 
-#settings-page .polish-route select {
-  width: auto;
-  max-width: 100%;
+#polishSettingItem .link-btn {
+  display: block;
+  margin-top: 4px;
+  padding: 2px 0;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+#polishSettingItem .link-btn.hidden {
+  display: none;
 }
 
 #settings-page .input:disabled {

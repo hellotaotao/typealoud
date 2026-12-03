@@ -163,6 +163,9 @@ function bindEvents() {
   document.getElementById("obUsageStatsCheck")?.addEventListener("change", (event) => {
     void obSetUsageStats(event.target);
   });
+  document.getElementById("obPolishCheck")?.addEventListener("change", (event) => {
+    void obSetPolish(event.target);
+  });
   document.getElementById("obResumeBtn")?.addEventListener("click", resumeOnboarding);
   document.getElementById("obTryInput")?.addEventListener("input", renderObPracticeFeedback);
   document.getElementById("obHistoryHint")?.addEventListener("click", () => {
@@ -1389,6 +1392,8 @@ function renderOnboarding() {
   obRecordStep(obCurrent);
   const usageCheck = document.getElementById("obUsageStatsCheck");
   if (usageCheck && cachedSettings) usageCheck.checked = cachedSettings.usageStats !== false;
+  const polishCheck = document.getElementById("obPolishCheck");
+  if (polishCheck && cachedSettings) polishCheck.checked = cachedSettings.polishEnabled === true;
   renderObKeycaps();
   renderObMic();
   renderObAx();
@@ -1556,6 +1561,21 @@ async function obSetUsageStats(input) {
     if (settingsCheck) settingsCheck.checked = enabled;
   } catch (error) {
     console.error("Failed to save usage statistics choice:", error);
+    input.checked = !enabled;
+  }
+}
+
+async function obSetPolish(input) {
+  const enabled = input.checked;
+  try {
+    await ipc.invoke("set-polish-enabled", enabled);
+    if (cachedSettings) cachedSettings.polishEnabled = enabled;
+    // Settings lives in this window and saves its whole form, switch included.
+    const settingsCheck = document.getElementById("polishCheck");
+    if (settingsCheck) settingsCheck.checked = enabled;
+    window.TypeAloudSettings?.refreshPolish?.();
+  } catch (error) {
+    console.error("Failed to save the AI polish choice:", error);
     input.checked = !enabled;
   }
 }

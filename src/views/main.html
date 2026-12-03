@@ -85,6 +85,28 @@
         </div>
       </div>
 
+      <!-- AI polish: asked once, off unless the user ticks it, since it sends
+           the text through TypeAloud's server. -->
+      <div class="onboard-page" data-ob-step="polish">
+        <div class="onboard-page-content">
+          <div class="ob-hero-icon"><span class="material-icons" aria-hidden="true">auto_fix_high</span></div>
+          <h1 data-i18n="onboarding.polish.title">Turn on AI polish?</h1>
+          <p class="ob-lead" data-i18n="onboarding.polish.lead">After you speak, AI tidies the text: self-corrections and filler words go, punctuation is fixed, and every other word stays.</p>
+          <div class="ob-polish-example">
+            <div class="ob-polish-before" data-i18n="onboarding.polish.before">um let's meet at three, no wait, four, and uh tell everyone</div>
+            <span class="material-icons" aria-hidden="true">arrow_downward</span>
+            <div class="ob-polish-after" data-i18n="onboarding.polish.after">Let's meet at four, and tell everyone.</div>
+          </div>
+          <label class="ob-usage-stats">
+            <input type="checkbox" id="obPolishCheck">
+            <span>
+              <span class="ob-usage-stats-title" data-i18n="onboarding.polish.checkTitle">Turn on AI polish</span>
+              <span class="ob-usage-stats-desc" data-i18n="onboarding.polish.checkDesc">Free from TypeAloud.</span>
+            </span>
+          </label>
+        </div>
+      </div>
+
       <!-- Microphone -->
       <div class="onboard-page" data-ob-step="microphone">
         <div class="onboard-page-content">
@@ -486,7 +508,7 @@
               <div class="setting-info">
                 <div class="setting-title" id="apiKeyTitle" data-i18n="settings.apiKey.title">API keys</div>
                 <div class="setting-description" id="apiKeyDescription" data-i18n="settings.apiKey.description">
-                  Only cloud transcription and AI polish need one. Stored only on this computer.
+                  Only cloud transcription, and AI polish on your own key, need one. Stored only on this computer.
                 </div>
               </div>
               <!-- The saved keys; the editors below change them through set-api-key. -->
@@ -494,12 +516,12 @@
               <input type="hidden" id="apiKeyOpenAI" />
               <div class="api-key-row" id="apiKeyFieldOpenAI">
                 <div class="api-key-label">OpenAI</div>
-                <p class="api-key-use" data-i18n="settings.apiKey.openaiUse">For OpenAI transcription and AI polish.</p>
+                <p class="api-key-use" data-i18n="settings.apiKey.openaiUse">For OpenAI transcription, and for AI polish on your own key.</p>
                 <div class="key-editor" id="keyEditorOpenAI" data-provider="openai"></div>
               </div>
               <div class="api-key-row" id="apiKeyFieldOpenRouter">
                 <div class="api-key-label">OpenRouter</div>
-                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription and AI polish.</p>
+                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription.</p>
                 <div class="key-editor" id="keyEditorOpenRouter" data-provider="openrouter"></div>
               </div>
             </div>
@@ -633,17 +655,17 @@
                 <div class="setting-description" id="polishDescription" data-i18n="settings.polish.description">
                   After transcribing, a language model fixes self-corrections, drops verbal tics and repairs punctuation, without rewording anything else.
                 </div>
-                <p class="setting-note" id="polishPrivacyNote" data-i18n="settings.polish.privacy">Sends the transcribed text, never the audio, to OpenAI: directly with an OpenAI key, or through OpenRouter, which passes it only to OpenAI. If it fails or is slow, the original text is inserted.</p>
-                <!-- Only when both keys are saved; otherwise the one key there is used. -->
-                <div class="polish-route hidden" id="polishRouteRow">
-                  <label for="polishRouteSelect" data-i18n="settings.polish.routeLabel">Polish with</label>
-                  <select class="input" id="polishRouteSelect">
-                    <option value="" data-i18n="settings.polish.routeOptionOpenAI">OpenAI key, directly to OpenAI</option>
-                    <option value="openrouter" data-i18n="settings.polish.routeOptionOpenRouter">OpenRouter key, through OpenRouter to OpenAI</option>
-                  </select>
+                <!-- How polish runs: TypeAloud's free relay (default) or the
+                     user's own OpenAI key. Shown once the user asks for the
+                     choice, or while the own key is in use. -->
+                <div class="segmented-choices polish-mode-choices hidden" id="polishModeChoices" role="group" aria-labelledby="polishTitle">
+                  <button type="button" class="setting-choice" data-polish-mode="typealoud" aria-pressed="true" data-i18n="settings.polish.modeTypeAloud">TypeAloud (free)</button>
+                  <button type="button" class="setting-choice" data-polish-mode="own" aria-pressed="false" data-i18n="settings.polish.modeOwn">My own OpenAI key</button>
                 </div>
+                <p class="setting-note" id="polishPrivacyNote"></p>
+                <button type="button" class="link-btn hidden" id="polishUseOwnBtn" data-i18n="settings.polish.useOwn">Rather not go through TypeAloud? Use your own OpenAI key</button>
                 <p class="setting-note hidden" id="polishKeyStatus" aria-live="polite"></p>
-                <button type="button" class="link-btn hidden" id="polishAddKeyBtn" data-i18n="settings.polish.addKey">Add an API key</button>
+                <button type="button" class="link-btn hidden" id="polishAddKeyBtn" data-i18n="settings.polish.addKey">Add an OpenAI key</button>
                 <p class="setting-note hidden" id="polishStats" aria-live="polite"></p>
               </div>
               <div class="setting-control">
