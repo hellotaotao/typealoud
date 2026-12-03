@@ -5504,7 +5504,7 @@ dependencies = [
 
 [[package]]
 name = "typealoud"
-version = "1.23.3"
+version = "1.24.0"
 dependencies = [
  "anyhow",
  "arboard",
