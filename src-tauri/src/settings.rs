@@ -86,6 +86,11 @@ pub fn normalize_local_compute(value: &str) -> &'static str {
   crate::local_asr::ComputePreference::parse(value).as_str()
 }
 
+/// Only OpenRouter is a choice; anything else means the default, OpenAI.
+pub fn normalize_polish_route(value: &str) -> &'static str {
+  if value == "openrouter" { "openrouter" } else { "" }
+}
+
 fn default_shortcut() -> String {
   DEFAULT_RECORD_SHORTCUT.into()
 }
@@ -111,6 +116,10 @@ pub struct AppConfig {
   /// (polish.rs). Off until the user turns it on: it sends text off the machine.
   #[serde(default)]
   pub polish_enabled: bool,
+  /// Which saved key polish uses when both are there: "openrouter", or empty
+  /// for the default, OpenAI directly (polish::route).
+  #[serde(default)]
+  pub polish_route: String,
   #[serde(default = "default_ui_language")]
   pub ui_language: String,
   #[serde(default = "default_ui_theme")]
@@ -170,6 +179,7 @@ impl Default for AppConfig {
       merge_spelled_letters: default_merge_spelled_letters(),
       remove_filler_words: default_remove_filler_words(),
       polish_enabled: false,
+      polish_route: String::new(),
       ui_language: default_ui_language(),
       ui_theme: default_ui_theme(),
       model: default_model(),
@@ -232,6 +242,7 @@ pub struct SettingsPayload {
   pub merge_spelled_letters: bool,
   pub remove_filler_words: bool,
   pub polish_enabled: bool,
+  pub polish_route: String,
   pub ui_language: String,
   pub ui_theme: String,
   pub model: String,
@@ -300,6 +311,7 @@ impl SettingsPayload {
       merge_spelled_letters: config.merge_spelled_letters,
       remove_filler_words: config.remove_filler_words,
       polish_enabled: config.polish_enabled,
+      polish_route: normalize_polish_route(&config.polish_route).into(),
       ui_language: config.ui_language.clone(),
       ui_theme: config.ui_theme.clone(),
       model: config.model.clone(),

@@ -603,6 +603,7 @@ pub fn save_settings(
     // its empty fields back over them.
     config.api_key_openrouter = existing.api_key_openrouter.clone();
     config.api_key_openai = existing.api_key_openai.clone();
+    config.polish_route = settings::normalize_polish_route(&config.polish_route).into();
     if config.provider == crate::local_asr::LOCAL_PROVIDER {
       // The form's key fields are hidden for the local provider; keep the stored
       // legacy key instead of clobbering it with the (empty) local selection.
@@ -1185,7 +1186,7 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   if !config.polish_enabled {
     return (text, None);
   }
-  let Some((route, api_key)) = crate::polish::route(&config.api_key_openai, &config.api_key_openrouter) else {
+  let Some((route, api_key)) = crate::polish::route(&config.api_key_openai, &config.api_key_openrouter, &config.polish_route) else {
     return (text, None);
   };
   let chars = text.chars().count();

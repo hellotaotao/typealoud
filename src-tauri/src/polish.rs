@@ -55,17 +55,19 @@ impl Route {
   }
 }
 
-/// An OpenAI key goes straight to OpenAI, so it wins when both are saved;
-/// otherwise an OpenRouter key reaches the same model through OpenRouter.
-pub fn route<'a>(openai_key: &'a str, openrouter_key: &'a str) -> Option<(Route, &'a str)> {
+/// With both keys saved the user picks (`preferred`, the config's
+/// `polish_route`): OpenAI directly by default, or OpenRouter, which was the
+/// faster of the two in a test from Australia on 2026-12-03. With one key,
+/// that key is used whatever the choice says.
+pub fn route<'a>(openai_key: &'a str, openrouter_key: &'a str, preferred: &str) -> Option<(Route, &'a str)> {
   let openai_key = openai_key.trim();
   let openrouter_key = openrouter_key.trim();
-  if !openai_key.is_empty() {
-    Some((Route::OpenAI, openai_key))
-  } else if !openrouter_key.is_empty() {
-    Some((Route::OpenRouter, openrouter_key))
-  } else {
-    None
+  let prefer_openrouter = crate::settings::normalize_polish_route(preferred) == "openrouter";
+  match (openai_key.is_empty(), openrouter_key.is_empty()) {
+    (false, false) if prefer_openrouter => Some((Route::OpenRouter, openrouter_key)),
+    (false, _) => Some((Route::OpenAI, openai_key)),
+    (true, false) => Some((Route::OpenRouter, openrouter_key)),
+    (true, true) => None,
   }
 }
 
@@ -74,7 +76,7 @@ pub fn preconnect_route(config: &crate::settings::AppConfig, session_provider: &
   if !config.polish_enabled || !matches!(session_provider, "local" | "openai" | "openrouter") {
     return None;
   }
-  let (route, _) = route(&config.api_key_openai, &config.api_key_openrouter)?;
+  let (route, _) = route(&config.api_key_openai, &config.api_key_openrouter, &config.polish_route)?;
   (route.label() != session_provider).then_some(route)
 }
 
@@ -482,6 +484,9 @@ mod tests {
     config.api_key_openai = "openai-test".into();
     assert_eq!(preconnect_route(&config, "openrouter"), Some(Route::OpenAI));
     assert_eq!(preconnect_route(&config, "openai"), None);
+    config.polish_route = "openrouter".into();
+    assert_eq!(preconnect_route(&config, "openai"), Some(Route::OpenRouter));
+    assert_eq!(preconnect_route(&config, "openrouter"), None);
 
     config.api_key_openai.clear();
     config.api_key_openrouter.clear();
@@ -496,7 +501,7 @@ mod tests {
   async fn live_polish() {
     let openai = std::env::var("OPENAI_API_KEY").unwrap_or_default();
     let openrouter = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
-    let (route, key) = route(&openai, &openrouter).expect("OPENAI_API_KEY or OPENROUTER_API_KEY");
+    let (route, key) = route(&openai, &openrouter, "").expect("OPENAI_API_KEY or OPENROUTER_API_KEY");
     let client = reqwest::Client::new();
     for text in [
       "嗯我们明天三点开会，啊不对，是四点开会，记得通知大家",
@@ -614,10 +619,14 @@ mod tests {
   }
 
   #[test]
-  fn an_openai_key_wins_over_an_openrouter_key() {
-    assert_eq!(route(" sk-a ", "sk-or-b"), Some((Route::OpenAI, "sk-a")));
-    assert_eq!(route("  ", "sk-or-b "), Some((Route::OpenRouter, "sk-or-b")));
-    assert_eq!(route("", " "), None);
+  fn the_chosen_key_wins_and_openai_is_the_default() {
+    assert_eq!(route(" sk-a ", "sk-or-b", ""), Some((Route::OpenAI, "sk-a")));
+    assert_eq!(route(" sk-a ", "sk-or-b", "openrouter"), Some((Route::OpenRouter, "sk-or-b")));
+    assert_eq!(route(" sk-a ", "sk-or-b", "bogus"), Some((Route::OpenAI, "sk-a")));
+    // A choice whose key is missing falls back to the key that is there.
+    assert_eq!(route("sk-a", " ", "openrouter"), Some((Route::OpenAI, "sk-a")));
+    assert_eq!(route("  ", "sk-or-b ", ""), Some((Route::OpenRouter, "sk-or-b")));
+    assert_eq!(route("", " ", "openrouter"), None);
   }
 
   #[test]

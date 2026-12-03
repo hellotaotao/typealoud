@@ -119,6 +119,25 @@
   display: none;
 }
 
+/* AI polish's key choice, shown only when both keys are saved. */
+#settings-page .polish-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+#settings-page .polish-route.hidden {
+  display: none;
+}
+
+#settings-page .polish-route select {
+  width: auto;
+  max-width: 100%;
+}
+
 #settings-page .input:disabled {
   opacity: 0.5;
   cursor: default;

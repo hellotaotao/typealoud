@@ -499,7 +499,7 @@
               </div>
               <div class="api-key-row" id="apiKeyFieldOpenRouter">
                 <div class="api-key-label">OpenRouter</div>
-                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription, and for AI polish when there is no OpenAI key.</p>
+                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription and AI polish.</p>
                 <div class="key-editor" id="keyEditorOpenRouter" data-provider="openrouter"></div>
               </div>
             </div>
@@ -634,6 +634,14 @@
                   After transcribing, a language model fixes self-corrections, drops verbal tics and repairs punctuation, without rewording anything else.
                 </div>
                 <p class="setting-note" id="polishPrivacyNote" data-i18n="settings.polish.privacy">Sends the transcribed text, never the audio, to OpenAI: directly with an OpenAI key, or through OpenRouter, which passes it only to OpenAI. If it fails or is slow, the original text is inserted.</p>
+                <!-- Only when both keys are saved; otherwise the one key there is used. -->
+                <div class="polish-route hidden" id="polishRouteRow">
+                  <label for="polishRouteSelect" data-i18n="settings.polish.routeLabel">Polish with</label>
+                  <select class="input" id="polishRouteSelect">
+                    <option value="" data-i18n="settings.polish.routeOptionOpenAI">OpenAI key, directly to OpenAI</option>
+                    <option value="openrouter" data-i18n="settings.polish.routeOptionOpenRouter">OpenRouter key, through OpenRouter to OpenAI</option>
+                  </select>
+                </div>
                 <p class="setting-note hidden" id="polishKeyStatus" aria-live="polite"></p>
                 <button type="button" class="link-btn hidden" id="polishAddKeyBtn" data-i18n="settings.polish.addKey">Add an API key</button>
                 <p class="setting-note hidden" id="polishStats" aria-live="polite"></p>
