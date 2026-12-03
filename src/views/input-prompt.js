@@ -512,8 +512,7 @@ class VoiceInputPrompt {
     // wait that remains is the model's, so say so instead of "Transcribing".
     ipc.on("transcription-polishing", () => {
       if (this.transcriptionInProgressCount === 0) return;
-      this.isPolishing = true;
-      this.updateStatusText();
+      this.setPolishing(true);
     });
 
     // Qwen emits preview text while decoding after release; Nemotron emits it
@@ -910,6 +909,27 @@ class VoiceInputPrompt {
       }
     }
     return count;
+  }
+
+  // AI polish holds the finished text for one to two seconds before it is
+  // inserted. Without a visible change the prompt looked frozen at exactly the
+  // moment the user expects the text to land, so the box says what is
+  // happening and the bubble's text shimmers until the answer arrives.
+  setPolishing(on) {
+    if (!!this.isPolishing === on) return;
+    this.isPolishing = on;
+    document.body?.classList?.toggle("polishing", on);
+    const icon = this.promptElement?.querySelector?.(".microphone-icon");
+    const title = t("inputPrompt.polishingTitle");
+    if (on && this.promptText) {
+      this.titleBeforePolish = this.promptText.textContent;
+      this.promptText.textContent = title;
+      if (icon) icon.textContent = "auto_awesome";
+    } else if (this.promptText) {
+      if (this.promptText.textContent === title) this.promptText.textContent = this.titleBeforePolish ?? "";
+      if (icon) icon.textContent = "mic";
+    }
+    this.updateStatusText();
   }
 
   updateStatusText() {
@@ -2860,6 +2880,7 @@ class VoiceInputPrompt {
 
       // Reveal the prompt only after every selected engine is ready to receive
       // audio. The visible Listening state therefore never drops first words.
+      this.setPolishing(false);
       this.promptElement.classList.add("visible", "recording");
       this.promptText.textContent = this.recordingPromptText();
 
@@ -3268,7 +3289,7 @@ class VoiceInputPrompt {
     let terminalState = "completed";
 
     this.transcriptionInProgressCount += 1;
-    this.isPolishing = false;
+    this.setPolishing(false);
     this.activeTranscriptionSessionIds.add(sessionId);
     this.updateStatusText();
     try {
@@ -3526,7 +3547,7 @@ class VoiceInputPrompt {
       this.cancelledTranscriptionSessionIds.delete(sessionId);
       this.activeTranscriptionSessionIds.delete(sessionId);
       this.transcriptionInProgressCount = Math.max(0, this.transcriptionInProgressCount - 1);
-      if (this.transcriptionInProgressCount === 0) this.isPolishing = false;
+      if (this.transcriptionInProgressCount === 0) this.setPolishing(false);
       recordingSession.lifecycle.processingFinished = true;
       if ((recordingSession.lifecycle.state !== "ready" || terminalState !== "completed") &&
         !["completed", "cancelled", "failed"].includes(recordingSession.lifecycle.state)) {

@@ -221,8 +221,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   single letters (when `merge_spelled_letters` is enabled); both default on. Run it only on
   complete results before History/insertion, never on individual chunks or live partials.
 - `polish.rs` — optional AI polish (`polish_enabled`, off by default): each finished transcript is
-  sent as text to OpenRouter on the user's own key (`openai/gpt-6-luna`, reasoning off, `zdr`,
-  OpenAI only), after `prepare_final_transcription` and before History. The dictionary's terms go
+  sent as text to OpenRouter on the user's own key (`openai/gpt-6-luna`, reasoning off,
+  routed to OpenAI only), after `prepare_final_transcription` and before History. The dictionary's terms go
   with the text, so the model can fix sound-alikes `terms.rs` leaves alone on purpose ("Cloud App"
   for "Claude App"), and the dictionary's rules and terms run again on the answer. **Invariants:** polish never fails a dictation (skip, error,
   timeout or a rejected answer all keep the unpolished text, silently); `accept` rejects answers

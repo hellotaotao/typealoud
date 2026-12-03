@@ -1,7 +1,7 @@
 # 云端润色
 
 **日期：** 2026-10-13
-**状态：** 中转服务已写好，放在官网仓库 `typealoud-web`（`api/polish.js`、`relay/`），随官网部署；2026-11-21 起经 Vercel AI Gateway 调模型（见"中转服务"一节）。配好存储和 Gateway 付费账户前返回 503，客户端也还没接它。2026-11-28 起客户端先走另一条路：用户自己的 OpenRouter key 直连 OpenRouter（`openai/gpt-6-luna`，要求零保留、只走 OpenAI），默认关闭，见文末"先走 OpenRouter"一节。提示词在该仓库的 `relay/prompt.js`，测试用例在它的 `scripts/polish-eval/`。
+**状态：** 中转服务已写好，放在官网仓库 `typealoud-web`（`api/polish.js`、`relay/`），随官网部署；2026-11-21 起经 Vercel AI Gateway 调模型（见"中转服务"一节）。配好存储和 Gateway 付费账户前返回 503，客户端也还没接它。2026-11-28 起客户端先走另一条路：用户自己的 OpenRouter key 直连 OpenRouter（`openai/gpt-6-luna`，只走 OpenAI，不要求零保留），默认关闭，见文末"先走 OpenRouter"一节。提示词在该仓库的 `relay/prompt.js`，测试用例在它的 `scripts/polish-eval/`。
 
 ## 要解决的问题
 
@@ -193,8 +193,10 @@ POST /v1/polish
 
 和上面设计不同的地方：
 
-- 请求从客户端直接发到 `https://openrouter.ai/api/v1/chat/completions`，参数是 `reasoning.effort: "none"` 和 `provider: { zdr: true, data_collection: "deny", only: ["openai"] }`。没有额度和预算这几道闸，花的是用户自己的钱。
+- 请求从客户端直接发到 `https://openrouter.ai/api/v1/chat/completions`，参数是 `reasoning.effort: "none"` 和 `provider: { only: ["openai"] }`。没有额度和预算这几道闸，花的是用户自己的钱。
+- 不要求零保留（2026-12-03 改）。之前要求 `zdr: true`，可 OpenRouter 上 OpenAI 自家的节点都不提供零保留，请求只能落到 Azure，结果是慢（同一句 45 字口述连发 20 次，中位数 1.43 秒、最慢 3.11 秒），而且 OpenAI key 没法直接用来润色。用户本来就肯把录音交给 OpenAI 转写，文字交给 OpenAI 润色没有理由要更严的条件，零保留也不是用户提的要求，所以去掉了，只限定由 OpenAI 自己处理，不让 OpenRouter 转给别的托管商。改后实测 3 段口述各 3 次，中位数 0.88–0.98 秒。
 - 提示词复制到了客户端（`src-tauri/src/data/polish-prompt.txt`），并多了一条：用户词典里的词跟着原文一起发（放在用户消息的 `<词典>` 标签里，系统提示词保持不变以便缓存），发音相近、按上下文明显指词典里某个词的地方改成词典写法。原因是本地的术语纠正故意不改普通英文单词（`terms.rs`），"Cloud App"这类错只能靠上下文判断。相应地，跳过规则多一条：句子里有英文词和词典里的词拼写接近但不相同，也发出去。
 - 快速档还没开，要等用真 key 测过 OpenRouter 怎么选 OpenAI 的 priority 档以后再定。
 - 跳过规则、本地校验、超时、History 存原文、失败直接用原文，都按上面的设计实现（`polish.rs`、`commands.rs` 的 `polish_final_text`）。
 - 费用统计：OpenRouter 每次响应的 `usage.cost` 就是这次实际扣的钱，按天累加在本机 `polish-stats.json`（`polish_stats.rs`），设置的润色那一行和首页卡片显示过去 7 天的次数、改了文字的次数和扣费。超时的请求可能也扣了费但拿不到金额，单独计数并提示。
+- 2026-11-29 放宽了尺度，加了两件事。一是断句：千问常把一整段话用逗号连成一句，提示词改成按意思断句、原文的逗号不算数。二是数字：日期、时刻、钱、百分比、小数、带单位的量、版本号和十以上的数写成阿拉伯数字（二零二六年 → 2026年，千问三点五 → 千问3.5），十以内的日常计数、约数、序数和成语保留汉字。相应地，跳过规则只跳过"一个分句、没有汉字数字、也没别的可整理"的文字，两个分句以上都发；本地校验把数字和汉字数字算成同一种字，免得 2026 被当成新增内容退回。这一版还没跑官网仓库的评测用例（Gateway 没开通），客户端提示词从此和 `relay/prompt.js` 分开了。

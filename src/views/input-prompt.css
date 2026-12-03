@@ -460,6 +460,44 @@ body.has-transcription .input-prompt.recording {
    an intentional-looking "more above" affordance, robust to any line-height
    and scroll position. Applied only when actually scrolled, so short
    transcripts render at full strength. */
+/* AI polish is working on the finished text (input-prompt.js setPolishing):
+   a highlight sweeps across the words until the answer arrives, so the pause
+   before insertion reads as work in progress rather than a frozen window. The
+   gradient is clipped to the glyphs and scrolls with the text. */
+body.polishing .transcription-text-inner {
+  background-image: linear-gradient(100deg,
+    var(--prompt-text) 0%, var(--prompt-text) 40%,
+    var(--prompt-accent-bright) 50%,
+    var(--prompt-text) 60%, var(--prompt-text) 100%);
+  background-size: 300% 100%;
+  background-attachment: local;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: polishSweep 1.4s linear infinite;
+}
+
+@keyframes polishSweep {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+body.polishing .microphone-icon {
+  animation: micGlow 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.polishing .transcription-text-inner {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    opacity: 0.6;
+  }
+  body.polishing .microphone-icon {
+    animation: none;
+  }
+}
+
 .transcription-text-inner.scrolled {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 15px);
   mask-image: linear-gradient(to bottom, transparent 0, black 15px);

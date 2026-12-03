@@ -410,12 +410,13 @@
         polish: {
           title: "AI polish",
           description: "After transcribing, a language model fixes self-corrections (\"three, no, four\" → \"four\"), drops verbal tics and repairs punctuation. Everything else stays word for word.",
-          privacy: "Sends the transcribed text, never the audio, to OpenRouter with your key; OpenRouter passes it to OpenAI with zero data retention. If it fails or takes too long, the original text is inserted. History keeps the original.",
+          privacy: "Sends the transcribed text, never the audio, to OpenRouter with your key, which passes it only to OpenAI. If it fails or takes too long, the original text is inserted. History keeps the original.",
           keyMissing: "Needs an OpenRouter API key. Polishing an hour of dictation costs about one or two US cents.",
           keyWrongKind: "This does not look like an OpenRouter key (they start with sk-or-). Polish will not work with it.",
           keyRejected: "OpenRouter refused this key (wrong, revoked or out of credit), so dictations were inserted without polish.",
           homeTitle: "AI polish",
           statsSummary: "Last 7 days: polished {sent} times, {changed} of them changed the text. OpenRouter charged {cost}.",
+          statsFailed: "{count} requests failed and were not polished.",
           statsTimedOut: "{count} more timed out; anything charged for those is not counted.",
           statsNone: "Nothing polished in the last 7 days yet.",
         },
@@ -663,7 +664,8 @@
         cancelled: "Cancelled",
         processing: "Processing...",
         transcribing: "Transcribing audio...",
-        polishing: "Polishing...",
+        polishing: "Inserts as soon as it is done",
+        polishingTitle: "AI polishing…",
         recordingWithDuration: "Recording {duration}",
         transcribingCount: "Transcribing ({count})",
         inserting: "Inserting...",
@@ -716,9 +718,9 @@
         dropHint: "支持 MP3、M4A、WAV、FLAC、MP4、MOV 等格式，单个文件最长 4 小时。",
         dropActive: "松开即开始转写",
         dropNotMedia: "这些看起来不是音频或视频文件",
+        dropCompact: "把音频或视频文件拖进窗口，或者",
         pick: "选择文件\u2026",
         engineLocal: "{engine} 在这台电脑上转写，文件不会上传。",
-        dropCompact: "把音频或视频文件拖进窗口，或者",
         engineCloud: "当前引擎是 {engine}，音频会上传到 {engine} 转写。想留在本机，换成千问即可。",
         changeEngine: "更换引擎",
         listLabel: "已转写的文件",
@@ -1102,12 +1104,13 @@
         polish: {
           title: "AI 润色",
           description: "转写完由大模型整理一遍：说错了自己改口的地方（「三点，不对，四点」→「四点」）、口头禅和重复去掉，标点补齐。其余的字一个不改。",
-          privacy: "会把转写出来的文字（不是录音）用你的 key 发给 OpenRouter，再由它转给 OpenAI 处理，要求零保留。失败或太慢时直接插入原文，History 里也留着原文。",
+          privacy: "会把转写出来的文字（不是录音）用你的 key 发给 OpenRouter，再由它只转给 OpenAI 处理。失败或太慢时直接插入原文，History 里也留着原文。",
           keyMissing: "需要一个 OpenRouter API key。润色一小时的口述大约花一两美分。",
           keyWrongKind: "这不像 OpenRouter 的 key（应该以 sk-or- 开头），用它润色不了。",
           keyRejected: "OpenRouter 拒绝了这个 key（填错了、已作废或余额不足），刚才的口述都没有润色，直接插入了原文。",
           homeTitle: "AI 润色",
           statsSummary: "过去 7 天：润色 {sent} 次，其中 {changed} 次改了文字。OpenRouter 实际扣费 {cost}。",
+          statsFailed: "另有 {count} 次请求失败，没有润色。",
           statsTimedOut: "另有 {count} 次超时，这几次如果扣了费，没算进去。",
           statsNone: "过去 7 天还没有润色过。",
         },
@@ -1350,7 +1353,8 @@
         cancelled: "已取消",
         processing: "处理中...",
         transcribing: "正在转写...",
-        polishing: "整理中...",
+        polishing: "整理好就自动输入",
+        polishingTitle: "AI 润色中…",
         recordingWithDuration: "录音中 {duration}",
         transcribingCount: "转写中（{count}）",
         inserting: "正在输入文字...",
@@ -1524,7 +1528,10 @@
       : cost < 0.0001 ? "< $0.0001"
       : cost < 0.01 ? "$" + cost.toFixed(4)
       : "$" + cost.toFixed(2);
-    let line = t("settings.polish.statsSummary", { sent: stats.sent, changed: stats.changed || 0, cost: money });
+    // "Polished" counts only answered requests; failures and timeouts are said apart.
+    const answered = Math.max(0, stats.sent - (stats.failed || 0) - (stats.timedOut || 0));
+    let line = t("settings.polish.statsSummary", { sent: answered, changed: stats.changed || 0, cost: money });
+    if (stats.failed > 0) line += " " + t("settings.polish.statsFailed", { count: stats.failed });
     if (stats.timedOut > 0) line += " " + t("settings.polish.statsTimedOut", { count: stats.timedOut });
     return line;
   }
