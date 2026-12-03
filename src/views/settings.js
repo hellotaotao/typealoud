@@ -813,15 +813,237 @@ async function renderPolishStats() {
   note.textContent = window.TypeAloudI18n?.formatPolishStats(stats) ?? "";
 }
 
+// --- API key editors ---
+// A key is stored only through an editor's Save button, after the provider has
+// been asked whether it works. The hidden #apiKeyOpenRouter / #apiKeyOpenAI
+// inputs hold the stored keys for the rest of the page (engine cards, polish
+// row, activation check); several editors can show the same provider's key.
+const KEY_INPUT_IDS = { openrouter: "apiKeyOpenRouter", openai: "apiKeyOpenAI" };
+const KEY_PROVIDER_NAMES = { openrouter: "OpenRouter", openai: "OpenAI" };
+const keyEditorStates = new Map();
+
+function storedKey(provider) {
+  return document.getElementById(KEY_INPUT_IDS[provider])?.value.trim() || "";
+}
+
+// The provider prefix and the last four characters: enough to tell keys apart.
+function maskKey(key) {
+  const prefix = key.startsWith("sk-or-") ? "sk-or-" : key.startsWith("sk-") ? "sk-" : "";
+  return `${prefix}…${key.slice(-4)}`;
+}
+
+function keyEditorState(editor) {
+  if (!keyEditorStates.has(editor.id)) {
+    keyEditorStates.set(editor.id, { editing: false, busy: false, status: null });
+  }
+  return keyEditorStates.get(editor.id);
+}
+
+function buildKeyEditor(editor) {
+  const provider = editor.dataset.provider;
+  const inputId = `${editor.id}Input`;
+  editor.innerHTML = `
+    <div class="key-editor-row key-editor-saved">
+      <span class="key-saved-text"></span>
+      <button type="button" class="btn-secondary key-btn" data-action="test" data-i18n="settings.apiKey.test">Test</button>
+      <button type="button" class="btn-secondary key-btn" data-action="change" data-i18n="settings.apiKey.change">Change</button>
+      <button type="button" class="btn-secondary key-btn" data-action="delete" data-i18n="settings.apiKey.delete">Delete</button>
+    </div>
+    <div class="key-editor-row key-editor-edit">
+      <span class="key-input-wrap">
+        <input type="password" class="input api-key-input" id="${inputId}" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.${provider}Placeholder" data-i18n-attr="placeholder" />
+        <button type="button" class="reveal-btn material-icons" data-target="${inputId}" data-i18n="settings.apiKey.reveal" data-i18n-attr="aria-label,title">visibility</button>
+      </span>
+      <button type="button" class="btn-secondary key-btn" data-action="save" data-i18n="settings.apiKey.save">Save</button>
+      <button type="button" class="btn-secondary key-btn" data-action="cancel" data-i18n="settings.apiKey.cancel">Cancel</button>
+    </div>
+    <p class="key-status" role="status" aria-live="polite"></p>`;
+  applyI18n(editor);
+  const input = editor.querySelector("input");
+  editor.querySelector(".reveal-btn").addEventListener("click", (event) => toggleKeyReveal(event.currentTarget));
+  input.addEventListener("input", () => renderKeyEditor(editor));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void saveKeyFromEditor(editor);
+    } else if (event.key === "Escape" && storedKey(provider)) {
+      event.preventDefault();
+      closeKeyEditor(editor);
+    }
+  });
+  editor.querySelectorAll("[data-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const action = button.getAttribute("data-action");
+      if (action === "save") void saveKeyFromEditor(editor);
+      else if (action === "test") void testStoredKey(editor);
+      else if (action === "delete") void deleteStoredKey(editor);
+      else if (action === "change") openKeyEditor(editor);
+      else if (action === "cancel") closeKeyEditor(editor);
+    });
+  });
+}
+
+function setupKeyEditors() {
+  document.querySelectorAll(".key-editor[data-provider]").forEach((editor) => {
+    buildKeyEditor(editor);
+    renderKeyEditor(editor);
+  });
+}
+
+function renderKeyEditor(editor) {
+  const provider = editor.dataset.provider;
+  const state = keyEditorState(editor);
+  const key = storedKey(provider);
+  const editing = state.editing || !key;
+  const input = editor.querySelector("input");
+  editor.querySelector(".key-editor-saved").hidden = editing;
+  editor.querySelector(".key-editor-edit").hidden = !editing;
+  editor.querySelector(".key-saved-text").textContent = key
+    ? translate("settings.apiKey.savedAs", { key: maskKey(key) })
+    : "";
+  editor.querySelector('[data-action="cancel"]').hidden = !key;
+  editor.querySelectorAll("button").forEach((button) => {
+    button.disabled = state.busy;
+  });
+  input.disabled = state.busy;
+  editor.querySelector('[data-action="save"]').disabled = state.busy || !input.value.trim();
+  const status = editor.querySelector(".key-status");
+  status.textContent = state.status ? translate(state.status.key, state.status.vars) : "";
+  status.dataset.tone = state.status?.tone || "";
+  status.hidden = !state.status;
+}
+
+function renderKeyEditors() {
+  document.querySelectorAll(".key-editor[data-provider]").forEach(renderKeyEditor);
+}
+
+// Page (re)loads drop old results; a half-typed key stays.
+function resetKeyEditorStatuses() {
+  keyEditorStates.forEach((state) => {
+    if (!state.busy) state.status = null;
+  });
+  renderKeyEditors();
+}
+
+function openKeyEditor(editor) {
+  const state = keyEditorState(editor);
+  state.editing = true;
+  state.status = null;
+  renderKeyEditor(editor);
+  editor.querySelector("input")?.focus();
+}
+
+function closeKeyEditor(editor) {
+  const state = keyEditorState(editor);
+  state.editing = false;
+  state.status = null;
+  editor.querySelector("input").value = "";
+  renderKeyEditor(editor);
+}
+
+async function checkKey(provider, key) {
+  try {
+    return await ipc.invoke("check-api-key", provider, key);
+  } catch (error) {
+    console.warn("Key check failed:", error);
+    return { status: "unreachable", balance: null };
+  }
+}
+
+function keyCheckStatus(prefix, provider, result) {
+  const vars = { provider: KEY_PROVIDER_NAMES[provider] };
+  if (result.status === "invalid") return { key: `settings.apiKey.${prefix}Invalid`, vars, tone: "error" };
+  if (result.status === "unreachable") return { key: `settings.apiKey.${prefix}Unreachable`, vars, tone: "warn" };
+  if (typeof result.balance === "number") {
+    return { key: `settings.apiKey.${prefix}ValidBalance`, vars: { ...vars, balance: `$${result.balance.toFixed(2)}` }, tone: "ok" };
+  }
+  return { key: `settings.apiKey.${prefix}Valid`, vars, tone: "ok" };
+}
+
+// Every view of the key follows a stored change.
+function afterStoredKeyChange(provider) {
+  if (provider === "openrouter") polishKeyRejected = false;
+  renderKeyEditors();
+  renderEngineCards();
+  renderPolishFields();
+}
+
+async function runKeyEditorTask(editor, task) {
+  const state = keyEditorState(editor);
+  if (state.busy) return;
+  state.busy = true;
+  state.status = { key: "settings.apiKey.checking", tone: "busy" };
+  renderKeyEditor(editor);
+  try {
+    await task(state);
+  } finally {
+    state.busy = false;
+    renderKeyEditor(editor);
+  }
+}
+
+// A refused key is not stored. When the provider can't be reached the key is
+// stored anyway: being offline says nothing about the key.
+function saveKeyFromEditor(editor) {
+  const provider = editor.dataset.provider;
+  const input = editor.querySelector("input");
+  const key = input.value.trim();
+  if (!key) return Promise.resolve();
+  return runKeyEditorTask(editor, async (state) => {
+    const result = await checkKey(provider, key);
+    if (result.status === "invalid") {
+      state.status = keyCheckStatus("save", provider, result);
+      return;
+    }
+    try {
+      await ipc.invoke("set-api-key", provider, key);
+    } catch (error) {
+      console.error("Failed to save key:", error);
+      state.status = { key: "settings.apiKey.saveFailed", tone: "error" };
+      return;
+    }
+    document.getElementById(KEY_INPUT_IDS[provider]).value = key;
+    input.value = "";
+    state.editing = false;
+    state.status = keyCheckStatus("save", provider, result);
+    afterStoredKeyChange(provider);
+  });
+}
+
+function testStoredKey(editor) {
+  const provider = editor.dataset.provider;
+  const key = storedKey(provider);
+  if (!key) return Promise.resolve();
+  return runKeyEditorTask(editor, async (state) => {
+    state.status = keyCheckStatus("test", provider, await checkKey(provider, key));
+  });
+}
+
+async function deleteStoredKey(editor) {
+  const provider = editor.dataset.provider;
+  if (!storedKey(provider)) return;
+  if (!confirm(translate("settings.apiKey.deleteConfirm", { provider: KEY_PROVIDER_NAMES[provider] }))) return;
+  const state = keyEditorState(editor);
+  try {
+    await ipc.invoke("set-api-key", provider, "");
+  } catch (error) {
+    console.error("Failed to delete key:", error);
+    state.status = { key: "settings.apiKey.saveFailed", tone: "error" };
+    renderKeyEditor(editor);
+    return;
+  }
+  document.getElementById(KEY_INPUT_IDS[provider]).value = "";
+  state.editing = false;
+  state.status = null;
+  afterStoredKeyChange(provider);
+}
+
 // AI polish uses the OpenRouter key whatever engine transcribes, so the row
-// carries its own key field when the engine's key row is not on screen. Both
-// inputs edit the same saved key.
+// carries its own key editor when the engine's key row is not on screen.
 function renderPolishFields() {
   const check = document.getElementById("polishCheck");
   const engineKey = document.getElementById("apiKeyOpenRouter");
-  const polishKey = document.getElementById("polishKeyOpenRouter");
-  if (!check || !engineKey || !polishKey) return;
-  if (document.activeElement !== polishKey) polishKey.value = engineKey.value;
+  if (!check || !engineKey) return;
   const engineKeyShown = providerForSettings(currentSettings) === "openrouter";
   const key = engineKey.value.trim();
   // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
@@ -1621,7 +1843,13 @@ function commitSoon(delayMs = 700) {
   }, delayMs);
 }
 
-function commitNow() {
+// Key editors save through their own buttons, never through the form.
+function isFormField(target) {
+  return !target?.closest?.(".key-editor");
+}
+
+function commitNow(event) {
+  if (event && !isFormField(event.target)) return;
   window.clearTimeout(commitTimer);
   commitTimer = null;
   void saveSettings();
@@ -1678,6 +1906,7 @@ function handleThemeChange(event) {
 function handleUiLanguageChange(event) {
   setLanguage(event.target.value);
   applyI18n(document);
+  renderKeyEditors();
   shortcutPicker?.refresh();
   if (currentDiagnosticLog) {
     renderDiagnosticLog(currentDiagnosticLog);
@@ -1800,23 +2029,10 @@ function bindEventHandlers() {
   // in the same main window and must not trigger a settings write.
   const settingsPage = document.querySelector("#settings-page");
   settingsPage?.addEventListener("change", commitNow);
-  for (const id of ["apiKeyOpenRouter", "apiKeyOpenAI"]) {
-    document.getElementById(id)?.addEventListener("input", () => {
-      if (id === "apiKeyOpenRouter") polishKeyRejected = false;
-      renderEngineCards();
-      renderPolishFields();
-    });
-  }
+  setupKeyEditors();
   ipc.on("polish-stats-updated", () => void renderPolishStats());
   ipc.on("polish-key-rejected", () => {
     polishKeyRejected = true;
-    renderPolishFields();
-  });
-  document.getElementById("polishKeyOpenRouter")?.addEventListener("input", (event) => {
-    polishKeyRejected = false;
-    const engineKey = document.getElementById("apiKeyOpenRouter");
-    if (engineKey) engineKey.value = event.target.value;
-    renderEngineCards();
     renderPolishFields();
   });
   document.getElementById("polishCheck")?.addEventListener("change", () => {
@@ -1827,14 +2043,14 @@ function bindEventHandlers() {
     // Selects and checkboxes already fired `change`; only free text needs the
     // debounce, and re-committing on every keystroke would rewrite the config
     // file per character.
-    if (event.target instanceof HTMLInputElement && event.target.type !== "checkbox") {
+    if (event.target instanceof HTMLInputElement && event.target.type !== "checkbox" && isFormField(event.target)) {
       commitSoon();
     }
   });
   settingsPage?.addEventListener(
     "blur",
     (event) => {
-      if (event.target instanceof HTMLInputElement && event.target.type !== "checkbox") {
+      if (event.target instanceof HTMLInputElement && event.target.type !== "checkbox" && isFormField(event.target)) {
         commitNow();
       }
     },
@@ -2329,6 +2545,7 @@ async function loadSettings() {
     if (apiKeyOpenAI) {
       apiKeyOpenAI.value = apiKeys.apiKeyOpenAI || "";
     }
+    resetKeyEditorStatuses();
 
     renderShortcutPicker();
     setSelectValue(uiLanguageSelect, currentSettings.uiLanguage || "auto", "auto");

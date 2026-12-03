@@ -598,6 +598,11 @@ pub fn save_settings(
     if config.provider == crate::local_asr::LOCAL_PROVIDER {
       config.model = crate::local_asr::normalize_local_model_id(&config.model).into();
     }
+    // Keys change only through set_api_key and the onboarding wizard. A form
+    // save that ran before the page had loaded the stored keys used to write
+    // its empty fields back over them.
+    config.api_key_openrouter = existing.api_key_openrouter.clone();
+    config.api_key_openai = existing.api_key_openai.clone();
     if config.provider == crate::local_asr::LOCAL_PROVIDER {
       // The form's key fields are hidden for the local provider; keep the stored
       // legacy key instead of clobbering it with the (empty) local selection.
@@ -752,6 +757,103 @@ pub fn save_onboarding_api_key(
   .map_err(stringify_error)?;
   broadcast_settings_updates(&app, &config).map_err(stringify_error)?;
   Ok(true)
+}
+
+// Settings' key editors: store (or, with an empty key, delete) one provider's
+// key without touching the selected engine or any other setting.
+#[tauri::command]
+pub fn set_api_key(app: AppHandle, provider: String, api_key: String) -> Result<bool, String> {
+  log::info!("command:set_api_key provider={provider} empty={}", api_key.trim().is_empty());
+  let key = api_key.trim().to_string();
+  let config = settings::mutate_config(|config| {
+    match provider.as_str() {
+      settings::OPENROUTER_PROVIDER => config.api_key_openrouter = key,
+      "openai" => config.api_key_openai = key,
+      other => anyhow::bail!("Unknown provider: {other}"),
+    }
+    if config.provider != crate::local_asr::LOCAL_PROVIDER {
+      config.api_key = settings::selected_api_key(config);
+    }
+    Ok(())
+  })
+  .map_err(stringify_error)?;
+  broadcast_settings_updates(&app, &config).map_err(stringify_error)?;
+  Ok(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyStatus {
+  Valid,
+  Invalid,
+  /// No answer about the key itself: offline, timed out, or the provider erred.
+  Unreachable,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyCheck {
+  pub status: KeyStatus,
+  /// OpenRouter only: credits bought minus credits used, in US dollars.
+  pub balance: Option<f64>,
+}
+
+fn key_status_for(code: reqwest::StatusCode) -> KeyStatus {
+  if code.is_success() {
+    KeyStatus::Valid
+  } else if code == reqwest::StatusCode::UNAUTHORIZED || code == reqwest::StatusCode::FORBIDDEN {
+    KeyStatus::Invalid
+  } else {
+    KeyStatus::Unreachable
+  }
+}
+
+fn openrouter_balance(body: &Value) -> Option<f64> {
+  let data = body.get("data")?;
+  let bought = data.get("total_credits")?.as_f64()?;
+  let used = data.get("total_usage")?.as_f64()?;
+  Some(bought - used)
+}
+
+// Asks the provider whether a key works, through read-only endpoints that run
+// no model and cost nothing. The key is passed in rather than read from the
+// config so Settings can check it before saving.
+#[tauri::command]
+pub async fn check_api_key(provider: String, api_key: String) -> Result<KeyCheck, String> {
+  let key = api_key.trim().to_string();
+  if key.is_empty() {
+    return Err("API key is empty".into());
+  }
+  let url = match provider.as_str() {
+    settings::OPENROUTER_PROVIDER => "https://openrouter.ai/api/v1/key",
+    "openai" => "https://api.openai.com/v1/models",
+    other => return Err(format!("Unknown provider: {other}")),
+  };
+  let client = reqwest::Client::builder()
+    .timeout(std::time::Duration::from_secs(10))
+    .build()
+    .map_err(stringify_error)?;
+  let status = match client.get(url).bearer_auth(&key).send().await {
+    Ok(response) => key_status_for(response.status()),
+    Err(error) => {
+      log::warn!("check_api_key: provider={provider} request failed: {error}");
+      KeyStatus::Unreachable
+    }
+  };
+  log::info!("command:check_api_key provider={provider} status={status:?}");
+  let mut balance = None;
+  if status == KeyStatus::Valid && provider == settings::OPENROUTER_PROVIDER {
+    // Best effort: the key is already known to work, so a failure here only
+    // leaves the balance out.
+    if let Ok(response) = client.get("https://openrouter.ai/api/v1/credits").bearer_auth(&key).send().await {
+      if response.status().is_success() {
+        if let Ok(body) = response.json::<Value>().await {
+          balance = openrouter_balance(&body);
+        }
+      }
+    }
+  }
+  Ok(KeyCheck { status, balance })
 }
 
 /// The model a provider lands on when it's newly selected: its recommended
@@ -2916,6 +3018,25 @@ pub fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn key_check_tells_a_refused_key_from_a_provider_problem() {
+    use super::{key_status_for, KeyStatus};
+    use reqwest::StatusCode;
+    assert_eq!(key_status_for(StatusCode::OK), KeyStatus::Valid);
+    assert_eq!(key_status_for(StatusCode::UNAUTHORIZED), KeyStatus::Invalid);
+    assert_eq!(key_status_for(StatusCode::FORBIDDEN), KeyStatus::Invalid);
+    // Rate limits and outages say nothing about the key.
+    assert_eq!(key_status_for(StatusCode::TOO_MANY_REQUESTS), KeyStatus::Unreachable);
+    assert_eq!(key_status_for(StatusCode::BAD_GATEWAY), KeyStatus::Unreachable);
+  }
+
+  #[test]
+  fn openrouter_balance_is_credits_bought_minus_used() {
+    let body = serde_json::json!({ "data": { "total_credits": 20, "total_usage": 15.25 } });
+    assert_eq!(super::openrouter_balance(&body), Some(4.75));
+    assert_eq!(super::openrouter_balance(&serde_json::json!({ "data": {} })), None);
+  }
+
   #[test]
   fn incomplete_audio_recovery_matches_the_frontend_persistence_gate() {
     for provider in ["local", "openrouter", "openai"] {

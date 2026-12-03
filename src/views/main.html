@@ -417,13 +417,14 @@
                 </div>
               </div>
               <div class="setting-control">
+                <!-- The saved keys; the editors below change them through set-api-key. -->
+                <input type="hidden" id="apiKeyOpenRouter" />
+                <input type="hidden" id="apiKeyOpenAI" />
                 <div class="api-key-field hidden" id="apiKeyFieldOpenRouter">
-                  <input type="password" class="input api-key-input" id="apiKeyOpenRouter" placeholder="OpenRouter API key" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.openrouterPlaceholder" data-i18n-attr="placeholder" />
-                  <button type="button" class="reveal-btn material-icons" data-target="apiKeyOpenRouter" aria-label="Show key" title="Show key" data-i18n="settings.apiKey.reveal" data-i18n-attr="aria-label,title">visibility</button>
+                  <div class="key-editor" id="keyEditorEngineOpenRouter" data-provider="openrouter"></div>
                 </div>
                 <div class="api-key-field hidden" id="apiKeyFieldOpenAI">
-                  <input type="password" class="input api-key-input" id="apiKeyOpenAI" placeholder="OpenAI API key" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.openaiPlaceholder" data-i18n-attr="placeholder" />
-                  <button type="button" class="reveal-btn material-icons" data-target="apiKeyOpenAI" aria-label="Show key" title="Show key" data-i18n="settings.apiKey.reveal" data-i18n-attr="aria-label,title">visibility</button>
+                  <div class="key-editor" id="keyEditorEngineOpenAI" data-provider="openai"></div>
                 </div>
               </div>
             </div>
@@ -571,8 +572,7 @@
                 <p class="setting-note hidden" id="polishKeyMissing">Needs an OpenRouter API key.</p>
                 <p class="setting-note hidden" id="polishStats" aria-live="polite"></p>
                 <div class="api-key-field hidden" id="polishKeyField">
-                  <input type="password" class="input api-key-input" id="polishKeyOpenRouter" placeholder="OpenRouter API key" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.openrouterPlaceholder" data-i18n-attr="placeholder" />
-                  <button type="button" class="reveal-btn material-icons" data-target="polishKeyOpenRouter" aria-label="Show key" title="Show key" data-i18n="settings.apiKey.reveal" data-i18n-attr="aria-label,title">visibility</button>
+                  <div class="key-editor" id="keyEditorPolish" data-provider="openrouter"></div>
                 </div>
               </div>
               <div class="setting-control">

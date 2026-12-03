@@ -322,6 +322,8 @@ pub fn run() {
       commands::record_onboarding_step,
       commands::get_usage_preview,
       commands::save_onboarding_api_key,
+      commands::set_api_key,
+      commands::check_api_key,
       commands::set_provider,
       commands::set_local_model,
       commands::open_local_model_panel,

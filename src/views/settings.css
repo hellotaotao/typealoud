@@ -245,8 +245,72 @@
 }
 
 #settings-page .api-key-field {
+  display: inline-block;
+  max-width: 100%;
+}
+
+#settings-page .key-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#settings-page .key-editor-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#settings-page .key-editor-row[hidden] {
+  display: none;
+}
+
+/* The masked key gets its own line so the buttons never wrap one by one. */
+#settings-page .key-saved-text {
+  flex-basis: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+#settings-page .key-btn {
+  padding: 5px 11px;
+}
+
+#settings-page .key-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#settings-page .key-input-wrap {
   position: relative;
   display: inline-block;
+}
+
+#settings-page .key-status {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-soft);
+  text-align: left;
+}
+
+#settings-page .key-status[hidden] {
+  display: none;
+}
+
+#settings-page .key-status[data-tone="ok"] {
+  color: var(--status-success);
+}
+
+#settings-page .key-status[data-tone="warn"] {
+  color: var(--status-warning);
+}
+
+#settings-page .key-status[data-tone="error"] {
+  color: var(--status-danger);
 }
 
 #settings-page .api-key-input {
