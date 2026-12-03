@@ -20,6 +20,7 @@
         dropHint: "MP3, M4A, WAV, FLAC, MP4, MOV and more, up to 4 hours each.",
         dropActive: "Release to transcribe",
         dropNotMedia: "These don't look like audio or video files",
+        dropCompact: "Drop audio or video files anywhere in this window, or",
         pick: "Choose files\u2026",
         engineLocal: "{engine} transcribes on this computer. The file isn't uploaded.",
         engineCloud: "Your engine is {engine}, so the audio is uploaded to {engine} to be transcribed. Switch to Qwen to keep it on this computer.",
@@ -41,7 +42,7 @@
         confirmRemove: "Delete?",
         noText: "No speech was found in this file.",
         partial: "The text above is what was transcribed before it stopped.",
-        dictationNote: "You can keep dictating while a file transcribes; the file waits a moment each time.",
+        dictationNote: "You can keep dictating while a file transcribes; a dictation may take a few seconds longer.",
         errors: {
           FILE_UNREADABLE: "The file couldn't be read.",
           FILE_UNSUPPORTED: "This format isn't supported. Try MP3, M4A, WAV or MP4.",
@@ -717,6 +718,7 @@
         dropNotMedia: "这些看起来不是音频或视频文件",
         pick: "选择文件\u2026",
         engineLocal: "{engine} 在这台电脑上转写，文件不会上传。",
+        dropCompact: "把音频或视频文件拖进窗口，或者",
         engineCloud: "当前引擎是 {engine}，音频会上传到 {engine} 转写。想留在本机，换成千问即可。",
         changeEngine: "更换引擎",
         listLabel: "已转写的文件",
@@ -736,7 +738,7 @@
         confirmRemove: "确认删除？",
         noText: "这个文件里没有找到语音。",
         partial: "上面是停止前已经转写出来的部分。",
-        dictationNote: "转写文件时照样可以听写，每次听写文件会稍等一下。",
+        dictationNote: "转写文件时照样可以听写，只是听写可能要多等几秒。",
         errors: {
           FILE_UNREADABLE: "无法读取这个文件。",
           FILE_UNSUPPORTED: "不支持这种格式，可以试试 MP3、M4A、WAV 或 MP4。",

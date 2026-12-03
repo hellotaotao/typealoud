@@ -264,6 +264,14 @@
         <div class="files-list" id="filesList" role="listbox" aria-label="Transcribed files" data-i18n="files.listLabel" data-i18n-attr="aria-label"></div>
         <section class="files-detail" id="filesDetail" aria-live="polite"></section>
       </div>
+
+      <!-- Covers the content pane while files are dragged over the window, once
+           the drop zone above has shrunk to a single row. -->
+      <div class="files-overlay" id="filesOverlay" aria-hidden="true" hidden>
+        <span class="material-icons files-overlay-icon">upload_file</span>
+        <p class="files-overlay-title" id="filesOverlayTitle" data-i18n="files.dropActive">Release to transcribe</p>
+        <p class="files-overlay-hint" data-i18n="files.dropHint">MP3, M4A, WAV, FLAC, MP4, MOV and more, up to 4 hours each.</p>
+      </div>
     </div>
 
     <!-- History Page -->

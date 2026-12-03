@@ -2226,7 +2226,20 @@ body {
   z-index: 5001;
 }
 
-/* Files page */
+/* Files page: a two-pane tool, so it gets more width than the other pages and
+   fills the window height. The list and the transcript scroll on their own,
+   keeping the file name and its buttons in view. */
+#files-page.active {
+  max-width: 1040px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+#files-page .welcome {
+  margin-bottom: 16px;
+}
+
 .files-drop {
   display: grid;
   justify-items: center;
@@ -2265,6 +2278,76 @@ body {
   color: var(--text-soft);
 }
 
+.files-drop.compact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 14px;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.files-drop.compact .files-drop-icon {
+  font-size: 21px;
+}
+
+.files-drop.compact .files-drop-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.files-drop.compact .files-drop-hint {
+  display: none;
+}
+
+.files-drop.compact .btn {
+  margin-left: auto;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+.files-overlay {
+  position: fixed;
+  /* The sidebar is a fixed 220px; the overlay covers the content pane only. */
+  inset: 14px 14px 14px 234px;
+  z-index: 50;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  border: 2px dashed var(--accent);
+  border-radius: 18px;
+  background: linear-gradient(var(--accent-soft-bg), var(--accent-soft-bg)), var(--app-bg);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.18);
+  text-align: center;
+  pointer-events: none;
+}
+
+.files-overlay[hidden] {
+  display: none;
+}
+
+.files-overlay.rejecting {
+  border-color: var(--status-warning);
+}
+
+.files-overlay-icon {
+  font-size: 40px;
+  color: var(--accent-text);
+}
+
+.files-overlay-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.files-overlay-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
 .files-engine-note {
   display: flex;
   align-items: center;
@@ -2287,11 +2370,12 @@ body {
 }
 
 .files-layout {
+  flex: 1;
+  min-height: 240px;
   display: grid;
-  grid-template-columns: minmax(170px, 230px) minmax(0, 1fr);
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
   gap: 16px;
-  margin-top: 18px;
-  align-items: start;
+  margin-top: 14px;
 }
 
 .files-layout.files-layout-empty {
@@ -2310,8 +2394,12 @@ body {
 
 .files-list {
   display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 2px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .files-row {
@@ -2378,16 +2466,24 @@ body {
 }
 
 .files-detail {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  padding: 16px 18px;
+  min-height: 0;
+  overflow: hidden;
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   background: var(--panel-bg);
 }
 
 .files-detail:has(> .empty-state:only-child) {
+  padding: 16px 18px;
   border-style: dashed;
   background: none;
+}
+
+.files-detail-header {
+  padding: 16px 18px 0;
 }
 
 .files-detail-title {
@@ -2403,11 +2499,31 @@ body {
   color: var(--text-soft);
 }
 
+.files-detail-progress {
+  height: 3px;
+  margin-top: 10px;
+  border-radius: 2px;
+  background: var(--list-edge);
+  overflow: hidden;
+}
+
+.files-detail-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s;
+}
+
 .files-detail-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 14px 0 6px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.files-detail-trailing {
+  margin-left: auto;
 }
 
 .files-detail-actions .btn {
@@ -2416,15 +2532,20 @@ body {
 }
 
 .files-detail-error {
-  margin: 10px 0 0;
+  margin: 0;
+  padding: 12px 18px 0;
   font-size: 13px;
   color: var(--danger-text);
 }
 
 .files-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: 12px;
-  margin-top: 12px;
+  padding: 14px 18px 18px;
 }
 
 .files-paragraph {
@@ -2451,7 +2572,39 @@ body {
 }
 
 .files-detail-note {
-  margin: 14px 0 0;
+  margin: 0;
+  padding: 10px 18px;
+  border-top: 1px solid var(--panel-border);
   font-size: 12px;
   color: var(--text-soft);
+}
+
+/* In a narrow or short window two scrolling panes leave too little room for the
+   transcript, so the page scrolls as a whole and the title and buttons stick
+   to the top instead. */
+@media (max-width: 900px), (max-height: 620px) {
+  #files-page.active {
+    height: auto;
+  }
+
+  .files-layout {
+    flex: none;
+    min-height: 0;
+  }
+
+  .files-list,
+  .files-detail,
+  .files-transcript {
+    overflow: visible;
+  }
+
+  .files-detail-top {
+    position: sticky;
+    /* Sticky offsets count from inside .main-content's 28px padding. */
+    top: -28px;
+    z-index: 1;
+    border-radius: 14px 14px 0 0;
+    background: linear-gradient(var(--panel-bg), var(--panel-bg)), var(--app-bg);
+    background-attachment: fixed;
+  }
 }

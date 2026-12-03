@@ -14,6 +14,10 @@ let removeConfirmId = null;
 let removeConfirmTimer = null;
 let copiedTimer = null;
 let initialized = false;
+let dragState = null;
+// The item whose transcript is on screen, so a re-render of the same item
+// (progress updates, the Copied label) keeps the reader's scroll position.
+let renderedDetailId = null;
 
 function translate(key, vars) {
   try {
@@ -119,7 +123,34 @@ function renderEngineNote() {
   note.replaceChildren(text, change);
 }
 
+// Once there are files the drop zone shrinks to one row: the whole window
+// takes drops, and the overlay covers the content pane while dragging.
+function renderDropZone() {
+  const drop = document.getElementById("filesDrop");
+  if (!drop) return;
+  const compact = items.length > 0;
+  const active = !!dragState?.active;
+  const media = dragState?.media !== false;
+  drop.classList.toggle("compact", compact);
+  drop.classList.toggle("dragging", active && media && !compact);
+  drop.classList.toggle("rejecting", active && !media && !compact);
+  const title = document.getElementById("filesDropTitle");
+  if (title) {
+    let key = compact ? "files.dropCompact" : "files.dropTitle";
+    if (active && !compact) key = media ? "files.dropActive" : "files.dropNotMedia";
+    title.textContent = translate(key);
+  }
+  const overlay = document.getElementById("filesOverlay");
+  if (overlay) {
+    overlay.hidden = !(active && compact);
+    overlay.classList.toggle("rejecting", !media);
+    const overlayTitle = document.getElementById("filesOverlayTitle");
+    if (overlayTitle) overlayTitle.textContent = translate(media ? "files.dropActive" : "files.dropNotMedia");
+  }
+}
+
 function renderList() {
+  renderDropZone();
   const list = document.getElementById("filesList");
   if (!list) return;
   if (!items.length) {
@@ -170,10 +201,12 @@ function renderList() {
   list.replaceChildren(...rows);
 }
 
-function actionButton(label, onClick, { primary = false, id = null } = {}) {
+function actionButton(label, onClick, { primary = false, id = null, trailing = false } = {}) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = primary ? "btn" : "btn-secondary";
+  // Stop and Delete sit apart from copy and export, at the row's far end.
+  if (trailing) button.classList.add("files-detail-trailing");
   if (id) button.id = id;
   button.textContent = label;
   button.addEventListener("click", onClick);
@@ -188,6 +221,9 @@ function renderDetail() {
   panel.hidden = !items.length;
   panel.parentElement?.classList.toggle("files-layout-empty", !items.length);
   const item = items.find((entry) => entry.id === selectedId);
+  const previousScroll = panel.querySelector(".files-transcript")?.scrollTop || 0;
+  const keepScroll = !!item && item.id === renderedDetailId;
+  renderedDetailId = item?.id ?? null;
   if (!item) {
     const hint = document.createElement("p");
     hint.className = "empty-state";
@@ -209,6 +245,14 @@ function renderDetail() {
   if (isActive(item) || item.status === "failed" || item.status === "cancelled") parts.push(statusText(item));
   meta.textContent = parts.join(" · ");
   header.append(title, meta);
+  if (item.status === "running" && item.totalSegments) {
+    const progress = document.createElement("div");
+    progress.className = "files-detail-progress";
+    const fill = document.createElement("span");
+    fill.style.width = `${(item.doneSegments / item.totalSegments) * 100}%`;
+    progress.append(fill);
+    header.append(progress);
+  }
 
   const actions = document.createElement("div");
   actions.className = "files-detail-actions";
@@ -221,15 +265,23 @@ function renderDetail() {
     );
   }
   if (isActive(item)) {
-    actions.append(actionButton(translate("files.stop"), () => ipc.invoke("cancel-file-transcript", item.id)));
+    actions.append(
+      actionButton(translate("files.stop"), () => ipc.invoke("cancel-file-transcript", item.id), { trailing: true }),
+    );
   } else {
     const confirming = removeConfirmId === item.id;
     actions.append(
-      actionButton(translate(confirming ? "files.confirmRemove" : "files.remove"), () => removeItem(item)),
+      actionButton(translate(confirming ? "files.confirmRemove" : "files.remove"), () => removeItem(item), {
+        trailing: true,
+      }),
     );
   }
 
-  const nodes = [header, actions];
+  // Title and buttons stay in view while the transcript scrolls.
+  const top = document.createElement("div");
+  top.className = "files-detail-top";
+  top.append(header, actions);
+  const nodes = [top];
   if (item.status === "failed" && item.error) {
     const error = document.createElement("p");
     error.className = "files-detail-error";
@@ -270,6 +322,7 @@ function renderDetail() {
     nodes.push(note);
   }
   panel.replaceChildren(...nodes);
+  if (keepScroll) transcript.scrollTop = previousScroll;
 }
 
 function render() {
@@ -374,17 +427,8 @@ async function refreshSettings() {
 }
 
 function setDragState(payload) {
-  const drop = document.getElementById("filesDrop");
-  if (!drop) return;
-  const active = !!payload?.active;
-  drop.classList.toggle("dragging", active && payload.media !== false);
-  drop.classList.toggle("rejecting", active && payload.media === false);
-  const title = document.getElementById("filesDropTitle");
-  if (title) {
-    title.textContent = translate(
-      !active ? "files.dropTitle" : payload.media === false ? "files.dropNotMedia" : "files.dropActive",
-    );
-  }
+  dragState = payload?.active ? { active: true, media: payload.media !== false } : null;
+  renderDropZone();
 }
 
 function applyUpdate(payload) {
