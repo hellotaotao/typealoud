@@ -249,6 +249,37 @@
   max-width: 100%;
 }
 
+/* One provider per row in the API keys section: its name, what the key is
+   used for, then the editor. */
+#settings-page .api-key-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 12px;
+}
+
+#settings-page .api-key-row + .api-key-row {
+  margin-top: 4px;
+  border-top: 1px solid var(--panel-border);
+}
+
+#settings-page .api-key-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+#settings-page .api-key-use {
+  margin: 0 0 4px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+#settings-page .setting-note[data-tone="warn"] {
+  color: var(--status-warning);
+}
+
 #settings-page .key-editor {
   display: flex;
   flex-direction: column;

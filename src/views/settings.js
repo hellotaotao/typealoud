@@ -66,7 +66,7 @@ let settingsInitialized = false;
 let activeSettingsTab = "dictation";
 
 // Keep primary dictation controls together; low-frequency setup is collapsible.
-const SETTINGS_TABS = ["dictation", "app"];
+const SETTINGS_TABS = ["dictation", "text", "app"];
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -421,6 +421,7 @@ async function chooseSettingsEngine(choice) {
   const active = choice === providerForSettings(currentSettings);
   if (active || !entry || engineStatus(entry).tone !== "ok") {
     inspectEngine(choice, { toggle: true });
+    if (!entry?.local && expandedEngineProvider === choice && !storedKey(choice)) revealKeyEditor(choice);
     return;
   }
   inspectEngine(choice);
@@ -747,7 +748,7 @@ function syncEngineDrawer() {
     const advanced = document.getElementById("engineAdvanced");
     if (advanced) advanced.open = true;
   } else {
-    place(["apiKeyItem", "modelItem", "engineActivation"]);
+    place(["modelItem", "engineActivation"]);
   }
 }
 
@@ -790,10 +791,10 @@ function applyNemotronAvailability() {
   document.getElementById("nemotronLatencyItem")?.classList.add("hidden");
 }
 
-// Reuse the same key inputs so switching modes never loses an unsaved key.
-// Set when OpenRouter refused the key during a dictation; cleared once the key
-// is edited, since only a new key can change the answer.
-let polishKeyRejected = false;
+// The provider ("openai" or "openrouter") that refused its key during a
+// dictation's polish; cleared once that key changes, since only a new key can
+// change the answer.
+let polishKeyRejected = "";
 
 let polishStatsVersion = 0;
 async function renderPolishStats() {
@@ -962,7 +963,7 @@ function keyCheckStatus(prefix, provider, result) {
 
 // Every view of the key follows a stored change.
 function afterStoredKeyChange(provider) {
-  if (provider === "openrouter") polishKeyRejected = false;
+  if (provider === polishKeyRejected) polishKeyRejected = "";
   renderKeyEditors();
   renderEngineCards();
   renderPolishFields();
@@ -1038,23 +1039,52 @@ async function deleteStoredKey(editor) {
   afterStoredKeyChange(provider);
 }
 
-// AI polish uses the OpenRouter key whatever engine transcribes, so the row
-// carries its own key editor when the engine's key row is not on screen.
+// Which saved key AI polish uses, mirroring polish::route in Rust: an OpenAI
+// key goes straight to OpenAI and wins; otherwise the OpenRouter key.
+function polishKeyProvider() {
+  if (storedKey("openai")) return "openai";
+  if (storedKey("openrouter")) return "openrouter";
+  return "";
+}
+
+// The polish row enters no key itself. It says which saved key it uses, or
+// what is wrong with it, and sends the user to the API keys section.
 function renderPolishFields() {
   const check = document.getElementById("polishCheck");
-  const engineKey = document.getElementById("apiKeyOpenRouter");
-  if (!check || !engineKey) return;
-  const engineKeyShown = providerForSettings(currentSettings) === "openrouter";
-  const key = engineKey.value.trim();
-  // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
-  const problem = !key ? "settings.polish.keyMissing"
-    : polishKeyRejected ? "settings.polish.keyRejected"
-    : !key.startsWith("sk-or-") ? "settings.polish.keyWrongKind" : "";
-  document.getElementById("polishKeyField")?.classList.toggle("hidden", !check.checked || (engineKeyShown && !problem));
-  const note = document.getElementById("polishKeyMissing");
-  if (note) {
-    note.classList.toggle("hidden", !check.checked || !problem);
-    if (problem) note.textContent = translate(problem);
+  const note = document.getElementById("polishKeyStatus");
+  const addKey = document.getElementById("polishAddKeyBtn");
+  if (!check || !note) return;
+  const provider = polishKeyProvider();
+  let message = "";
+  let problem = true;
+  if (!provider) {
+    message = translate("settings.polish.keyMissing");
+  } else if (polishKeyRejected === provider) {
+    message = translate("settings.polish.keyRejected", { provider: KEY_PROVIDER_NAMES[provider] });
+  } else if (provider === "openrouter" && !storedKey("openrouter").startsWith("sk-or-")) {
+    // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
+    message = translate("settings.polish.keyWrongKind");
+  } else {
+    message = translate(provider === "openai" ? "settings.polish.routeOpenAI" : "settings.polish.routeOpenRouter");
+    problem = false;
+  }
+  note.textContent = message;
+  note.classList.toggle("hidden", !check.checked);
+  note.dataset.tone = problem ? "warn" : "";
+  addKey?.classList.toggle("hidden", !check.checked || !problem);
+}
+
+// Opens the Dictation tab at the API keys and puts the cursor in the editor
+// for `provider`, or the OpenAI one when no provider is named.
+function revealKeyEditor(provider = "openai") {
+  activateSettingsTab("dictation");
+  const editor = document.getElementById(provider === "openrouter" ? "keyEditorOpenRouter" : "keyEditorOpenAI");
+  if (!editor) return;
+  editor.closest(".api-key-row")?.scrollIntoView({ block: "center", behavior: "smooth" });
+  if (storedKey(editor.dataset.provider)) {
+    editor.querySelector('[data-action="change"]')?.focus();
+  } else {
+    editor.querySelector("input")?.focus({ preventScroll: true });
   }
 }
 
@@ -1064,19 +1094,8 @@ function toggleProviderFields(providerChoice) {
   const advanced = document.getElementById("engineAdvanced");
   advanced?.classList.toggle("hidden", !isLocal && !inspectedLocalModel);
 
-  const apiKeyItem = document.getElementById("apiKeyItem");
   const modelItem = document.getElementById("modelItem");
   const nemotronLatencyItem = document.getElementById("nemotronLatencyItem");
-  const fieldOpenRouter = document.getElementById("apiKeyFieldOpenRouter");
-  const fieldOpenAI = document.getElementById("apiKeyFieldOpenAI");
-  if (!fieldOpenRouter || !fieldOpenAI) {
-    return;
-  }
-
-  const title = document.getElementById("apiKeyTitle");
-  const description = document.getElementById("apiKeyDescription");
-  if (title) title.textContent = translate("settings.apiKey.title");
-  if (description) description.textContent = translate("settings.apiKey.description");
 
   // Language is a shared setting for the active engine, not the inspected card.
   // Qwen ignores it; Nemotron and cloud requests carry the saved value.
@@ -1093,8 +1112,6 @@ function toggleProviderFields(providerChoice) {
   document.getElementById("languageDescription")?.classList.toggle("hidden", isQwen);
   document.getElementById("languageControl")?.classList.toggle("hidden", isQwen);
 
-  // A local engine needs no key.
-  apiKeyItem?.classList.toggle("hidden", isLocal);
   modelItem?.classList.toggle("hidden", isLocal);
   const configurationProvider = inspectedLocalModel
     ? providerForSettings({ provider: "local", model: inspectedLocalModel })
@@ -1108,8 +1125,6 @@ function toggleProviderFields(providerChoice) {
       "hidden",
       !gpuRuntimeSupported || ![LOCAL_QWEN_PROVIDER, LOCAL_QWEN_LARGE_PROVIDER].includes(configurationProvider)
     );
-  fieldOpenRouter.classList.toggle("hidden", provider !== "openrouter");
-  fieldOpenAI.classList.toggle("hidden", provider !== "openai");
   syncEngineDrawer();
 }
 
@@ -2031,10 +2046,11 @@ function bindEventHandlers() {
   settingsPage?.addEventListener("change", commitNow);
   setupKeyEditors();
   ipc.on("polish-stats-updated", () => void renderPolishStats());
-  ipc.on("polish-key-rejected", () => {
-    polishKeyRejected = true;
+  ipc.on("polish-key-rejected", (_event, provider) => {
+    polishKeyRejected = provider === "openrouter" ? "openrouter" : "openai";
     renderPolishFields();
   });
+  document.getElementById("polishAddKeyBtn")?.addEventListener("click", () => revealKeyEditor(polishKeyProvider() || "openai"));
   document.getElementById("polishCheck")?.addEventListener("change", () => {
     renderPolishFields();
     void renderPolishStats();
@@ -2867,7 +2883,10 @@ async function showSettings(target = null) {
 
     if (typeof target === "string" && target.startsWith("engine:")) {
       activateSettingsTab("dictation");
-      inspectEngine(target.slice("engine:".length));
+      const choice = target.slice("engine:".length);
+      inspectEngine(choice);
+      // Home sends a cloud engine without a key here; the key is what is missing.
+      if (choice in KEY_INPUT_IDS && !storedKey(choice)) revealKeyEditor(choice);
       return;
     }
 

@@ -70,8 +70,8 @@ for (const toggle of toggles) {
     }
   });
 
-  test(`${toggle.key} uses the common dictation section and existing checkbox autosave`, () => {
-    const options = html.slice(html.indexOf('id="dictationOptions"'), html.indexOf('id="engineAdvanced"'));
+  test(`${toggle.key} sits in the Text tab and uses the existing checkbox autosave`, () => {
+    const options = html.slice(html.indexOf('id="textOptions"'), html.indexOf('id="settings-panel-app"'));
     assert.match(options, new RegExp(`type="checkbox"[^>]*id="${toggle.id}"`));
     assert.match(options, new RegExp(`aria-labelledby="${toggle.title}"`));
     assert.match(options, new RegExp(`aria-describedby="${toggle.description}"`));

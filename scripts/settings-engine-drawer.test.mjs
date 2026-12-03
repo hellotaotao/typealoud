@@ -29,7 +29,7 @@ function harness() {
     nodes[`engine-drawer-${choice}`] = container(`engine-drawer-${choice}`);
     nodes[`engine-disclosure-${choice}`] = { attributes: {}, setAttribute(key, value) { this.attributes[key] = value; } };
   }
-  for (const id of ["engineAdvanced", "engineActivation", "apiKeyItem", "modelItem"]) nodes[id] = { id };
+  for (const id of ["engineAdvanced", "engineActivation", "modelItem"]) nodes[id] = { id };
   nodes.providerSelect = { value: "local-qwen", options: choices.map(value => ({ value })) };
   nodes.modelSelect = { value: "openrouter-model", options: [{ value: "openrouter-model" }] };
   const context = vm.createContext({
@@ -58,7 +58,7 @@ test("engine card click opens, closes, and reopens without changing the active e
   h.context.inspectEngine("openrouter", { toggle: true });
   assert.equal(h.nodes["engine-drawer-openrouter"].hidden, false);
   assert.equal(h.nodes["engine-drawer-local-qwen"].hidden, true);
-  assert.equal(h.nodes.apiKeyItem.parentElement, h.nodes["engine-drawer-openrouter"]);
+  assert.equal(h.nodes.modelItem.parentElement, h.nodes["engine-drawer-openrouter"]);
   h.context.inspectEngine("openrouter", { toggle: true });
   assert.ok(h.choices.every(choice => h.nodes[`engine-drawer-${choice}`]?.hidden ?? true));
   assert.equal(h.nodes["engine-disclosure-openrouter"].attributes["aria-expanded"], "false");
@@ -113,10 +113,16 @@ test("a row click switches to a usable engine, but only opens one that is not us
   const context = vm.createContext({
     engineSwitchPending: false,
     currentSettings: { provider: "local", model: "small" },
-    ENGINE_CARDS: ["local-qwen", "local-qwen-large", "openrouter", "openai"].map(value => ({ value })),
+    ENGINE_CARDS: ["local-qwen", "local-qwen-large", "openrouter", "openai"].map(value => ({ value, local: value.startsWith("local") })),
+    expandedEngineProvider: null,
+    storedKey: () => "",
+    revealKeyEditor: choice => calls.push(["reveal", choice]),
     engineStatus: entry => ({ tone: ready.has(entry.value) || entry.value === "local-qwen" ? "ok" : "warn" }),
     providerForSettings: settings => settings.model === "large" ? "local-qwen-large" : "local-qwen",
-    inspectEngine: (choice, options = {}) => calls.push(["inspect", choice, !!options.toggle]),
+    inspectEngine: (choice, options = {}) => {
+      calls.push(["inspect", choice, !!options.toggle]);
+      context.expandedEngineProvider = choice;
+    },
     inspectedEngineTarget: () => ({ provider: "local", model: "large" }),
     activateEngine: async target => calls.push(["activate", target.model]),
   });
@@ -124,7 +130,8 @@ test("a row click switches to a usable engine, but only opens one that is not us
   await context.chooseSettingsEngine("local-qwen-large");
   assert.deepEqual(calls.splice(0), [["inspect", "local-qwen-large", false], ["activate", "large"]]);
   await context.chooseSettingsEngine("openai");
-  assert.deepEqual(calls.splice(0), [["inspect", "openai", true]], "a missing key opens the drawer without switching");
+  assert.deepEqual(calls.splice(0), [["inspect", "openai", true], ["reveal", "openai"]],
+    "a missing key opens the drawer without switching and puts the cursor in that key's editor");
   await context.chooseSettingsEngine("local-qwen");
   assert.deepEqual(calls.splice(0), [["inspect", "local-qwen", true]], "the active engine's row only opens or closes");
   context.engineSwitchPending = true;
@@ -151,5 +158,5 @@ test("a cloud drawer keeps its key, model and notice in order after a local draw
   h.context.toggleProviderFields = () => h.context.syncEngineDrawer();
   for (const choice of ["openrouter", "local-qwen-large", "openrouter"]) h.context.inspectEngine(choice);
   const order = h.nodes["engine-drawer-openrouter"].children.map((node) => node.id);
-  assert.deepEqual(order, ["apiKeyItem", "modelItem", "engineActivation"]);
+  assert.deepEqual(order, ["modelItem", "engineActivation"]);
 });

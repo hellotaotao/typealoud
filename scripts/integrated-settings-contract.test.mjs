@@ -38,9 +38,9 @@ test("main sidebar treats Settings as a normal page", () => {
   assert.match(mainJs, /showPage\("settings"/);
 });
 
-test("Settings uses two horizontal accessible tabs", () => {
+test("Settings uses three horizontal accessible tabs", () => {
   assert.match(mainHtml, /class="settings-tabs"[^>]*role="tablist"/);
-  for (const tab of ["dictation", "app"]) {
+  for (const tab of ["dictation", "text", "app"]) {
     assert.match(mainHtml, new RegExp(`data-settings-tab="${tab}"`));
     assert.match(mainHtml, new RegExp(`id="settings-panel-${tab}"`));
   }
@@ -51,14 +51,16 @@ test("Settings uses two horizontal accessible tabs", () => {
 });
 
 test("settings are grouped by what the user came to do", () => {
+  // Dictation is how speech becomes text: engine, keys, shortcut, language.
   const dictation = sectionSource("settings-panel-dictation");
-  for (const id of ["shortcutPicker", "languageSelect", "openDictionaryBtn"]) {
+  for (const id of ["providerSelect", "apiKeyOpenRouter", "apiKeyOpenAI", "modelSelect", "nemotronLatencySelect", "localModelItem", "shortcutPicker", "languageSelect"]) {
     assert.match(dictation, new RegExp(`id="${id}"`));
   }
-  assert.match(dictation, /id="providerSelect"/);
-  const engines = sectionSource("settings-panel-dictation");
-  for (const id of ["providerSelect", "apiKeyOpenRouter", "apiKeyOpenAI", "modelSelect", "nemotronLatencySelect", "localModelItem"]) {
-    assert.match(engines, new RegExp(`id="${id}"`));
+
+  // Text is what happens to the words afterwards.
+  const text = sectionSource("settings-panel-text");
+  for (const id of ["polishCheck", "removeFillerWordsCheck", "mergeSpelledLettersCheck", "openDictionaryBtn"]) {
+    assert.match(text, new RegExp(`id="${id}"`));
   }
 
   // App is how the app itself looks and starts.
@@ -134,10 +136,20 @@ test("a local engine states what it cannot use instead of hiding it", () => {
   }
 });
 
+test("API keys are entered in one place", () => {
+  // One editor per provider, in the Dictation tab. Engines and AI polish say
+  // which key they use and jump there; they carry no key field of their own.
+  const editors = [...mainHtml.matchAll(/class="key-editor" id="([^"]+)" data-provider="([^"]+)"/g)];
+  assert.deepEqual(editors.map((match) => match[2]).sort(), ["openai", "openrouter"]);
+  const dictation = sectionSource("settings-panel-dictation");
+  for (const [, id] of editors) assert.match(dictation, new RegExp(`id="${id}"`));
+  assert.doesNotMatch(sectionSource("settings-panel-text"), /key-editor|api-key-input/);
+  assert.match(settingsJs, /place\(\["modelItem", "engineActivation"\]\)/);
+  assert.match(settingsJs, /function revealKeyEditor/);
+  assert.match(settingsJs, /function polishKeyProvider/);
+});
+
 test("translate mode is gone end to end", () => {
-  // A local engine needs no key, so the key field hides instead of moving into
-  // a translation panel.
-  assert.match(settingsJs, /apiKeyItem\?\.classList\.toggle\("hidden", isLocal\)/);
   for (const source of [mainHtml, settingsJs, mainJs, i18nJs, settingsRs, commandsRs]) {
     assert.doesNotMatch(source, /translateProvider|translate_provider|translateConsent|translate_consent|translateShortcut|translate_shortcut/);
   }
@@ -227,11 +239,13 @@ test("Qwen is the recommended local engine and Nemotron exposes both latency pro
 test("new Settings page labels exist in both locales", () => {
   for (const value of [
     'pageTitle: "Settings"',
-    'dictation: "Dictation Settings"',
-    'app: "App Settings"',
+    'dictation: "Dictation"',
+    'text: "Text"',
+    'app: "General"',
     'pageTitle: "设置"',
-    'dictation: "听写设置"',
-    'app: "应用设置"',
+    'dictation: "听写"',
+    'text: "文字处理"',
+    'app: "通用"',
   ]) {
     assert.ok(i18nJs.includes(value), `missing i18n entry: ${value}`);
   }
@@ -327,7 +341,7 @@ test("settings groups keep their spacing", () => {
 test("model setup opens Dictation while update checks still open App", () => {
   assert.match(settingsJs, /target\.startsWith\("local-model"\)[\s\S]*?activateSettingsTab\("dictation"\)/);
   assert.match(mainJs, /settingsTarget: "app"/);
-  assert.match(settingsJs, /const SETTINGS_TABS = \["dictation", "app"\]/);
+  assert.match(settingsJs, /const SETTINGS_TABS = \["dictation", "text", "app"\]/);
 });
 
 

@@ -927,7 +927,7 @@ function closeEngineMenu(event) {
   renderEngineCard();
 }
 
-// Home's AI polish card: the last 7 days of use and what OpenRouter charged.
+// Home's AI polish card: the last 7 days of use and what it cost.
 // Shown only while polish is on; Settings carries the same line.
 let polishCardVersion = 0;
 async function renderPolishCard() {

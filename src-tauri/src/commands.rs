@@ -1158,10 +1158,12 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     Ok(config) => config,
     Err(_) => return (text, None),
   };
-  let api_key = config.api_key_openrouter.trim();
-  if !config.polish_enabled || api_key.is_empty() {
+  if !config.polish_enabled {
     return (text, None);
   }
+  let Some((route, api_key)) = crate::polish::route(&config.api_key_openai, &config.api_key_openrouter) else {
+    return (text, None);
+  };
   let chars = text.chars().count();
   let terms = crate::dictionary::terms(&config.dictionary);
   if let Err(skip) = crate::polish::should_polish(&text, &terms) {
@@ -1172,15 +1174,15 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   let _ = app.emit("transcription-polishing", ());
   let started = std::time::Instant::now();
   let limit = crate::polish::timeout_for(&text);
-  let answer = match tokio::time::timeout(limit, crate::polish::request(client, api_key, &text, &terms)).await {
+  let answer = match tokio::time::timeout(limit, crate::polish::request(client, route, api_key, &text, &terms)).await {
     Ok(Ok(answer)) => answer,
     Ok(Err(error)) => {
       // A bad key fails every dictation the same way; tell Settings so the
       // user is not left believing polish works.
       if let Some(rejected) = error.downcast_ref::<crate::polish::KeyRejected>() {
-        let _ = app.emit("polish-key-rejected", rejected.0.as_u16());
+        let _ = app.emit("polish-key-rejected", rejected.0.label());
       }
-      log::warn!("polish: failed chars={chars} ms={} error={error:#}", started.elapsed().as_millis());
+      log::warn!("polish: failed route={} chars={chars} ms={} error={error:#}", route.label(), started.elapsed().as_millis());
       tally(Outcome::Failed, None);
       return (text, None);
     }
@@ -1204,7 +1206,8 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     &crate::dictionary::apply_replacements(&polished, &crate::dictionary::replacements(&config.dictionary)),
   );
   log::info!(
-    "polish: done chars={chars} out_chars={} ms={} changed={} cost={:?}",
+    "polish: done route={} chars={chars} out_chars={} ms={} changed={} cost={:?}",
+    route.label(),
     polished.chars().count(),
     started.elapsed().as_millis(),
     polished != text,

@@ -1,5 +1,6 @@
 // AI polish: one final transcript goes, as text only, from this machine to
-// OpenRouter on the user's own key, which passes it only to OpenAI. The model fixes self-corrections, drops verbal tics, splits
+// OpenAI on the user's own key: directly with an OpenAI key, or through
+// OpenRouter, pinned to OpenAI itself, with an OpenRouter key. The model fixes self-corrections, drops verbal tics, splits
 // comma-joined speech into sentences and writes numbers as digits where
 // written Chinese would; everything else stays word for word. Design and measurements:
 // docs/superpowers/specs/2026-10-13-cloud-polish-design.md.
@@ -13,8 +14,47 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
-pub const MODEL: &str = "openai/gpt-6-luna";
-const ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+/// The same model either way; only the name differs.
+const OPENAI_MODEL: &str = "gpt-6-luna";
+const OPENROUTER_MODEL: &str = "openai/gpt-6-luna";
+const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
+const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+/// OpenAI's list prices for the model in US dollars per million tokens
+/// (standard tier, 2026-12-03). OpenAI's answer carries token counts, not a
+/// charge, so the cost shown for direct requests is computed from these.
+const OPENAI_PRICE_INPUT: f64 = 0.10;
+const OPENAI_PRICE_CACHED_INPUT: f64 = 0.01;
+const OPENAI_PRICE_OUTPUT: f64 = 0.50;
+
+/// Where a polish request goes, decided by which key the user saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+  OpenAI,
+  OpenRouter,
+}
+
+impl Route {
+  pub fn label(self) -> &'static str {
+    match self {
+      Route::OpenAI => "openai",
+      Route::OpenRouter => "openrouter",
+    }
+  }
+}
+
+/// An OpenAI key goes straight to OpenAI, so it wins when both are saved;
+/// otherwise an OpenRouter key reaches the same model through OpenRouter.
+pub fn route<'a>(openai_key: &'a str, openrouter_key: &'a str) -> Option<(Route, &'a str)> {
+  let openai_key = openai_key.trim();
+  let openrouter_key = openrouter_key.trim();
+  if !openai_key.is_empty() {
+    Some((Route::OpenAI, openai_key))
+  } else if !openrouter_key.is_empty() {
+    Some((Route::OpenRouter, openrouter_key))
+  } else {
+    None
+  }
+}
 
 /// The instructions, measured on 73 real and hand-written dictations. The same
 /// text lives in the website repository's relay (`relay/prompt.js`), together
@@ -214,33 +254,52 @@ fn wrap_transcript(text: &str, terms: &[&str]) -> String {
   }
 }
 
-pub fn request_body(text: &str, terms: &[&str]) -> Value {
-  json!({
-    "model": MODEL,
-    "messages": [
-      { "role": "system", "content": PROMPT },
-      { "role": "user", "content": wrap_transcript(text, terms) },
-    ],
-    // Thinking adds seconds to every dictation and is billed as output.
-    "reasoning": { "effort": "none" },
-    // Chinese runs about 0.7 tokens per character; the margin covers English
-    // and added punctuation, and bounds what a runaway answer can cost.
-    "max_tokens": text.chars().count() * 2 + 64,
-    // Only OpenAI itself runs the model, never another host OpenRouter
-    // could pick, so the privacy notice can name who processes the text.
-    "provider": { "only": ["openai"] },
-  })
+pub fn request_body(route: Route, text: &str, terms: &[&str]) -> Value {
+  let messages = json!([
+    { "role": "system", "content": PROMPT },
+    { "role": "user", "content": wrap_transcript(text, terms) },
+  ]);
+  // Chinese runs about 0.7 tokens per character; the margin covers English
+  // and added punctuation, and bounds what a runaway answer can cost.
+  let max_tokens = text.chars().count() * 2 + 64;
+  // Thinking adds seconds to every dictation and is billed as output.
+  match route {
+    Route::OpenAI => json!({
+      "model": OPENAI_MODEL,
+      "messages": messages,
+      "reasoning_effort": "none",
+      "max_completion_tokens": max_tokens,
+      "store": false,
+    }),
+    Route::OpenRouter => json!({
+      "model": OPENROUTER_MODEL,
+      "messages": messages,
+      "reasoning": { "effort": "none" },
+      "max_tokens": max_tokens,
+      // Only OpenAI itself runs the model, never another host OpenRouter
+      // could pick, so the privacy notice can name who processes the text.
+      "provider": { "only": ["openai"] },
+    }),
+  }
 }
 
-/// OpenRouter refused the key itself (wrong key, revoked, or out of credit),
-/// as opposed to a passing network or model problem. Retrying cannot help;
-/// the user has to fix the key.
+/// What a direct OpenAI request cost, from its token counts and list prices.
+fn openai_cost(usage: &Value) -> Option<f64> {
+  let input = usage["prompt_tokens"].as_f64()?;
+  let output = usage["completion_tokens"].as_f64()?;
+  let cached = usage["prompt_tokens_details"]["cached_tokens"].as_f64().unwrap_or(0.0).min(input);
+  Some(((input - cached) * OPENAI_PRICE_INPUT + cached * OPENAI_PRICE_CACHED_INPUT + output * OPENAI_PRICE_OUTPUT) / 1e6)
+}
+
+/// The provider refused the key itself (wrong key, revoked, or out of
+/// credit), as opposed to a passing network or model problem. Retrying cannot
+/// help; the user has to fix the key.
 #[derive(Debug)]
-pub struct KeyRejected(pub reqwest::StatusCode);
+pub struct KeyRejected(pub Route, pub reqwest::StatusCode);
 
 impl std::fmt::Display for KeyRejected {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "polish key rejected {}", self.0)
+    write!(f, "polish key rejected by {} {}", self.0.label(), self.1)
   }
 }
 
@@ -249,24 +308,29 @@ impl std::error::Error for KeyRejected {}
 pub struct Answer {
   /// The model's text, unchecked.
   pub text: String,
-  /// What OpenRouter charged for this request (`usage.cost`, US dollars).
+  /// What this request cost in US dollars: OpenRouter's `usage.cost`, or
+  /// for OpenAI the token counts at list price.
   pub cost: Option<f64>,
 }
 
 /// Sends `text` with the dictionary's `terms` and returns the model's answer.
-pub async fn request(client: &reqwest::Client, api_key: &str, text: &str, terms: &[&str]) -> Result<Answer> {
-  let response = client
-    .post(ENDPOINT)
+pub async fn request(client: &reqwest::Client, route: Route, api_key: &str, text: &str, terms: &[&str]) -> Result<Answer> {
+  let builder = match route {
+    Route::OpenAI => client.post(OPENAI_ENDPOINT),
+    Route::OpenRouter => client
+      .post(OPENROUTER_ENDPOINT)
+      .header("HTTP-Referer", "https://typealoud.app")
+      .header("X-Title", "TypeAloud"),
+  };
+  let response = builder
     .bearer_auth(api_key)
-    .header("HTTP-Referer", "https://typealoud.app")
-    .header("X-Title", "TypeAloud")
-    .json(&request_body(text, terms))
+    .json(&request_body(route, text, terms))
     .send()
     .await
     .context("polish request failed")?;
   let status = response.status();
   if matches!(status.as_u16(), 401 | 402 | 403) {
-    return Err(KeyRejected(status).into());
+    return Err(KeyRejected(route, status).into());
   }
   if !status.is_success() {
     // The body may echo the request; only the status is worth keeping.
@@ -277,7 +341,11 @@ pub async fn request(client: &reqwest::Client, api_key: &str, text: &str, terms:
     .as_str()
     .map(|content| content.trim().to_string())
     .unwrap_or_default();
-  Ok(Answer { text, cost: value["usage"]["cost"].as_f64() })
+  let cost = match route {
+    Route::OpenAI => openai_cost(&value["usage"]),
+    Route::OpenRouter => value["usage"]["cost"].as_f64(),
+  };
+  Ok(Answer { text, cost })
 }
 
 /// Answers that explain or refuse instead of returning the text.
@@ -387,11 +455,14 @@ mod tests {
   use super::*;
 
   // Real request, real money (a fraction of a cent). Run by hand:
-  // OPENROUTER_API_KEY=sk-or-... cargo test --lib polish::tests::live -- --ignored --nocapture
+  // OPENAI_API_KEY=sk-... (or OPENROUTER_API_KEY=sk-or-...) \
+  //   cargo test --lib polish::tests::live -- --ignored --nocapture
   #[tokio::test]
   #[ignore]
-  async fn live_openrouter_polish() {
-    let key = std::env::var("OPENROUTER_API_KEY").expect("OPENROUTER_API_KEY");
+  async fn live_polish() {
+    let openai = std::env::var("OPENAI_API_KEY").unwrap_or_default();
+    let openrouter = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+    let (route, key) = route(&openai, &openrouter).expect("OPENAI_API_KEY or OPENROUTER_API_KEY");
     let client = reqwest::Client::new();
     for text in [
       "嗯我们明天三点开会，啊不对，是四点开会，记得通知大家",
@@ -407,7 +478,7 @@ mod tests {
       "let's ship version one point two on december third at five thirty pm it should take about twenty minutes",
     ] {
       let started = std::time::Instant::now();
-      let answer = request(&client, &key, text, &["Claude App", "Claude Code"]).await.expect("request");
+      let answer = request(&client, route, key, text, &["Claude App", "Claude Code"]).await.expect("request");
       println!(
         "\n[{:.2}s ${:?} {:?}]\n  IN : {}\n  OUT: {}",
         started.elapsed().as_secs_f64(),
@@ -485,9 +556,9 @@ mod tests {
   }
 
   #[test]
-  fn request_keeps_thinking_off_and_stays_with_openai() {
-    let body = request_body("明天三点开会，不对，是四点。", &[]);
-    assert_eq!(body["model"], MODEL);
+  fn openrouter_request_keeps_thinking_off_and_stays_with_openai() {
+    let body = request_body(Route::OpenRouter, "明天三点开会，不对，是四点。", &[]);
+    assert_eq!(body["model"], OPENROUTER_MODEL);
     assert_eq!(body["reasoning"]["effort"], "none");
     assert_eq!(body["provider"], json!({ "only": ["openai"] }));
     assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("<转写>\n明天"));
@@ -495,14 +566,40 @@ mod tests {
   }
 
   #[test]
+  fn openai_request_keeps_thinking_off_and_is_not_stored() {
+    let body = request_body(Route::OpenAI, "明天三点开会，不对，是四点。", &[]);
+    assert_eq!(body["model"], OPENAI_MODEL);
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["store"], false);
+    assert!(body.get("provider").is_none());
+    assert!(body["max_completion_tokens"].as_u64().unwrap() > 64);
+  }
+
+  #[test]
+  fn an_openai_key_wins_over_an_openrouter_key() {
+    assert_eq!(route(" sk-a ", "sk-or-b"), Some((Route::OpenAI, "sk-a")));
+    assert_eq!(route("  ", "sk-or-b "), Some((Route::OpenRouter, "sk-or-b")));
+    assert_eq!(route("", " "), None);
+  }
+
+  #[test]
+  fn openai_cost_counts_cached_input_at_its_own_price() {
+    let usage = json!({ "prompt_tokens": 1000, "completion_tokens": 100, "prompt_tokens_details": { "cached_tokens": 800 } });
+    let cost = openai_cost(&usage).unwrap();
+    // 200 fresh × 0.10 + 800 cached × 0.01 + 100 out × 0.50, per million.
+    assert!((cost - 0.000078).abs() < 1e-12, "{cost}");
+    assert_eq!(openai_cost(&json!({})), None);
+  }
+
+  #[test]
   fn dictionary_terms_ride_in_the_user_message() {
-    let body = request_body("打开 Cloud App 看一下", &["Claude App", " ", "Supabase"]);
+    let body = request_body(Route::OpenRouter, "打开 Cloud App 看一下", &["Claude App", " ", "Supabase"]);
     assert_eq!(
       body["messages"][1]["content"],
       "<词典>\nClaude App\nSupabase\n</词典>\n<转写>\n打开 Cloud App 看一下\n</转写>"
     );
     let long = "x".repeat(MAX_TERM_CHARS + 1);
-    let body = request_body("text", &[long.as_str()]);
+    let body = request_body(Route::OpenRouter, "text", &[long.as_str()]);
     assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("<转写>"));
   }
 

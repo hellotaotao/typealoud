@@ -375,8 +375,12 @@
           <span class="material-icons">keyboard_voice</span>
           <span data-i18n="settings.section.dictation">Dictation Settings</span>
         </button>
+        <button class="settings-tab" id="settings-tab-text" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-text" tabindex="-1" data-settings-tab="text">
+          <span class="material-icons">auto_fix_high</span>
+          <span data-i18n="settings.section.text">Text</span>
+        </button>
         <button class="settings-tab" id="settings-tab-app" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-app" tabindex="-1" data-settings-tab="app">
-          <span class="material-icons">desktop_mac</span>
+          <span class="material-icons">tune</span>
           <span data-i18n="settings.section.app">App Settings</span>
         </button>
       </div>
@@ -409,26 +413,6 @@
               <span id="engineActivationStatus" role="status" aria-live="polite"></span>
             </div>
 
-            <div class="setting-item" id="apiKeyItem">
-              <div class="setting-info">
-                <div class="setting-title" id="apiKeyTitle" data-i18n="settings.apiKey.title">API Key</div>
-                <div class="setting-description" id="apiKeyDescription" data-i18n="settings.apiKey.description">
-                  Stored only on this computer.
-                </div>
-              </div>
-              <div class="setting-control">
-                <!-- The saved keys; the editors below change them through set-api-key. -->
-                <input type="hidden" id="apiKeyOpenRouter" />
-                <input type="hidden" id="apiKeyOpenAI" />
-                <div class="api-key-field hidden" id="apiKeyFieldOpenRouter">
-                  <div class="key-editor" id="keyEditorEngineOpenRouter" data-provider="openrouter"></div>
-                </div>
-                <div class="api-key-field hidden" id="apiKeyFieldOpenAI">
-                  <div class="key-editor" id="keyEditorEngineOpenAI" data-provider="openai"></div>
-                </div>
-              </div>
-            </div>
-
             <div class="setting-item" id="modelItem">
               <div class="setting-info">
                 <div class="setting-title" data-i18n="settings.model.title">Model</div>
@@ -444,6 +428,81 @@
               </div>
             </div>
 
+          </div>
+
+          <details class="setting-group hidden" id="engineAdvanced">
+            <summary class="setting-summary" data-i18n="settings.advanced">Advanced settings</summary>
+            <div class="setting-item hidden" id="nemotronLatencyItem">
+              <div class="setting-info">
+                <div class="setting-title" data-i18n="settings.nemotronLatency.title">Nemotron response speed</div>
+                <div class="setting-description" data-i18n="settings.nemotronLatency.description">
+                  Choose faster text or better accuracy.
+                </div>
+              </div>
+              <div class="setting-control">
+                <select class="input model-select" id="nemotronLatencySelect" title="Select Nemotron latency" data-i18n="settings.nemotronLatency.selectTitle" data-i18n-attr="title">
+                  <option value="560" data-i18n="settings.nemotronLatency.balanced">Faster text</option>
+                  <option value="1120" data-i18n="settings.nemotronLatency.accuracy">More accurate</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="setting-item hidden" id="localComputeItem">
+              <div class="setting-info">
+                <div class="setting-title" data-i18n="settings.localCompute.title">GPU acceleration</div>
+                <div class="setting-description" id="localComputeStatus"></div>
+              </div>
+              <div class="setting-control">
+                <select class="input model-select" id="localComputeSelect" title="Select compute backend" data-i18n="settings.localCompute.selectTitle" data-i18n-attr="title">
+                  <option value="auto" data-i18n="settings.localCompute.auto">Automatic (currently CPU)</option>
+                  <option value="cpu" data-i18n="settings.localCompute.cpu">CPU</option>
+                  <option value="gpu" data-i18n="settings.localCompute.gpu">GPU (Vulkan)</option>
+                </select>
+                <!-- Only with the GPU selected and more than one GPU listed. -->
+                <select class="input model-select hidden" id="localGpuDeviceSelect" title="Choose a GPU" data-i18n="settings.localCompute.deviceTitle" data-i18n-attr="title"></select>
+                <progress id="localComputeProgress" class="hidden" max="1000" value="0"></progress>
+                <button class="btn btn-secondary hidden" id="localComputeActionBtn" type="button"></button>
+                <button class="btn btn-secondary hidden" id="localComputeDeleteBtn" type="button"></button>
+              </div>
+            </div>
+
+            <div class="setting-item hidden" id="localModelItem">
+              <div class="setting-info">
+                <div class="setting-title" data-i18n="settings.localModel.title">Local model</div>
+                <div class="setting-description" id="localModelStatus"></div>
+              </div>
+              <div class="setting-control">
+                <progress id="localModelProgress" class="hidden" max="1000" value="0"></progress>
+                <button class="btn btn-secondary" id="localModelActionBtn" type="button"></button>
+                <button class="btn btn-secondary hidden" id="localModelDeleteBtn" type="button"></button>
+              </div>
+            </div>
+          </details>
+
+          <!-- The one place keys are entered. Engines and AI polish only say
+               which key they use and send the user here when one is missing. -->
+          <div class="setting-group" id="apiKeysGroup">
+            <div class="setting-item setting-item-stacked" id="apiKeyItem">
+              <div class="setting-info">
+                <div class="setting-title" id="apiKeyTitle" data-i18n="settings.apiKey.title">API keys</div>
+                <div class="setting-description" id="apiKeyDescription" data-i18n="settings.apiKey.description">
+                  Only cloud transcription and AI polish need one. Stored only on this computer.
+                </div>
+              </div>
+              <!-- The saved keys; the editors below change them through set-api-key. -->
+              <input type="hidden" id="apiKeyOpenRouter" />
+              <input type="hidden" id="apiKeyOpenAI" />
+              <div class="api-key-row" id="apiKeyFieldOpenAI">
+                <div class="api-key-label">OpenAI</div>
+                <p class="api-key-use" data-i18n="settings.apiKey.openaiUse">For OpenAI transcription and AI polish.</p>
+                <div class="key-editor" id="keyEditorOpenAI" data-provider="openai"></div>
+              </div>
+              <div class="api-key-row" id="apiKeyFieldOpenRouter">
+                <div class="api-key-label">OpenRouter</div>
+                <p class="api-key-use" data-i18n="settings.apiKey.openrouterUse">For OpenRouter transcription, and for AI polish when there is no OpenAI key.</p>
+                <div class="key-editor" id="keyEditorOpenRouter" data-provider="openrouter"></div>
+              </div>
+            </div>
           </div>
 
           <div class="setting-group">
@@ -562,18 +621,22 @@
               </div>
             </div>
 
+          </div>
+
+        </section>
+
+        <section id="settings-panel-text" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-text" hidden>
+          <div class="setting-group" id="textOptions">
             <div class="setting-item" id="polishSettingItem">
               <div class="setting-info">
                 <div class="setting-title" id="polishTitle" data-i18n="settings.polish.title">AI polish</div>
                 <div class="setting-description" id="polishDescription" data-i18n="settings.polish.description">
                   After transcribing, a language model fixes self-corrections, drops verbal tics and repairs punctuation, without rewording anything else.
                 </div>
-                <p class="setting-note" id="polishPrivacyNote" data-i18n="settings.polish.privacy">Sends the transcribed text (never the audio) to OpenRouter with your key, which passes it only to OpenAI. If it fails or is slow, the original text is inserted.</p>
-                <p class="setting-note hidden" id="polishKeyMissing">Needs an OpenRouter API key.</p>
+                <p class="setting-note" id="polishPrivacyNote" data-i18n="settings.polish.privacy">Sends the transcribed text, never the audio, to OpenAI: directly with an OpenAI key, or through OpenRouter, which passes it only to OpenAI. If it fails or is slow, the original text is inserted.</p>
+                <p class="setting-note hidden" id="polishKeyStatus" aria-live="polite"></p>
+                <button type="button" class="link-btn hidden" id="polishAddKeyBtn" data-i18n="settings.polish.addKey">Add an API key</button>
                 <p class="setting-note hidden" id="polishStats" aria-live="polite"></p>
-                <div class="api-key-field hidden" id="polishKeyField">
-                  <div class="key-editor" id="keyEditorPolish" data-provider="openrouter"></div>
-                </div>
               </div>
               <div class="setting-control">
                 <label class="switch">
@@ -625,55 +688,6 @@
               </div>
             </div>
           </div>
-          <details class="setting-group hidden" id="engineAdvanced">
-            <summary class="setting-summary" data-i18n="settings.advanced">Advanced settings</summary>
-            <div class="setting-item hidden" id="nemotronLatencyItem">
-              <div class="setting-info">
-                <div class="setting-title" data-i18n="settings.nemotronLatency.title">Nemotron response speed</div>
-                <div class="setting-description" data-i18n="settings.nemotronLatency.description">
-                  Choose faster text or better accuracy.
-                </div>
-              </div>
-              <div class="setting-control">
-                <select class="input model-select" id="nemotronLatencySelect" title="Select Nemotron latency" data-i18n="settings.nemotronLatency.selectTitle" data-i18n-attr="title">
-                  <option value="560" data-i18n="settings.nemotronLatency.balanced">Faster text</option>
-                  <option value="1120" data-i18n="settings.nemotronLatency.accuracy">More accurate</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="setting-item hidden" id="localComputeItem">
-              <div class="setting-info">
-                <div class="setting-title" data-i18n="settings.localCompute.title">GPU acceleration</div>
-                <div class="setting-description" id="localComputeStatus"></div>
-              </div>
-              <div class="setting-control">
-                <select class="input model-select" id="localComputeSelect" title="Select compute backend" data-i18n="settings.localCompute.selectTitle" data-i18n-attr="title">
-                  <option value="auto" data-i18n="settings.localCompute.auto">Automatic (currently CPU)</option>
-                  <option value="cpu" data-i18n="settings.localCompute.cpu">CPU</option>
-                  <option value="gpu" data-i18n="settings.localCompute.gpu">GPU (Vulkan)</option>
-                </select>
-                <!-- Only with the GPU selected and more than one GPU listed. -->
-                <select class="input model-select hidden" id="localGpuDeviceSelect" title="Choose a GPU" data-i18n="settings.localCompute.deviceTitle" data-i18n-attr="title"></select>
-                <progress id="localComputeProgress" class="hidden" max="1000" value="0"></progress>
-                <button class="btn btn-secondary hidden" id="localComputeActionBtn" type="button"></button>
-                <button class="btn btn-secondary hidden" id="localComputeDeleteBtn" type="button"></button>
-              </div>
-            </div>
-
-            <div class="setting-item hidden" id="localModelItem">
-              <div class="setting-info">
-                <div class="setting-title" data-i18n="settings.localModel.title">Local model</div>
-                <div class="setting-description" id="localModelStatus"></div>
-              </div>
-              <div class="setting-control">
-                <progress id="localModelProgress" class="hidden" max="1000" value="0"></progress>
-                <button class="btn btn-secondary" id="localModelActionBtn" type="button"></button>
-                <button class="btn btn-secondary hidden" id="localModelDeleteBtn" type="button"></button>
-              </div>
-            </div>
-          </details>
-
         </section>
 
         <section id="settings-panel-app" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-app" hidden>
