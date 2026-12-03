@@ -244,11 +244,6 @@
   width: 300px;
 }
 
-#settings-page .api-key-field {
-  display: inline-block;
-  max-width: 100%;
-}
-
 /* One provider per row in the API keys section: its name, what the key is
    used for, then the editor. */
 #settings-page .api-key-row {
@@ -521,10 +516,6 @@
   #settings-page .input,
   #settings-page .model-select,
   #settings-page .api-key-input {
-    width: 100%;
-  }
-
-  #settings-page .api-key-field {
     width: 100%;
   }
 

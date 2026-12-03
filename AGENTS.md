@@ -186,7 +186,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   updates that key state, so the check waits 300 ms after any key event and needs two checks in a
   row to agree; without that a just-pressed key reads as up and every hold becomes a tap.
 - `settings.rs` — JSON config in the app data dir, shortcut normalization, auto-launch, model
-  defaults and API keys.
+  defaults and API keys. Keys change only through `set_api_key` (Settings' key editors, which
+  check the key with the provider first) and `save_onboarding_api_key`; `save_settings` keeps the
+  stored keys, so a form saved before its keys loaded cannot wipe them.
 - `history.rs` — the History store (`{ "activities": [...] }`, 200-entry `HISTORY_CAP`, atomic
   writes), including pending audio.
 - `retry_error.rs` — typed registry of the persisted `RETRY_*` codes.
