@@ -1144,6 +1144,30 @@ fn prepare_final_transcription(raw: &str) -> String {
   crate::terms::Terms::new(&crate::dictionary::terms(&dictionary)).correct(&text)
 }
 
+/// Best-effort connection warmup while the released recording is transcribed.
+#[tauri::command]
+pub async fn preconnect_polish(state: State<'_, AppState>, session_provider: String) -> Result<(), ()> {
+  let Ok(config) = settings::read_config() else {
+    return Ok(());
+  };
+  let Some(route) = crate::polish::preconnect_route(&config, &session_provider) else {
+    return Ok(());
+  };
+  {
+    let Ok(mut probes) = state.polish_probe_at.lock() else {
+      return Ok(());
+    };
+    // A series of dictations usually shares the warmed connection.
+    let now = std::time::Instant::now();
+    if probes.get(&route).is_some_and(|last| now.duration_since(*last).as_secs() < 15) {
+      return Ok(());
+    }
+    probes.insert(route, now);
+  }
+  crate::polish::preconnect(&state.http_client, route).await;
+  Ok(())
+}
+
 // AI polish of a finished, formatted transcript (polish.rs). Returns the text
 // to insert and, when polish changed it, the text it replaced, which History
 // keeps so the user can switch back. Never fails: every problem falls back to
@@ -1166,8 +1190,10 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   };
   let chars = text.chars().count();
   let terms = crate::dictionary::terms(&config.dictionary);
-  if let Err(skip) = crate::polish::should_polish(&text, &terms) {
-    log::info!("polish: skipped reason={} chars={chars}", skip.label());
+  if let Err(skip) = crate::polish::should_polish(&text) {
+    // Lifecycle target: release builds keep it, so real latency and skip
+    // rates can be read back from users' logs. Counts and labels only.
+    log::info!(target: "typealoud_lifecycle", "polish skipped reason={} chars={chars}", skip.label());
     tally(Outcome::Skipped, None);
     return (text, None);
   }
@@ -1206,8 +1232,10 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     &crate::dictionary::apply_replacements(&polished, &crate::dictionary::replacements(&config.dictionary)),
   );
   log::info!(
-    "polish: done route={} chars={chars} out_chars={} ms={} changed={} cost={:?}",
+    target: "typealoud_lifecycle",
+    "polish done route={} tier={} chars={chars} out_chars={} ms={} changed={} cost={:?}",
     route.label(),
+    answer.tier.as_deref().unwrap_or("-"),
     polished.chars().count(),
     started.elapsed().as_millis(),
     polished != text,

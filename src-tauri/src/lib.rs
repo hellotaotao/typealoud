@@ -284,6 +284,7 @@ pub fn run() {
       commands::cleanup_microphone,
       commands::cancel_transcription,
       commands::record_assembled_transcription,
+      commands::preconnect_polish,
       commands::get_polish_stats,
       commands::save_recovered_transcription,
       commands::start_live_transcription,

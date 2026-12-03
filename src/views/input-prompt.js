@@ -2959,6 +2959,9 @@ class VoiceInputPrompt {
     // cancels when explicitly told to (Esc, or Rust's Cancel → cancelRecording).
     const shouldCancel = this.cancelledShortPress || this.cancelInProgress;
     this.cancelledShortPress = shouldCancel;
+    if (!shouldCancel && recordingSession?.provider) {
+      void ipc.invoke("preconnect-polish", recordingSession.provider).catch(() => {});
+    }
     let finalizeOnRelease = false;
     if (recordingSession) {
       recordingSession.cancelledShortPress = shouldCancel;

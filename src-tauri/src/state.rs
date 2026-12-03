@@ -2,7 +2,7 @@ use crate::hotkey::HotkeyHandle;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 pub struct ActiveTranscription {
@@ -27,6 +27,8 @@ pub struct AppState {
   /// keep connection/TLS pooling instead of re-handshaking on every utterance,
   /// and carries the request timeouts so a hung network can't wedge the UI.
   pub http_client: reqwest::Client,
+  /// Limits anonymous polish preconnect probes independently for each host.
+  pub polish_probe_at: Mutex<HashMap<crate::polish::Route, Instant>>,
   /// Cancellation token of the in-flight local-model download, if any
   /// (single-flight guard for download_local_model).
   pub local_model_download: Mutex<Option<LocalModelDownload>>,
@@ -53,6 +55,7 @@ impl Default for AppState {
         .connect_timeout(Duration::from_secs(15))
         .build()
         .expect("failed to build transcription HTTP client"),
+      polish_probe_at: Mutex::new(HashMap::new()),
       local_model_download: Mutex::new(None),
       gpu_runtime_download: Mutex::new(None),
       pending_update: Mutex::new(None),

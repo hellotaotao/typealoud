@@ -25,15 +25,28 @@ const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions
 const OPENAI_PRICE_INPUT: f64 = 0.10;
 const OPENAI_PRICE_CACHED_INPUT: f64 = 0.01;
 const OPENAI_PRICE_OUTPUT: f64 = 0.50;
+/// The priority tier answers sooner at twice the list price. The user is
+/// waiting with the text held back, and a heavy month still costs under a
+/// dollar. Both OpenAI and OpenRouter (pinned to OpenAI) accept this value;
+/// OpenAI reports the tier it used as "fast", OpenRouter as "priority".
+const SERVICE_TIER: &str = "priority";
+const PRIORITY_PRICE_FACTOR: f64 = 2.0;
 
 /// Where a polish request goes, decided by which key the user saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Route {
   OpenAI,
   OpenRouter,
 }
 
 impl Route {
+  fn endpoint(self) -> &'static str {
+    match self {
+      Self::OpenAI => OPENAI_ENDPOINT,
+      Self::OpenRouter => OPENROUTER_ENDPOINT,
+    }
+  }
+
   pub fn label(self) -> &'static str {
     match self {
       Route::OpenAI => "openai",
@@ -56,6 +69,21 @@ pub fn route<'a>(openai_key: &'a str, openrouter_key: &'a str) -> Option<(Route,
   }
 }
 
+/// Same-host cloud transcription already opens the shared connection.
+pub fn preconnect_route(config: &crate::settings::AppConfig, session_provider: &str) -> Option<Route> {
+  if !config.polish_enabled || !matches!(session_provider, "local" | "openai" | "openrouter") {
+    return None;
+  }
+  let (route, _) = route(&config.api_key_openai, &config.api_key_openrouter)?;
+  (route.label() != session_provider).then_some(route)
+}
+
+pub async fn preconnect(client: &reqwest::Client, route: Route) {
+  // An anonymous HEAD only warms the shared connection. Any HTTP status is
+  // fine; no transcript, dictionary, key, or model request is sent.
+  let _ = client.head(route.endpoint()).timeout(Duration::from_secs(2)).send().await;
+}
+
 /// The instructions, measured on 73 real and hand-written dictations. The same
 /// text lives in the website repository's relay (`relay/prompt.js`), together
 /// with the eval that any edit has to pass.
@@ -72,7 +100,7 @@ const MAX_CHARS: usize = 4000;
 /// what makes a request worth the wait; most are also ordinary words, which
 /// only costs an unneeded request, never a wrong edit.
 const TIDY_MARKERS: &[&str] = &[
-  "嗯", "呃", "那个", "就是", "不对", "不是", "我是说", "哦不", "啊不",
+  "嗯", "呃", "哎", "啊", "那个", "就是", "不对", "不是", "我是说", "哦不",
   "no wait", "i mean", "sorry,", "actually,",
 ];
 
@@ -97,10 +125,18 @@ impl Skip {
   }
 }
 
-/// Whether a request could change anything. Only a single clean clause with
-/// no number is skipped: the ASR joins whole thoughts with commas, and only the
-/// model can tell where a sentence ends, so anything with two clauses goes.
-pub fn should_polish(text: &str, terms: &[&str]) -> Result<(), Skip> {
+/// A sentence of this many comma-joined clauses is likely several thoughts
+/// the ASR ran together, which only the model can split.
+const RUN_ON_CLAUSES: usize = 3;
+
+/// Whether a request could change anything. Skipping is kept conservative:
+/// only a clean Chinese text of short sentences, with no Latin letter, no
+/// number and no tic, stays home. Anything with English goes, because casing,
+/// spacing and misheard names ("cloud" for "Claude", "Test Flight") are the
+/// model's to fix. Replayed on the 200 dictations in History (2026-12-03),
+/// the 6 texts this skips that the earlier "two clauses" rule sent all came
+/// back unchanged, and of the 10 English ones it now sends, 6 came back fixed.
+pub fn should_polish(text: &str) -> Result<(), Skip> {
   let chars = text.chars().count();
   if chars > MAX_CHARS {
     return Err(Skip::TooLong);
@@ -111,11 +147,11 @@ pub fn should_polish(text: &str, terms: &[&str]) -> Result<(), Skip> {
   }
   let lower = text.to_lowercase();
   if number
-    || clause_count(text) >= 2
+    || text.chars().any(|c| c.is_ascii_alphabetic())
+    || max_clauses_per_sentence(text) >= RUN_ON_CLAUSES
     || TIDY_MARKERS.iter().any(|marker| lower.contains(marker))
     || has_adjacent_repeat(&lower)
     || lacks_punctuation(text)
-    || near_dictionary_term(&lower, terms)
   {
     return Ok(());
   }
@@ -139,11 +175,17 @@ fn has_spoken_number(text: &str) -> bool {
   })
 }
 
-fn clause_count(text: &str) -> usize {
+fn max_clauses_per_sentence(text: &str) -> usize {
   text
-    .split(|c: char| "，,。.！!？?；;：:、".contains(c))
-    .filter(|part| part.chars().any(char::is_alphanumeric))
-    .count()
+    .split(|c: char| "。.！!？?；;".contains(c))
+    .map(|sentence| {
+      sentence
+        .split(|c: char| "，,：:、".contains(c))
+        .filter(|part| part.chars().any(char::is_alphanumeric))
+        .count()
+    })
+    .max()
+    .unwrap_or(0)
 }
 
 fn is_cjk(c: char) -> bool {
@@ -168,42 +210,6 @@ fn has_adjacent_repeat(lower: &str) -> bool {
     .collect::<Vec<_>>()
     .windows(2)
     .any(|pair| pair[0] == pair[1] && pair[0].chars().all(|c| c.is_alphabetic() && !is_cjk(c)))
-}
-
-fn latin_words(text: &str) -> impl Iterator<Item = &str> {
-  text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty())
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-  let b: Vec<char> = b.chars().collect();
-  let mut previous: Vec<usize> = (0..=b.len()).collect();
-  for (i, x) in a.chars().enumerate() {
-    let mut current = vec![i + 1; b.len() + 1];
-    for (j, &y) in b.iter().enumerate() {
-      current[j + 1] = (previous[j] + usize::from(x != y)).min(previous[j + 1] + 1).min(current[j] + 1);
-    }
-    previous = current;
-  }
-  previous[b.len()]
-}
-
-// A word that sounds like a dictionary term but is spelled otherwise, such as
-// "cloud" for "Claude". Local term matching leaves ordinary English words
-// alone on purpose (terms.rs); the model can judge them from context.
-fn near_dictionary_term(lower: &str, terms: &[&str]) -> bool {
-  let heard: Vec<&str> = latin_words(lower).collect();
-  terms.iter().any(|term| {
-    let term = term.to_lowercase();
-    !lower.contains(&term)
-      && latin_words(&term).filter(|word| word.len() >= 4).any(|wanted| {
-        let limit = if wanted.len() >= 6 { 2 } else { 1 };
-        heard.iter().any(|word| {
-          word != &wanted
-            && word.chars().next() == wanted.chars().next()
-            && edit_distance(word, wanted) <= limit
-        })
-      })
-  })
 }
 
 fn lacks_punctuation(text: &str) -> bool {
@@ -270,12 +276,14 @@ pub fn request_body(route: Route, text: &str, terms: &[&str]) -> Value {
       "reasoning_effort": "none",
       "max_completion_tokens": max_tokens,
       "store": false,
+      "service_tier": SERVICE_TIER,
     }),
     Route::OpenRouter => json!({
       "model": OPENROUTER_MODEL,
       "messages": messages,
       "reasoning": { "effort": "none" },
       "max_tokens": max_tokens,
+      "service_tier": SERVICE_TIER,
       // Only OpenAI itself runs the model, never another host OpenRouter
       // could pick, so the privacy notice can name who processes the text.
       "provider": { "only": ["openai"] },
@@ -283,12 +291,16 @@ pub fn request_body(route: Route, text: &str, terms: &[&str]) -> Value {
   }
 }
 
-/// What a direct OpenAI request cost, from its token counts and list prices.
-fn openai_cost(usage: &Value) -> Option<f64> {
+/// What a direct OpenAI request cost, from its token counts, list prices and
+/// the tier OpenAI says it used (anything but the standard tier is billed as
+/// priority, so an unknown name never undercounts).
+fn openai_cost(usage: &Value, tier: Option<&str>) -> Option<f64> {
   let input = usage["prompt_tokens"].as_f64()?;
   let output = usage["completion_tokens"].as_f64()?;
   let cached = usage["prompt_tokens_details"]["cached_tokens"].as_f64().unwrap_or(0.0).min(input);
-  Some(((input - cached) * OPENAI_PRICE_INPUT + cached * OPENAI_PRICE_CACHED_INPUT + output * OPENAI_PRICE_OUTPUT) / 1e6)
+  let factor = if matches!(tier, None | Some("default")) { 1.0 } else { PRIORITY_PRICE_FACTOR };
+  let list = (input - cached) * OPENAI_PRICE_INPUT + cached * OPENAI_PRICE_CACHED_INPUT + output * OPENAI_PRICE_OUTPUT;
+  Some(list * factor / 1e6)
 }
 
 /// The provider refused the key itself (wrong key, revoked, or out of
@@ -311,14 +323,16 @@ pub struct Answer {
   /// What this request cost in US dollars: OpenRouter's `usage.cost`, or
   /// for OpenAI the token counts at list price.
   pub cost: Option<f64>,
+  /// The service tier the provider says it used, for the log.
+  pub tier: Option<String>,
 }
 
 /// Sends `text` with the dictionary's `terms` and returns the model's answer.
 pub async fn request(client: &reqwest::Client, route: Route, api_key: &str, text: &str, terms: &[&str]) -> Result<Answer> {
+  let builder = client.post(route.endpoint());
   let builder = match route {
-    Route::OpenAI => client.post(OPENAI_ENDPOINT),
-    Route::OpenRouter => client
-      .post(OPENROUTER_ENDPOINT)
+    Route::OpenAI => builder,
+    Route::OpenRouter => builder
       .header("HTTP-Referer", "https://typealoud.app")
       .header("X-Title", "TypeAloud"),
   };
@@ -341,11 +355,12 @@ pub async fn request(client: &reqwest::Client, route: Route, api_key: &str, text
     .as_str()
     .map(|content| content.trim().to_string())
     .unwrap_or_default();
+  let tier = value["service_tier"].as_str().map(str::to_string);
   let cost = match route {
-    Route::OpenAI => openai_cost(&value["usage"]),
+    Route::OpenAI => openai_cost(&value["usage"], tier.as_deref()),
     Route::OpenRouter => value["usage"]["cost"].as_f64(),
   };
-  Ok(Answer { text, cost })
+  Ok(Answer { text, cost, tier })
 }
 
 /// Answers that explain or refuse instead of returning the text.
@@ -454,6 +469,25 @@ pub fn accept(original: &str, answer: &str) -> Result<String, &'static str> {
 mod tests {
   use super::*;
 
+  #[test]
+  fn preconnect_only_for_enabled_polish_on_a_different_host() {
+    let mut config = crate::settings::AppConfig::default();
+    config.api_key_openrouter = "router-test".into();
+    assert_eq!(preconnect_route(&config, "local"), None);
+
+    config.polish_enabled = true;
+    assert_eq!(preconnect_route(&config, "local"), Some(Route::OpenRouter));
+    assert_eq!(preconnect_route(&config, "openrouter"), None);
+    assert_eq!(preconnect_route(&config, "unknown"), None);
+    config.api_key_openai = "openai-test".into();
+    assert_eq!(preconnect_route(&config, "openrouter"), Some(Route::OpenAI));
+    assert_eq!(preconnect_route(&config, "openai"), None);
+
+    config.api_key_openai.clear();
+    config.api_key_openrouter.clear();
+    assert_eq!(preconnect_route(&config, "local"), None);
+  }
+
   // Real request, real money (a fraction of a cent). Run by hand:
   // OPENAI_API_KEY=sk-... (or OPENROUTER_API_KEY=sk-or-...) \
   //   cargo test --lib polish::tests::live -- --ignored --nocapture
@@ -492,28 +526,33 @@ mod tests {
 
   #[test]
   fn short_and_clean_text_is_not_sent() {
-    assert_eq!(should_polish("好的，明天见。", &[]), Err(Skip::TooShort));
-    assert_eq!(should_polish("今天下午把发布说明写完再发给大家看一下吧。", &[]), Err(Skip::NothingToTidy));
-    assert_eq!(should_polish("我们一起把这个页面再仔细看一下，你觉得好不好", &[]), Ok(()));
-    assert_eq!(should_polish(&"好".repeat(MAX_CHARS + 1), &[]), Err(Skip::TooLong));
+    assert_eq!(should_polish("好的，明天见。"), Err(Skip::TooShort));
+    assert_eq!(should_polish("今天下午把发布说明写完再发给大家看一下吧。"), Err(Skip::NothingToTidy));
+    // Two short clauses per sentence: real dictations the model returned as they were.
+    assert_eq!(should_polish("我们一起把这个页面再仔细看一下，你觉得好不好"), Err(Skip::NothingToTidy));
+    assert_eq!(should_polish("行，那你觉得应该怎么做？要先测试一下吗？"), Err(Skip::NothingToTidy));
+    assert_eq!(should_polish(&"好".repeat(MAX_CHARS + 1)), Err(Skip::TooLong));
   }
 
   #[test]
   fn corrections_tics_repeats_and_run_ons_are_sent() {
-    assert_eq!(should_polish("我们明天三点开会，不对，是四点开会，记得通知大家。", &[]), Ok(()));
-    assert_eq!(should_polish("这个功能然后然后我们下周上线吧，大家觉得怎么样？", &[]), Ok(()));
-    assert_eq!(should_polish("I think the the release can go out on Friday morning.", &[]), Ok(()));
-    assert_eq!(should_polish("今天下午把发布说明写完然后发给大家看一下有问题的话我们再一起改一改", &[]), Ok(()));
-    assert_eq!(should_polish("Let's meet at three, no wait, four in the afternoon.", &[]), Ok(()));
+    assert_eq!(should_polish("我们明天三点开会，不对，是四点开会，记得通知大家。"), Ok(()));
+    assert_eq!(should_polish("这个功能然后然后我们下周上线吧，大家觉得怎么样？"), Ok(()));
+    assert_eq!(should_polish("I think the the release can go out on Friday morning."), Ok(()));
+    assert_eq!(should_polish("今天下午把发布说明写完然后发给大家看一下有问题的话我们再一起改一改"), Ok(()));
+    assert_eq!(should_polish("Let's meet at three, no wait, four in the afternoon."), Ok(()));
+    // Interjections the model drops, in sentences of only two clauses.
+    assert_eq!(should_polish("但是我们怎么才能确定说，哎，这个句子已经挺通顺了？"), Ok(()));
+    assert_eq!(should_polish("现在润色的时间啊稍微有点久，比我想象中慢一些。"), Ok(()));
   }
 
   #[test]
   fn comma_joined_sentences_and_spoken_numbers_are_sent() {
     // Already punctuated, but only with commas: where sentences end is for the model.
-    assert_eq!(should_polish("这个功能我测过了，没什么问题，你们明天能发版吗", &[]), Ok(()));
-    assert_eq!(should_polish("明天下午三点开会", &[]), Ok(()));
-    assert_eq!(should_polish("我们二零二六年再说这件事情吧好不好呀", &[]), Ok(()));
-    assert_eq!(should_polish("帮我看一下", &[]), Err(Skip::TooShort));
+    assert_eq!(should_polish("这个功能我测过了，没什么问题，你们明天能发版吗"), Ok(()));
+    assert_eq!(should_polish("明天下午三点开会"), Ok(()));
+    assert_eq!(should_polish("我们二零二六年再说这件事情吧好不好呀"), Ok(()));
+    assert_eq!(should_polish("帮我看一下"), Err(Skip::TooShort));
     assert!(!has_spoken_number("我们一起看一下这个三心二意的问题"));
     assert!(has_spoken_number("千问三点五"));
   }
@@ -530,15 +569,12 @@ mod tests {
   }
 
   #[test]
-  fn a_misheard_dictionary_term_is_worth_sending() {
-    let clean = "你先打开 Cloud App 看一下再告诉我结果吧。";
-    assert_eq!(should_polish(clean, &[]), Err(Skip::NothingToTidy));
-    assert_eq!(should_polish(clean, &["Claude App"]), Ok(()));
-    let right = "你先打开 Claude App 看一下再告诉我结果吧。";
-    assert_eq!(should_polish(right, &["Claude App"]), Err(Skip::NothingToTidy));
-    // Nothing close to a term: "cloud" is two edits from "claude", "code" is not near "Supabase".
-    assert_eq!(should_polish("你先打开项目里的代码看一下再告诉我结果吧。", &["Claude App"]), Err(Skip::NothingToTidy));
-    assert!(!near_dictionary_term("ship the code", &["Supabase"]));
+  fn any_latin_letter_is_worth_sending() {
+    // Casing, spacing and misheard names are for the model, so English always goes.
+    assert_eq!(should_polish("你先打开 Cloud App 看一下再告诉我结果吧。"), Ok(()));
+    assert_eq!(should_polish("Test Flight上面好像不显示这个包的大小。"), Ok(()));
+    assert_eq!(should_polish("I believe these have already been archived, right?"), Ok(()));
+    assert_eq!(should_polish("你先打开项目里的代码看一下再告诉我结果吧。"), Err(Skip::NothingToTidy));
   }
 
   #[test]
@@ -561,6 +597,7 @@ mod tests {
     assert_eq!(body["model"], OPENROUTER_MODEL);
     assert_eq!(body["reasoning"]["effort"], "none");
     assert_eq!(body["provider"], json!({ "only": ["openai"] }));
+    assert_eq!(body["service_tier"], "priority");
     assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("<转写>\n明天"));
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("改口"));
   }
@@ -571,6 +608,7 @@ mod tests {
     assert_eq!(body["model"], OPENAI_MODEL);
     assert_eq!(body["reasoning_effort"], "none");
     assert_eq!(body["store"], false);
+    assert_eq!(body["service_tier"], "priority");
     assert!(body.get("provider").is_none());
     assert!(body["max_completion_tokens"].as_u64().unwrap() > 64);
   }
@@ -585,10 +623,14 @@ mod tests {
   #[test]
   fn openai_cost_counts_cached_input_at_its_own_price() {
     let usage = json!({ "prompt_tokens": 1000, "completion_tokens": 100, "prompt_tokens_details": { "cached_tokens": 800 } });
-    let cost = openai_cost(&usage).unwrap();
+    let cost = openai_cost(&usage, Some("default")).unwrap();
     // 200 fresh × 0.10 + 800 cached × 0.01 + 100 out × 0.50, per million.
     assert!((cost - 0.000078).abs() < 1e-12, "{cost}");
-    assert_eq!(openai_cost(&json!({})), None);
+    assert_eq!(openai_cost(&usage, None), Some(cost));
+    // The priority tier (reported as "fast") bills twice the list price.
+    let fast = openai_cost(&usage, Some("fast")).unwrap();
+    assert!((fast - 0.000156).abs() < 1e-12, "{fast}");
+    assert_eq!(openai_cost(&json!({}), None), None);
   }
 
   #[test]

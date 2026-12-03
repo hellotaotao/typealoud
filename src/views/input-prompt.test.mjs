@@ -2013,6 +2013,33 @@ test("letters spanning chunks reach final formatting once and insert its returne
   assert.equal(h.calls.filter(([command]) => command === "record-assembled-transcription").length, 1);
 });
 
+test("release starts polish preconnect without waiting for it before insertion", async () => {
+  const probe = createDeferred();
+  const h = await createLifecycleHarness({ invoke(command, ...args) {
+    if (command === "preconnect-polish") return probe.promise;
+    if (command === "transcribe-audio") return Promise.resolve("final text");
+    if (command === "record-assembled-transcription") return Promise.resolve(args[0]);
+    return Promise.resolve(null);
+  } });
+  h.prompt.stopRecording();
+  h.prompt.stopRecording();
+  await settlePromises();
+  assert.deepEqual(h.calls.filter(([command]) => command === "preconnect-polish"),
+    [["preconnect-polish", "local"]]);
+  assert.ok(h.calls.findIndex(([command]) => command === "preconnect-polish") <
+    h.calls.findIndex(([command]) => command === "transcribe-audio"));
+  assert.deepEqual(h.inserted, ["final text"]);
+  probe.reject(new Error("offline"));
+  await settlePromises();
+});
+
+test("a cancelled recording does not start polish preconnect", async () => {
+  const h = await createLifecycleHarness();
+  h.prompt.cancelRecording();
+  await settlePromises();
+  assert.equal(h.calls.some(([command]) => command === "preconnect-polish"), false);
+});
+
 test("a chunked session finalizes on release, and late onstop events cannot repeat it", async () => {
   const h = await createLifecycleHarness();
   h.prompt.stopRecording();
