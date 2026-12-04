@@ -305,6 +305,9 @@ mod tests {
       ("据我所知，NeMotron流式转写", "据我所知，Nemotron流式转写"),
       ("能够用的这个Sharp ONNX只有", "能够用的这个sherpa-onnx只有"),
       ("不知道Eleven Labs在这方面", "不知道ElevenLabs在这方面"),
+      ("我觉得Cloud Kit公共数据库", "我觉得CloudKit公共数据库"),
+      ("Test Flight上面好像不显示", "TestFlight上面好像不显示"),
+      ("用的是 Sense Voice，而我们", "用的是 SenseVoice，而我们"),
     ] {
       assert_eq!(correct(heard), wanted);
     }

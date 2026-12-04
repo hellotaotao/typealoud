@@ -259,25 +259,31 @@ pub fn timeout_for(text: &str) -> Duration {
 const MAX_TERMS: usize = 200;
 const MAX_TERM_CHARS: usize = 60;
 
+/// Terms every request carries ahead of the user's own. Anyone dictating into
+/// TypeAloud may name it, and polish never sees the built-in term list
+/// (`data/builtin-terms.txt`): sending that whole list made the model miss
+/// terms it caught with a short one (2026-12-04, History replays).
+const ALWAYS_TERMS: [&str; 1] = ["TypeAloud"];
+
 fn clean_terms<'a>(terms: &[&'a str]) -> Vec<&'a str> {
-  terms
-    .iter()
-    .map(|term| term.trim())
-    .filter(|term| !term.is_empty() && term.chars().count() <= MAX_TERM_CHARS)
-    .take(MAX_TERMS)
-    .collect()
+  let mut kept: Vec<&'a str> = ALWAYS_TERMS.to_vec();
+  for term in terms.iter().map(|term| term.trim()) {
+    if kept.len() >= MAX_TERMS {
+      break;
+    }
+    if term.is_empty() || term.chars().count() > MAX_TERM_CHARS || kept.iter().any(|seen| seen.eq_ignore_ascii_case(term)) {
+      continue;
+    }
+    kept.push(term);
+  }
+  kept
 }
 
 // The dictionary goes in the user message, after the fixed instructions, so
 // the instructions stay an identical prefix that the provider can cache. The
 // relay builds the same message from the terms it is sent.
 fn wrap_transcript(text: &str, terms: &[&str]) -> String {
-  let terms = clean_terms(terms);
-  if terms.is_empty() {
-    format!("<转写>\n{text}\n</转写>")
-  } else {
-    format!("<词典>\n{}\n</词典>\n<转写>\n{text}\n</转写>", terms.join("\n"))
-  }
+  format!("<词典>\n{}\n</词典>\n<转写>\n{text}\n</转写>", clean_terms(terms).join("\n"))
 }
 
 /// The chat request sent on the user's own key, to OpenAI or OpenRouter.
@@ -637,7 +643,7 @@ mod tests {
     assert_eq!(body["reasoning_effort"], "none");
     assert_eq!(body["store"], false);
     assert_eq!(body["service_tier"], "priority");
-    assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("<转写>\n明天"));
+    assert!(body["messages"][1]["content"].as_str().unwrap().ends_with("<转写>\n明天三点开会，不对，是四点。\n</转写>"));
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("改口"));
     assert!(body["max_completion_tokens"].as_u64().unwrap() > 64);
   }
@@ -667,7 +673,7 @@ mod tests {
   fn relay_request_carries_text_terms_and_install_id_only() {
     let body = relay_body("打开 Cloud App 看一下", &["Claude App", " "], "abc-123");
     assert_eq!(body["text"], "打开 Cloud App 看一下");
-    assert_eq!(body["terms"], json!(["Claude App"]));
+    assert_eq!(body["terms"], json!(["TypeAloud", "Claude App"]));
     assert_eq!(body["installId"], "abc-123");
     assert_eq!(body["appVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(body.as_object().unwrap().len(), 4);
@@ -691,11 +697,18 @@ mod tests {
     let body = request_body(Route::OpenRouter, "打开 Cloud App 看一下", &["Claude App", " ", "Supabase"]);
     assert_eq!(
       body["messages"][1]["content"],
-      "<词典>\nClaude App\nSupabase\n</词典>\n<转写>\n打开 Cloud App 看一下\n</转写>"
+      "<词典>\nTypeAloud\nClaude App\nSupabase\n</词典>\n<转写>\n打开 Cloud App 看一下\n</转写>"
     );
+  }
+
+  #[test]
+  fn the_app_name_always_rides_along_once() {
     let long = "x".repeat(MAX_TERM_CHARS + 1);
-    let body = request_body(Route::OpenAI, "text", &[long.as_str()]);
-    assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("<转写>"));
+    assert_eq!(clean_terms(&[]), vec!["TypeAloud"]);
+    assert_eq!(clean_terms(&[long.as_str(), "typealoud", "Voicely", "Voicely"]), vec!["TypeAloud", "Voicely"]);
+    let many: Vec<String> = (0..MAX_TERMS + 10).map(|n| format!("term{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(clean_terms(&many).len(), MAX_TERMS);
   }
 
   #[test]

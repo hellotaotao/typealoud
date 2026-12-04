@@ -34,6 +34,8 @@ Whisper
 Wispr Flow
 Typeless
 Superwhisper
+TypeAloud
+SenseVoice
 Parakeet
 Nemotron
 ElevenLabs
@@ -55,6 +57,7 @@ GitLab
 Bitbucket
 VS Code
 Xcode
+TestFlight
 JetBrains
 IntelliJ
 PyCharm
@@ -72,6 +75,7 @@ Golang
 Kotlin
 Swift
 SwiftUI
+CloudKit
 Node.js
 Deno
 Bun

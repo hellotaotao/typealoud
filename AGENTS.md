@@ -233,7 +233,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   and a config on the relay polishes on the saved own key, OpenAI first
   (`effective_polish_mode`). Turning it on means restoring the relay rows in `PRIVACY.md`. It runs after `prepare_final_transcription` and before History. The dictionary's terms go
   with the text, so the model can fix sound-alikes `terms.rs` leaves alone on purpose ("Cloud App"
-  for "Claude App"), and the dictionary's rules and terms run again on the answer. **Invariants:** polish never fails a dictation (skip, error,
+  for "Claude App"), and the dictionary's rules and terms run again on the answer. "TypeAloud" always
+  rides along (`polish::ALWAYS_TERMS`); the built-in term list does not: sent whole, its 150 names
+  made the model miss terms it caught from a short list (History replays, 2026-12-04). **Invariants:** polish never fails a dictation (skip, error,
   timeout or a rejected answer all keep the unpolished text, silently); `accept` rejects answers
   that add more than 10% new letters, grow over 20%, drop over 60% of a long text, or refuse;
   History keeps the replaced text as `original`; logs carry counts, never text. The prompt
