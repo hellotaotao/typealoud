@@ -541,6 +541,9 @@ pub fn finish_qwen_worker_session(
 #[serde(rename_all = "camelCase")]
 pub struct ApiKeys {
   pub api_key: String,
+  // Same names as AppConfig's fields; camelCase alone would give
+  // "apiKeyOpenrouter", which the pages never read.
+  #[serde(rename = "apiKeyOpenRouter")]
   pub api_key_openrouter: String,
   #[serde(rename = "apiKeyOpenAI")]
   pub api_key_openai: String,
@@ -3093,6 +3096,19 @@ pub fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn api_keys_use_the_field_names_the_pages_read() {
+    let keys = super::ApiKeys {
+      api_key: "a".into(),
+      api_key_openrouter: "b".into(),
+      api_key_openai: "c".into(),
+    };
+    let json = serde_json::to_value(&keys).unwrap();
+    assert_eq!(json["apiKey"], "a");
+    assert_eq!(json["apiKeyOpenRouter"], "b");
+    assert_eq!(json["apiKeyOpenAI"], "c");
+  }
+
   #[test]
   fn key_check_tells_a_refused_key_from_a_provider_problem() {
     use super::{key_status_for, KeyStatus};
