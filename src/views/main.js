@@ -1279,7 +1279,7 @@ let obRenderedStep = "";
 
 function obSteps() {
   const os = cachedSettings?.os || (/Mac/i.test(navigator.platform || "") ? "macos" : "windows");
-  return onboardingPolicy.onboardingSteps(os);
+  return onboardingPolicy.onboardingSteps(os, cachedSettings?.polishRelayEnabled === true);
 }
 
 function onboardingVisible() {

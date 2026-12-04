@@ -101,6 +101,33 @@ pub fn normalize_polish_mode(value: &str) -> &'static str {
   }
 }
 
+/// Whether TypeAloud's free polish relay is offered. Only in `tauri dev`
+/// builds until the relay is live (it still answers 503): packaged builds hide
+/// the "TypeAloud (free)" choice and the onboarding polish page
+/// (`SettingsPayload::polish_relay_enabled`), and polish on an own key.
+/// Turning it on also means restoring the relay rows in `PRIVACY.md`.
+pub const POLISH_RELAY_ENABLED: bool = cfg!(debug_assertions);
+
+/// The polish mode in effect. With the relay off, a config on the relay (new
+/// installs, or polish turned on after the relay became the default) polishes
+/// on the saved own key, OpenAI first, as before the relay existed. With no
+/// key at all that is OpenAI's, so Settings asks for one.
+pub fn effective_polish_mode(mode: &str, openai_key: &str, openrouter_key: &str) -> &'static str {
+  resolve_polish_mode(mode, openai_key, openrouter_key, POLISH_RELAY_ENABLED)
+}
+
+fn resolve_polish_mode(mode: &str, openai_key: &str, openrouter_key: &str, relay_enabled: bool) -> &'static str {
+  let mode = normalize_polish_mode(mode);
+  if relay_enabled || mode != POLISH_MODE_TYPEALOUD {
+    return mode;
+  }
+  if openai_key.trim().is_empty() && !openrouter_key.trim().is_empty() {
+    POLISH_MODE_OPENROUTER
+  } else {
+    POLISH_MODE_OPENAI
+  }
+}
+
 fn default_shortcut() -> String {
   DEFAULT_RECORD_SHORTCUT.into()
 }
@@ -258,6 +285,8 @@ pub struct SettingsPayload {
   pub remove_filler_words: bool,
   pub polish_enabled: bool,
   pub polish_mode: String,
+  /// Whether the "TypeAloud (free)" polish choice is offered (`POLISH_RELAY_ENABLED`).
+  pub polish_relay_enabled: bool,
   pub ui_language: String,
   pub ui_theme: String,
   pub model: String,
@@ -326,7 +355,8 @@ impl SettingsPayload {
       merge_spelled_letters: config.merge_spelled_letters,
       remove_filler_words: config.remove_filler_words,
       polish_enabled: config.polish_enabled,
-      polish_mode: normalize_polish_mode(&config.polish_mode).into(),
+      polish_mode: effective_polish_mode(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter).into(),
+      polish_relay_enabled: POLISH_RELAY_ENABLED,
       ui_language: config.ui_language.clone(),
       ui_theme: config.ui_theme.clone(),
       model: config.model.clone(),
@@ -623,6 +653,17 @@ pub fn update_auto_launch(enabled: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn relay_mode_falls_back_to_a_saved_own_key_while_the_relay_is_off() {
+    assert_eq!(resolve_polish_mode("typealoud", "sk-a", "sk-or-b", true), POLISH_MODE_TYPEALOUD);
+    assert_eq!(resolve_polish_mode("typealoud", "sk-a", "sk-or-b", false), POLISH_MODE_OPENAI);
+    assert_eq!(resolve_polish_mode("", " ", "sk-or-b", false), POLISH_MODE_OPENROUTER);
+    assert_eq!(resolve_polish_mode("", "", "", false), POLISH_MODE_OPENAI);
+    // A chosen own key stays chosen, present or not.
+    assert_eq!(resolve_polish_mode("openrouter", "sk-a", "", false), POLISH_MODE_OPENROUTER);
+    assert_eq!(resolve_polish_mode("openai", "", "sk-or-b", false), POLISH_MODE_OPENAI);
+  }
+
   #[test]
   fn polish_on_an_own_key_stays_on_it_and_new_configs_use_the_relay() {
     let temp = tempfile::TempDir::new().unwrap();

@@ -8,6 +8,7 @@ test("onboarding uses named steps, with engine before permissions and no non-mac
   assert.equal(typeof module.onboardingSteps, "function", "named-step policy must exist");
   assert.deepEqual(module.onboardingSteps("macos"), ["welcome", "privacy", "engine", "polish", "microphone", "accessibility", "shortcut", "practice"]);
   for (const os of ["windows", "linux"]) assert.deepEqual(module.onboardingSteps(os), ["welcome", "privacy", "engine", "polish", "microphone", "shortcut", "practice"]);
+  assert.deepEqual(module.onboardingSteps("macos", false), ["welcome", "privacy", "engine", "microphone", "accessibility", "shortcut", "practice"]);
 });
 
 test("onboarding offers Qwen and OpenRouter up front, OpenAI and Nemotron under more, and never 1.7B", () => {

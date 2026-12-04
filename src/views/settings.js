@@ -1062,11 +1062,15 @@ function renderPolishFields() {
   if (!check || !note) return;
   const on = check.checked;
   const provider = polishMode === "typealoud" ? "" : polishMode;
-  const showChoices = on && (polishChoicesOpen || !!provider);
+  // Without the relay (packaged builds until it is live) polish always runs on
+  // an own key: the two key choices show whenever polish is on.
+  const relay = currentSettings.polishRelayEnabled === true;
+  const showChoices = on && (!relay || polishChoicesOpen || !!provider);
   const choices = document.getElementById("polishModeChoices");
   choices?.classList.toggle("hidden", !showChoices);
   choices?.querySelectorAll("[data-polish-mode]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.polishMode === polishMode));
+    if (button.dataset.polishMode === "typealoud") button.hidden = !relay;
   });
   const privacy = document.getElementById("polishPrivacyNote");
   if (privacy) {

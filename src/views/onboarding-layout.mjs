@@ -1,8 +1,9 @@
 // Keep hardware presentation separate from persisted engine intent and readiness.
-export function onboardingSteps(os) {
+export function onboardingSteps(os, polishRelay = true) {
   // The shortcut step follows Accessibility: on macOS the key can't be heard,
-  // and so can't be tested, until that permission is granted.
-  return ["welcome", "privacy", "engine", "polish", "microphone", ...(os === "macos" ? ["accessibility"] : []), "shortcut", "practice"];
+  // and so can't be tested, until that permission is granted. The polish page
+  // offers TypeAloud's free relay, so it waits until the relay is live.
+  return ["welcome", "privacy", "engine", ...(polishRelay ? ["polish"] : []), "microphone", ...(os === "macos" ? ["accessibility"] : []), "shortcut", "practice"];
 }
 
 export function onboardingEngineLayout(localTier, nemotronSupported) {

@@ -227,7 +227,11 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   TypeAloud's free relay (below; no key, a random `polish_install_id` for its daily allowance). The
   user can pick their own key instead: `polish_mode` "openai" goes straight to OpenAI, "openrouter"
   goes through OpenRouter pinned to OpenAI (`provider.only`) (`polish::route`). A chosen key that is
-  missing means no polish; it never falls back to the relay or to the other key. It runs after `prepare_final_transcription` and before History. The dictionary's terms go
+  missing means no polish; it never falls back to the relay or to the other key. **The relay is
+  offered only in `tauri dev` builds until it is live** (`settings::POLISH_RELAY_ENABLED`, like the
+  Files page): packaged builds hide the "TypeAloud (free)" choice and the onboarding polish page,
+  and a config on the relay polishes on the saved own key, OpenAI first
+  (`effective_polish_mode`). Turning it on means restoring the relay rows in `PRIVACY.md`. It runs after `prepare_final_transcription` and before History. The dictionary's terms go
   with the text, so the model can fix sound-alikes `terms.rs` leaves alone on purpose ("Cloud App"
   for "Claude App"), and the dictionary's rules and terms run again on the answer. **Invariants:** polish never fails a dictation (skip, error,
   timeout or a rejected answer all keep the unpolished text, silently); `accept` rejects answers

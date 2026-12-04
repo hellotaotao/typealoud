@@ -76,8 +76,8 @@ impl Route {
 /// A chosen key that is missing means no polish (Settings says so), never a
 /// quiet switch to TypeAloud or to the other key.
 pub fn route<'a>(mode: &str, openai_key: &'a str, openrouter_key: &'a str) -> Option<(Route, &'a str)> {
-  use crate::settings::{normalize_polish_mode, POLISH_MODE_OPENAI, POLISH_MODE_OPENROUTER};
-  let (route, key) = match normalize_polish_mode(mode) {
+  use crate::settings::{effective_polish_mode, POLISH_MODE_OPENAI, POLISH_MODE_OPENROUTER};
+  let (route, key) = match effective_polish_mode(mode, openai_key, openrouter_key) {
     POLISH_MODE_OPENAI => (Route::OpenAI, openai_key.trim()),
     POLISH_MODE_OPENROUTER => (Route::OpenRouter, openrouter_key.trim()),
     _ => return Some((Route::TypeAloud, "")),
