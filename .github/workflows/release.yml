@@ -240,3 +240,25 @@ jobs:
             exit 0
           fi
           node scripts/mirror-release.mjs "$GITHUB_REF_NAME"
+
+  website:
+    # Asks the website repository (hellotaotao/typealoud-web) to sync this release's
+    # notes into typealoud.app/changelog now instead of at its next daily check. It
+    # runs after publish because the website skips draft releases. A failure here
+    # only delays the changelog until that daily check.
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Notify website to sync release notes
+        env:
+          GH_TOKEN: ${{ secrets.TYPEALOUD_WEB_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::No TYPEALOUD_WEB_DISPATCH_TOKEN secret — the website changelog syncs at its next daily check."
+            exit 0
+          fi
+          gh api repos/hellotaotao/typealoud-web/dispatches \
+            -f event_type=typealoud-release-notes-ready \
+            -f "client_payload[tag]=$GITHUB_REF_NAME"

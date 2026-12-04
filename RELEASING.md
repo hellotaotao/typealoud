@@ -123,6 +123,17 @@ It is compiled into official builds (`usage.rs`). Without it a release still bui
 counts locally, but never sends them. In the PostHog project settings, turn on "Discard client IP
 data". What is sent is described in `PRIVACY.md`.
 
+### Website changelog
+
+| Secret | Value |
+| --- | --- |
+| `TYPEALOUD_WEB_DISPATCH_TOKEN` | A fine-grained GitHub token limited to `hellotaotao/typealoud-web` with **Contents: Read and write** (the permission `repository_dispatch` needs) |
+
+After publish, the `website` job asks the website repository to sync release notes into
+typealoud.app/changelog right away. Without the secret, or if the job fails, the changelog catches
+up at the website's daily sync (06:23 UTC); `gh workflow run sync-releases.yml -R
+hellotaotao/typealoud-web` runs that sync by hand.
+
 <a id="release-notes"></a>
 
 ### Release notes
@@ -387,6 +398,16 @@ bundler 只认 `TAURI_SIGNING_PRIVATE_KEY`(路径或内容都行),`_PATH` 变体
 | `SAYTYPE_POSTHOG_KEY` | PostHog 欧盟区 TypeAloud 项目的 project API key(`phc_…`),只能写入,本来就是公开的 |
 
 它被编译进正式版(`usage.rs`)。没有它照样能发版,统计只在本地记录、从不发送。PostHog 项目设置里要打开 "Discard client IP data"。发送内容见 `PRIVACY.md`。
+
+### 官网更新日志
+
+| Secret | 值 |
+| --- | --- |
+| `TYPEALOUD_WEB_DISPATCH_TOKEN` | 只授权 `hellotaotao/typealoud-web` 的 fine-grained GitHub token,权限 **Contents: Read and write**(`repository_dispatch` 要这个权限) |
+
+发布之后,`website` 任务通知官网仓库立刻把 release notes 同步到 typealoud.app/changelog。没配这个 secret 或任务失败时,
+更新日志等官网每天一次的同步(UTC 06:23)补上;想马上同步可以手动跑
+`gh workflow run sync-releases.yml -R hellotaotao/typealoud-web`。
 
 <a id="发布说明"></a>
 
