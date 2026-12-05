@@ -249,6 +249,7 @@ pub fn run() {
       if let Some(window) = app.get_webview_window("main") {
         glass::install_main_backdrop(&window);
       }
+      platform::sync_main_window_theme(&app.handle(), &config.ui_theme);
 
       // The one-time shortcut prompt lives in the main window, so it opens even
       // for an install set to start hidden.

@@ -587,6 +587,36 @@ pub fn write_config_to_path(path: &Path, config: &AppConfig) -> Result<()> {
   atomic_write(path, &text)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_transient_windows_rename_error(error: &std::io::Error) -> bool {
+  // Defender real-time scan or an index handle briefly holds freshly written
+  // `.tmp`/`.part` files on Windows, surfacing as Access Denied (5) or Sharing
+  // Violation (32).
+  error.kind() == std::io::ErrorKind::PermissionDenied
+    || matches!(error.raw_os_error(), Some(5) | Some(32))
+}
+
+pub fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+  #[cfg(not(windows))]
+  {
+    fs::rename(from, to)
+  }
+  #[cfg(windows)]
+  {
+    const MAX_ATTEMPTS: usize = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+      match fs::rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(err) if attempt < MAX_ATTEMPTS && is_transient_windows_rename_error(&err) => {
+          std::thread::sleep(std::time::Duration::from_millis(40 * attempt as u64));
+        }
+        Err(err) => return Err(err),
+      }
+    }
+    unreachable!()
+  }
+}
+
 /// Write `contents` to `path` atomically: write to a sibling temp file, then
 /// rename it over the target. rename is atomic on the same filesystem, so a
 /// crash/power loss mid-write leaves either the old complete file or the new one
@@ -611,8 +641,10 @@ pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
   let tmp_path = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
   fs::write(&tmp_path, contents)
     .with_context(|| format!("failed to write {}", tmp_path.display()))?;
-  fs::rename(&tmp_path, path)
-    .with_context(|| format!("failed to replace {}", path.display()))?;
+  if let Err(err) = rename_replacing(&tmp_path, path) {
+    let _ = fs::remove_file(&tmp_path);
+    return Err(err).with_context(|| format!("failed to replace {}", path.display()));
+  }
   Ok(())
 }
 
@@ -1240,5 +1272,29 @@ mod tests {
     }).unwrap();
     assert_eq!(read_config_from_path(&path).unwrap().provider, "local");
     assert!(!SettingsPayload::from_config_with(&config, false).engine_ready);
+  }
+
+  #[test]
+  fn transient_windows_rename_errors_are_recognized() {
+    let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked");
+    let sharing = std::io::Error::from_raw_os_error(32);
+    let access = std::io::Error::from_raw_os_error(5);
+    let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+    assert!(is_transient_windows_rename_error(&denied));
+    assert!(is_transient_windows_rename_error(&sharing));
+    assert!(is_transient_windows_rename_error(&access));
+    assert!(!is_transient_windows_rename_error(&missing));
+  }
+
+  #[test]
+  fn rename_replacing_overwrites_existing_target() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let from = temp.path().join("next.tmp");
+    let to = temp.path().join("target.json");
+    fs::write(&to, "old").unwrap();
+    fs::write(&from, "new").unwrap();
+    rename_replacing(&from, &to).unwrap();
+    assert!(!from.exists());
+    assert_eq!(fs::read_to_string(&to).unwrap(), "new");
   }
 }

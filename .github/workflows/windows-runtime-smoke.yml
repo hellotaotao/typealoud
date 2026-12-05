@@ -1,0 +1,108 @@
+# On-demand Windows local ASR & clipboard smoke tests.
+#
+# Exercises the real Windows llama-mtmd-cli.exe + Qwen3-ASR 0.6B runtime
+# (including non-ASCII + space paths matching Chinese Windows user profiles)
+# and the Windows clipboard Unicode round-trip without needing a local PC.
+name: Windows Runtime Smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  runtime-smoke:
+    name: Windows Local ASR & Clipboard Smoke
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Resolve local ASR asset directory
+        id: asr_dir
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'com.tao.typealoud\local-asr'
+          "path=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Cache Qwen 0.6B + llama.cpp runtime
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.asr_dir.outputs.path }}
+          key: win-local-asr-b12651-05c9e10c-3b5e371a
+
+      - name: Ensure Qwen 0.6B and llama.cpp runtime assets
+        shell: pwsh
+        env:
+          ASR_BASE: ${{ steps.asr_dir.outputs.path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = $env:ASR_BASE
+          $modelsDir = Join-Path $base 'models'
+          $binDir = Join-Path $base 'bin\b12651'
+          New-Item -ItemType Directory -Force -Path $modelsDir, $binDir | Out-Null
+
+          function Ensure-File($url, $dest, $expectedSha) {
+            if (Test-Path $dest) {
+              $actual = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -eq $expectedSha) {
+                Write-Host "Cached $dest matches sha256"
+                return
+              }
+              Remove-Item -Force $dest
+            }
+            Write-Host "Downloading $url -> $dest"
+            curl.exe -L --fail --retry 3 -o "$dest.part" $url
+            $actual = (Get-FileHash "$dest.part" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedSha) {
+              throw "SHA256 mismatch for $dest : got $actual expected $expectedSha"
+            }
+            Move-Item -Force "$dest.part" $dest
+          }
+
+          Ensure-File `
+            'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/b98bf4381df3b400b929dcaff0dc83b6dafe221b/Qwen3-ASR-0.6B-Q8_0.gguf' `
+            (Join-Path $modelsDir 'Qwen3-ASR-0.6B-Q8_0.gguf') `
+            '05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d'
+
+          Ensure-File `
+            'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/b98bf4381df3b400b929dcaff0dc83b6dafe221b/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf' `
+            (Join-Path $modelsDir 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf') `
+            '3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d'
+
+          $runtimeSha = 'b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d'
+          $stampFile = Join-Path $binDir '.typealoud-runtime-sha256'
+          $cliFile = Join-Path $binDir 'llama-mtmd-cli.exe'
+          if (-not (Test-Path $cliFile) -or -not (Test-Path $stampFile) -or ((Get-Content $stampFile -Raw).Trim() -ne $runtimeSha)) {
+            $zipPath = Join-Path $base 'llama-win-x64.zip'
+            Ensure-File `
+              'https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-win-cpu-x64.zip' `
+              $zipPath `
+              $runtimeSha
+            $unpackDir = Join-Path $base 'unpack-tmp'
+            if (Test-Path $unpackDir) { Remove-Item -Recurse -Force $unpackDir }
+            Expand-Archive -Path $zipPath -DestinationPath $unpackDir -Force
+            Get-ChildItem -Path $unpackDir -Recurse -File | ForEach-Object {
+              Copy-Item -Force $_.FullName (Join-Path $binDir $_.Name)
+            }
+            Remove-Item -Recurse -Force $unpackDir, $zipPath
+            [IO.File]::WriteAllText($stampFile, $runtimeSha)
+          }
+
+      - name: Run Windows local ASR subprocess smoke
+        run: cargo test --manifest-path src-tauri/Cargo.toml real_subprocess_smoke -- --ignored --nocapture
+
+      - name: Run Windows Unicode and space path local ASR smoke
+        run: cargo test --manifest-path src-tauri/Cargo.toml real_unicode_and_space_path_smoke -- --ignored --nocapture
+
+      - name: Run Windows clipboard Unicode round-trip
+        run: cargo test --manifest-path src-tauri/Cargo.toml explicit_clipboard_copy_round_trips_unicode -- --ignored --nocapture

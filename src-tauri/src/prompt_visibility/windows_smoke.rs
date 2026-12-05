@@ -51,9 +51,28 @@ fn exercise(prompt: &tauri::WebviewWindow, tmp: &std::path::Path) -> anyhow::Res
     std::thread::sleep(Duration::from_millis(50));
   }
 
+  let mut target_rect = windows_sys::Win32::Foundation::RECT::default();
+  ensure!(unsafe { GetWindowRect(target, &mut target_rect) } != 0);
+  let center_pt = crate::platform::focused_window_center()
+    .ok_or_else(|| anyhow::anyhow!("focused_window_center returned None for foreground target"))?;
+  ensure!(
+    center_pt.0 >= target_rect.left as f64
+      && center_pt.0 <= target_rect.right as f64
+      && center_pt.1 >= target_rect.top as f64
+      && center_pt.1 <= target_rect.bottom as f64,
+    "focused_window_center {center_pt:?} outside target rect ({}, {}, {}, {})",
+    target_rect.left, target_rect.top, target_rect.right, target_rect.bottom
+  );
+
   // Reintroduce the caption between holds, as a framework style rewrite could.
   // Only the show path (not initialization) can repair it this time.
-  for (index, expected) in ["x", "xx"].iter().enumerate() {
+  let mut expected = String::new();
+  let payloads = [
+    "你好，TypeAloud！123\n",
+    "这是一段超过二十个字符的中文和 English 混合测试文本，用来验证分块输入在 Windows 上不会丢字、乱序或截断！",
+  ];
+  for (index, payload) in payloads.iter().enumerate() {
+    expected.push_str(payload);
     if index == 1 {
       unsafe { SetWindowLongW(hwnd, GWL_STYLE, (style() | WS_CAPTION | WS_SYSMENU) as i32); }
     }
@@ -78,12 +97,13 @@ fn exercise(prompt: &tauri::WebviewWindow, tmp: &std::path::Path) -> anyhow::Res
     crate::prompt_visibility::set_visible(prompt, false)?;
     ensure!(!prompt.is_visible()? && unsafe { GetForegroundWindow() } == target, "hide changed target");
     // Only dispatch synthetic input to this test's own identified foreground window.
-    ensure!(matches!(crate::platform::insert_text("x", false), crate::platform::InsertResult::Inserted { .. }),
+    ensure!(matches!(crate::platform::insert_text(payload, false), crate::platform::InsertResult::Inserted { .. }),
       "native insertion failed");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-      if std::fs::read_to_string(&received).unwrap_or_default() == *expected { break; }
-      ensure!(Instant::now() < deadline, "text did not arrive in the external editor");
+      let actual = std::fs::read_to_string(&received).unwrap_or_default().replace("\r\n", "\n");
+      if actual == expected { break; }
+      ensure!(Instant::now() < deadline, "text did not arrive in the external editor: got {actual:?}");
       std::thread::sleep(Duration::from_millis(25));
     }
   }

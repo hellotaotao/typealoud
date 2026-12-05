@@ -57,6 +57,16 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{ensure_webview2_runtime, log_startup_task_state};
 
+pub fn attach_child_to_job(_child: &tokio::process::Child) {
+  #[cfg(windows)]
+  let _ = windows::attach_child_to_job(_child);
+}
+
+pub fn sync_main_window_theme(_app: &tauri::AppHandle, _ui_theme: &str) {
+  #[cfg(windows)]
+  windows::sync_main_window_theme(_app, _ui_theme);
+}
+
 /// True for the Microsoft Store (MSIX) install on Windows. The Store installs
 /// and updates that package, so the app's own updater stays off there.
 pub fn is_store_install() -> bool {

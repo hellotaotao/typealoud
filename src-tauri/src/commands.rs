@@ -2470,6 +2470,7 @@ fn broadcast_settings_updates(app: &AppHandle, config: &AppConfig) -> Result<()>
     json!({ "language": config.ui_language }),
   )?;
   app.emit("ui-theme-updated", json!({ "theme": config.ui_theme }))?;
+  crate::platform::sync_main_window_theme(app, &config.ui_theme);
   // The tray's Engine checkmarks mirror config.provider; every config write
   // funnels through here, so this keeps them in sync with all three switch
   // surfaces (settings form, tray, home switcher/wizard).

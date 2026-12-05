@@ -290,12 +290,105 @@ fn remove_legacy_dir(path: &Path) -> Result<()> {
   }
 }
 
+fn parse_temp_wav_pid(file_name: &str) -> Option<u32> {
+  let rest = file_name.strip_prefix("typealoud-asr-")?.strip_suffix(".wav")?;
+  let (pid_str, seq_str) = rest.split_once('-')?;
+  if seq_str.is_empty() || !seq_str.bytes().all(|b| b.is_ascii_digit()) {
+    return None;
+  }
+  pid_str.parse::<u32>().ok()
+}
+
+fn collect_temp_wav_candidates(tmp_dir: &Path, current_pid: u32) -> Vec<(PathBuf, u32)> {
+  let Ok(entries) = fs::read_dir(tmp_dir) else {
+    return Vec::new();
+  };
+  let mut candidates = Vec::new();
+  for entry in entries.flatten() {
+    let Ok(file_type) = entry.file_type() else {
+      continue;
+    };
+    if !file_type.is_file() {
+      continue;
+    }
+    let Some(name) = entry.file_name().into_string().ok() else {
+      continue;
+    };
+    let Some(pid) = parse_temp_wav_pid(&name) else {
+      continue;
+    };
+    if pid != current_pid {
+      candidates.push((entry.path(), pid));
+    }
+  }
+  candidates
+}
+
+fn cleanup_orphan_temp_wavs_with(
+  candidates: &[(PathBuf, u32)],
+  current_pid: u32,
+  is_pid_alive: impl Fn(u32) -> bool,
+) -> usize {
+  let mut removed = 0usize;
+  for (path, pid) in candidates {
+    if *pid == current_pid || is_pid_alive(*pid) {
+      continue;
+    }
+    if fs::remove_file(path).is_ok() {
+      removed += 1;
+    }
+  }
+  removed
+}
+
+#[cfg(test)]
+fn pid_is_alive(pid: u32) -> bool {
+  let mut system = sysinfo::System::new();
+  let target = sysinfo::Pid::from_u32(pid);
+  system.refresh_processes_specifics(
+    sysinfo::ProcessesToUpdate::Some(&[target]),
+    false,
+    sysinfo::ProcessRefreshKind::nothing(),
+  );
+  system.process(target).is_some()
+}
+
+fn cleanup_orphan_temp_wavs(tmp_dir: &Path) -> usize {
+  let current_pid = std::process::id();
+  let candidates = collect_temp_wav_candidates(tmp_dir, current_pid);
+  if candidates.is_empty() {
+    return 0;
+  }
+  let mut queried_pids = Vec::new();
+  for (_, pid) in &candidates {
+    if !queried_pids.contains(pid) {
+      queried_pids.push(*pid);
+    }
+  }
+  let mut system = sysinfo::System::new();
+  let targets: Vec<sysinfo::Pid> = queried_pids.iter().copied().map(sysinfo::Pid::from_u32).collect();
+  system.refresh_processes_specifics(
+    sysinfo::ProcessesToUpdate::Some(&targets),
+    false,
+    sysinfo::ProcessRefreshKind::nothing(),
+  );
+  // Only delete files seen in the single snapshot above whose PID was queried
+  // and confirmed dead; never re-scan or treat an unqueried PID as dead.
+  cleanup_orphan_temp_wavs_with(&candidates, current_pid, |pid| {
+    !queried_pids.contains(&pid) || system.process(sysinfo::Pid::from_u32(pid)).is_some()
+  })
+}
+
 fn cleanup_legacy_assets_at(app_data: &Path) -> Result<()> {
   // The pre-GGUF spike stored three ONNX graphs here. No current code reads
   // this exact directory; leaving it behind costs roughly another model copy.
   remove_legacy_dir(&app_data.join("models/qwen3-asr-0.6b-int8"))?;
 
   let base = app_data.join("local-asr");
+  let removed_wavs = cleanup_orphan_temp_wavs(&base.join("tmp"));
+  if removed_wavs > 0 {
+    log::info!("local-asr: removed {removed_wavs} orphaned temp audio file(s)");
+  }
   remove_legacy_dir(&base.join("bin/b9960-saytype-reset-v1"))?;
   // Only on a subsequent launch: no running session can still need the old
   // executable or dynamically loaded libraries when we retire them here.
@@ -1232,7 +1325,15 @@ fn worker_identity_matches(
   loaded_model == requested_model && loaded_runtime == requested_runtime
 }
 
+fn worker_audio_arg(base: &Path, audio_path: &Path) -> String {
+  audio_path
+    .strip_prefix(base)
+    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+    .unwrap_or_else(|_| audio_path.display().to_string())
+}
+
 struct ResidentWorker {
+  base: PathBuf,
   child: Child,
   stdin: ChildStdin,
   stdout: ChildStdout,
@@ -1265,9 +1366,13 @@ impl ResidentWorker {
   ) -> Result<Self> {
     let mut command = local_asr_command(usable_cli(base, runtime).context("no verified runtime")?);
     pin_gpu_device(&mut command, runtime).await;
+    // Run inside `base` (native UTF-16 on Windows CreateProcessW) so model and
+    // temp-audio CLI arguments stay pure-ASCII relative paths even when the
+    // Windows user profile directory contains non-ASCII characters or spaces.
+    command.current_dir(base);
     let mut child = command
-      .arg("-m").arg(base.join(qwen_assets(model)[0].rel_path))
-      .arg("--mmproj").arg(base.join(qwen_assets(model)[1].rel_path))
+      .arg("-m").arg(qwen_assets(model)[0].rel_path)
+      .arg("--mmproj").arg(qwen_assets(model)[1].rel_path)
       .arg("--no-warmup")
       .args(FIT_ARGS)
       .arg("-c").arg(ctx_size.to_string())
@@ -1281,6 +1386,7 @@ impl ResidentWorker {
       .kill_on_drop(true)
       .spawn()
       .context("failed to start resident llama-mtmd-cli")?;
+    crate::platform::attach_child_to_job(&child);
     let stdin = child.stdin.take().expect("stdin is piped");
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut diagnostics = WorkerDiagnostics::start(child.stderr.take().expect("stderr is piped"));
@@ -1291,6 +1397,7 @@ impl ResidentWorker {
     #[cfg(test)]
     RESIDENT_STARTS.fetch_add(1, Ordering::Relaxed);
     Ok(Self {
+      base: base.to_path_buf(),
       child,
       stdin,
       stdout,
@@ -1337,8 +1444,8 @@ impl ResidentWorker {
     wav_len: usize,
     on_partial: &mut impl FnMut(&str),
   ) -> Result<String> {
-    let audio_path_text = audio_path.to_string_lossy();
-    if audio_path_text.contains('\n') || audio_path_text.contains('\r') {
+    let audio_arg = worker_audio_arg(&self.base, audio_path);
+    if audio_arg.contains('\n') || audio_arg.contains('\r') {
       anyhow::bail!("temporary audio path contains a newline");
     }
 
@@ -1348,7 +1455,7 @@ impl ResidentWorker {
       .context("resident worker did not clear its previous conversation")?;
 
     self.stdin
-      .write_all(format!("/audio {}\n", audio_path.display()).as_bytes())
+      .write_all(format!("/audio {audio_arg}\n").as_bytes())
       .await?;
     self.stdin.flush().await?;
     let loaded = read_chat_response(&mut self.stdout, 0, false, |_| {}).await
@@ -1878,7 +1985,10 @@ async fn transcribe_wav_inner_for(
     anyhow::bail!("LOCAL_MODEL_MISSING: local model assets are missing or incomplete");
   }
 
-  let tmp_path = std::env::temp_dir().join(format!(
+  let tmp_dir = base.join("tmp");
+  fs::create_dir_all(&tmp_dir)
+    .with_context(|| format!("failed to create temp audio dir {}", tmp_dir.display()))?;
+  let tmp_path = tmp_dir.join(format!(
     "typealoud-asr-{}-{}.wav",
     std::process::id(),
     TMP_SEQ.fetch_add(1, Ordering::Relaxed)
@@ -2007,10 +2117,11 @@ async fn transcribe_wav_inner_for(
   let one_shot_runtime = selected_runtime(&base);
   let mut command = local_asr_command(usable_cli(&base, one_shot_runtime).context("no verified runtime")?);
   pin_gpu_device(&mut command, one_shot_runtime).await;
+  command.current_dir(&base);
   let mut child = command
-    .arg("-m").arg(base.join(qwen_assets(model)[0].rel_path))
-    .arg("--mmproj").arg(base.join(qwen_assets(model)[1].rel_path))
-    .arg("--audio").arg(&tmp_path)
+    .arg("-m").arg(qwen_assets(model)[0].rel_path)
+    .arg("--mmproj").arg(qwen_assets(model)[1].rel_path)
+    .arg("--audio").arg(worker_audio_arg(&base, &tmp_path))
     // Each invocation performs real inference immediately and then exits.
     // llama.cpp's default dummy warmup is redundant here; on the Windows
     // i5-7400 test machine disabling it cut a 3.2 s clip from 5.40 s to 4.62 s.
@@ -2024,6 +2135,7 @@ async fn transcribe_wav_inner_for(
     .kill_on_drop(true)
     .spawn()
     .context("failed to start llama-mtmd-cli")?;
+  crate::platform::attach_child_to_job(&child);
 
   let mut child_stdout = child.stdout.take().expect("stdout is piped");
   let child_stderr = child.stderr.take().expect("stderr is piped");
@@ -2262,7 +2374,7 @@ fn ensure_bundled_runtime_at(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
   }
   fs::write(&part_path, bytes).map_err(|e| e.to_string())?;
-  fs::rename(&part_path, &archive_path).map_err(|e| e.to_string())?;
+  crate::settings::rename_replacing(&part_path, &archive_path).map_err(|e| e.to_string())?;
   extract_runtime_archive(dir, Runtime::Cpu)?;
   let _ = fs::remove_file(archive_path);
   Ok(())
@@ -2491,7 +2603,7 @@ async fn download_asset(
           let _ = fs::remove_file(&part_path);
           continue;
         }
-        fs::rename(&part_path, dir.join(asset.rel_path)).map_err(|e| e.to_string())?;
+        crate::settings::rename_replacing(&part_path, &dir.join(asset.rel_path)).map_err(|e| e.to_string())?;
         return Ok(());
       }
       Err(err) if err == "DOWNLOAD_CANCELLED" => return Err(err),
@@ -3636,11 +3748,153 @@ mod tests {
     );
     shutdown_resident_worker();
     // Temp file cleaned up:
-    let leftovers = fs::read_dir(std::env::temp_dir()).unwrap()
+    let leftovers = fs::read_dir(base.join("tmp"))
+      .ok()
+      .into_iter()
+      .flatten()
       .filter_map(|e| e.ok())
       .filter(|e| e.file_name().to_string_lossy().starts_with("typealoud-asr-"))
       .count();
     assert_eq!(leftovers, 0, "temp wav files must be removed");
+  }
+
+  fn link_or_copy_entry(src: &Path, dst: &Path) {
+    if let Some(parent) = dst.parent() {
+      fs::create_dir_all(parent).unwrap();
+    }
+    #[cfg(unix)]
+    if let Ok(target) = fs::read_link(src) {
+      std::os::unix::fs::symlink(target, dst).unwrap();
+      return;
+    }
+    if fs::hard_link(src, dst).is_err() {
+      fs::copy(src, dst).unwrap();
+    }
+  }
+
+  #[test]
+  fn worker_audio_arg_uses_ascii_relative_path_under_unicode_base() {
+    let base = Path::new("/tmp/测试 用户/local-asr");
+    let wav = Path::new("/tmp/测试 用户/local-asr/tmp/typealoud-asr-1-0.wav");
+    assert_eq!(worker_audio_arg(base, wav), "tmp/typealoud-asr-1-0.wav");
+  }
+
+  #[test]
+  fn parse_temp_wav_pid_accepts_only_expected_temp_names() {
+    assert_eq!(parse_temp_wav_pid("typealoud-asr-4242-0.wav"), Some(4242));
+    assert_eq!(parse_temp_wav_pid("typealoud-asr-4242-19.wav"), Some(4242));
+    assert_eq!(parse_temp_wav_pid("typealoud-asr-4242-.wav"), None);
+    assert_eq!(parse_temp_wav_pid("typealoud-asr-4242-abc.wav"), None);
+    assert_eq!(parse_temp_wav_pid("typealoud-asr-4242.wav"), None);
+    assert_eq!(parse_temp_wav_pid("keep.wav"), None);
+  }
+
+  #[test]
+  fn cleanup_orphan_temp_wavs_removes_only_exited_process_files() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let tmp_dir = temp.path().join("tmp");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let exited = tmp_dir.join("typealoud-asr-1001-0.wav");
+    let alive = tmp_dir.join("typealoud-asr-2002-1.wav");
+    let current = tmp_dir.join("typealoud-asr-3003-2.wav");
+    let other = tmp_dir.join("keep.wav");
+    for file in [&exited, &alive, &current, &other] {
+      fs::write(file, b"RIFF").unwrap();
+    }
+    let candidates = collect_temp_wav_candidates(&tmp_dir, 3003);
+    assert_eq!(candidates.len(), 2);
+    // Simulate a file created by another process after the initial snapshot.
+    let late = tmp_dir.join("typealoud-asr-4004-0.wav");
+    fs::write(&late, b"RIFF").unwrap();
+
+    let removed = cleanup_orphan_temp_wavs_with(&candidates, 3003, |pid| pid == 2002);
+    assert_eq!(removed, 1);
+    assert!(!exited.exists());
+    assert!(alive.exists());
+    assert!(current.exists());
+    assert!(other.exists());
+    assert!(late.exists());
+  }
+
+  #[test]
+  fn cleanup_orphan_temp_wavs_keeps_current_pid_files_via_production_entry() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let tmp_dir = temp.path().join("tmp");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let current_file = tmp_dir.join(format!("typealoud-asr-{}-0.wav", std::process::id()));
+    fs::write(&current_file, b"RIFF").unwrap();
+    assert_eq!(cleanup_orphan_temp_wavs(&tmp_dir), 0);
+    assert!(current_file.exists());
+  }
+
+  #[test]
+  fn pid_is_alive_reports_current_process() {
+    assert!(pid_is_alive(std::process::id()));
+  }
+
+  /// Exercises resident worker startup and `/audio <path>` loading when
+  /// `base` contains non-ASCII characters and spaces (common on Chinese
+  /// Windows accounts), using pure-ASCII relative arguments via `current_dir`.
+  #[test]
+  #[ignore]
+  fn real_unicode_and_space_path_smoke() {
+    let base = local_asr_dir().expect("assets dir");
+    ensure_bundled_runtime_at(&base).expect("install bundled runtime");
+    assert!(assets_ready_at(&base), "lay out the model assets first");
+
+    let tmp = tempfile::tempdir_in(base.parent().expect("app data parent")).expect("temp dir");
+    let unicode_base = tmp.path().join("测试 用户 spaces");
+    let src_bin = runtime_bin_dir(&base, Runtime::Cpu);
+    let dst_bin = runtime_bin_dir(&unicode_base, Runtime::Cpu);
+    for entry in fs::read_dir(&src_bin).expect("read src bin") {
+      let entry = entry.expect("bin entry");
+      if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        link_or_copy_entry(&entry.path(), &dst_bin.join(entry.file_name()));
+      }
+    }
+    for asset in qwen_assets(QWEN_MODEL_ID) {
+      link_or_copy_entry(&base.join(asset.rel_path), &unicode_base.join(asset.rel_path));
+    }
+
+    let wav_dir = unicode_base.join("tmp");
+    fs::create_dir_all(&wav_dir).unwrap();
+    let wav_path = wav_dir.join("typealoud-asr-unicode-smoke.wav");
+    let mut wav = Vec::new();
+    let data_len = 160_000u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 0);
+    fs::write(&wav_path, &wav).unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let transcript = rt.block_on(async {
+      let mut worker = ResidentWorker::spawn(
+        &unicode_base,
+        CTX_FLOOR,
+        Some(9_002),
+        Runtime::Cpu,
+        QWEN_MODEL_ID,
+      )
+      .await
+      .expect("resident worker starts under unicode/space path");
+      let out = worker
+        .transcribe(&wav_path, wav.len(), &mut |_| {})
+        .await
+        .expect("resident worker decodes wav under unicode/space path");
+      let _ = worker.child.start_kill();
+      out
+    });
+    assert_eq!(transcript, "", "silence must yield empty text");
   }
 
   /// How often upstream b9960 hands a reused worker the *previous* audio. That

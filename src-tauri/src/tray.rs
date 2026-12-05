@@ -39,15 +39,32 @@ fn available_engines() -> Vec<(&'static str, &'static str, &'static str, Option<
     .collect()
 }
 
+/// macOS recolors monochrome template icons for light/dark menu bars; Windows
+/// and Linux ignore template mode and draw the raw image, where black `tray.png`
+/// vanishes against dark taskbars.
+fn tray_icon_bytes() -> &'static [u8] {
+  #[cfg(target_os = "macos")]
+  {
+    include_bytes!("../icons/tray.png")
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    include_bytes!("../icons/64x64.png")
+  }
+}
+
+fn tray_icon_is_template() -> bool {
+  cfg!(target_os = "macos")
+}
+
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
   let menu = build_menu(app, None)?;
 
-  // The tray uses a monochrome template icon (macOS recolors it for light/dark), not the app icon.
-  let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+  let tray_icon = tauri::image::Image::from_bytes(tray_icon_bytes())?;
 
   TrayIconBuilder::with_id("main-tray")
     .icon(tray_icon)
-    .icon_as_template(true)
+    .icon_as_template(tray_icon_is_template())
     .menu(&menu)
     .tooltip("TypeAloud")
     .show_menu_on_left_click(false)
@@ -253,5 +270,11 @@ mod tests {
       ids.contains(&"engine-local-nemotron"),
       crate::nemotron_asr::supported()
     );
+  }
+
+  #[test]
+  fn tray_icon_matches_platform_template_support() {
+    assert_eq!(tray_icon_is_template(), cfg!(target_os = "macos"));
+    assert!(tauri::image::Image::from_bytes(tray_icon_bytes()).is_ok());
   }
 }

@@ -18,25 +18,37 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const WEBVIEW2_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
 #[cfg(windows)]
-pub fn open_microphone_settings() -> anyhow::Result<()> {
+fn shell_open(target: &str) -> Result<(), isize> {
   use windows_sys::Win32::UI::Shell::ShellExecuteW;
   use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-  let operation: Vec<u16> = "open\0".encode_utf16().collect();
-  let uri: Vec<u16> = "ms-settings:privacy-microphone\0".encode_utf16().collect();
-  // Launch the registered Settings URI directly, without a console subprocess.
+  let operation = wide("open");
+  let target = wide(target);
+  // Launch directly via ShellExecuteW without spawning a console subprocess.
   // Both UTF-16 buffers remain alive and NUL-terminated throughout the call.
-  let result = unsafe {
+  let code = unsafe {
     ShellExecuteW(
       std::ptr::null_mut(),
       operation.as_ptr(),
-      uri.as_ptr(),
+      target.as_ptr(),
       std::ptr::null(),
       std::ptr::null(),
       SW_SHOWNORMAL,
     )
-  };
-  settings_launch_result(result as isize).map_err(anyhow::Error::msg)
+  } as isize;
+  // ShellExecuteW returns a compatibility code, not a real HINSTANCE.
+  if code > 32 { Ok(()) } else { Err(code) }
+}
+
+#[cfg(windows)]
+pub fn open_microphone_settings() -> anyhow::Result<()> {
+  shell_open("ms-settings:privacy-microphone")
+    .map_err(|code| anyhow::anyhow!(settings_launch_result(code).unwrap_err()))
+}
+
+#[cfg(windows)]
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+  shell_open(url).map_err(|code| anyhow::anyhow!("Failed to open URL (Windows shell code {code})"))
 }
 
 fn settings_launch_result(code: isize) -> Result<(), String> {
@@ -273,6 +285,123 @@ pub fn copy_to_clipboard(text: &str) -> anyhow::Result<()> {
   clipboard.set_text(text).context("Failed to write text to Windows clipboard")
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn rect_center(left: i32, top: i32, right: i32, bottom: i32) -> Option<(f64, f64)> {
+  // Windows parks minimized windows near -32000; reject zero/inverted or parked rects.
+  if right <= left || bottom <= top || left <= -30_000 || top <= -30_000 {
+    return None;
+  }
+  Some(((left as f64 + right as f64) / 2.0, (top as f64 + bottom as f64) / 2.0))
+}
+
+#[cfg(windows)]
+pub fn foreground_window_id() -> Option<usize> {
+  use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+  let hwnd = unsafe { GetForegroundWindow() };
+  (!hwnd.is_null()).then_some(hwnd as usize)
+}
+
+#[cfg(windows)]
+pub fn focused_window_center() -> Option<(f64, f64)> {
+  use windows_sys::Win32::Foundation::RECT;
+  use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic};
+
+  unsafe {
+    let hwnd = GetForegroundWindow();
+    if hwnd.is_null() || IsIconic(hwnd) != 0 {
+      return None;
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+      return None;
+    }
+    rect_center(rect.left, rect.top, rect.right, rect.bottom)
+  }
+}
+
+#[cfg(windows)]
+fn process_job_object() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+  use std::sync::OnceLock;
+  use windows_sys::Win32::Foundation::CloseHandle;
+  use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+  };
+
+  static JOB: OnceLock<Option<usize>> = OnceLock::new();
+  let handle = *JOB.get_or_init(|| unsafe {
+    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+    if job.is_null() {
+      log::warn!(
+        "windows: CreateJobObjectW failed: {}",
+        std::io::Error::last_os_error()
+      );
+      return None;
+    }
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let ok = SetInformationJobObject(
+      job,
+      JobObjectExtendedLimitInformation,
+      (&raw const info).cast(),
+      std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+    );
+    if ok == 0 {
+      log::warn!(
+        "windows: SetInformationJobObject failed: {}",
+        std::io::Error::last_os_error()
+      );
+      CloseHandle(job);
+      return None;
+    }
+    Some(job as usize)
+  });
+  handle.map(|raw| raw as windows_sys::Win32::Foundation::HANDLE)
+}
+
+/// Bind a child process to a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so
+/// force-kills, crashes, or passive updater restarts never leave orphaned workers.
+#[cfg(windows)]
+pub fn attach_child_to_job(child: &tokio::process::Child) -> bool {
+  use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+  let Some(job) = process_job_object() else {
+    return false;
+  };
+  let Some(handle) = child.raw_handle() else {
+    return false;
+  };
+  let ok = unsafe { AssignProcessToJobObject(job, handle.cast()) };
+  if ok == 0 {
+    log::warn!(
+      "windows: AssignProcessToJobObject failed: {}",
+      std::io::Error::last_os_error()
+    );
+    return false;
+  }
+  true
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn window_theme_for_pref(ui_theme: &str) -> Option<tauri::Theme> {
+  match ui_theme.trim() {
+    "midnight" => Some(tauri::Theme::Dark),
+    "auto" => None,
+    _ => Some(tauri::Theme::Light),
+  }
+}
+
+#[cfg(windows)]
+pub fn sync_main_window_theme(app: &tauri::AppHandle, ui_theme: &str) {
+  use tauri::Manager;
+  if let Some(window) = app.get_webview_window("main") {
+    if let Err(error) = window.set_theme(window_theme_for_pref(ui_theme)) {
+      log::warn!("windows: failed to sync main window theme: {error}");
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -336,6 +465,39 @@ mod tests {
   fn settings_launch_accepts_only_codes_above_32() {
     assert!(settings_launch_result(33).is_ok());
     assert!(settings_launch_result(42).is_ok());
+  }
+
+  #[test]
+  fn rect_center_handles_normal_inverted_and_minimized_bounds() {
+    assert_eq!(rect_center(100, 200, 500, 600), Some((300.0, 400.0)));
+    assert_eq!(rect_center(100, 200, 100, 600), None);
+    assert_eq!(rect_center(100, 200, 500, 150), None);
+    assert_eq!(rect_center(-32000, -32000, -31840, -31972), None);
+  }
+
+  #[test]
+  fn window_theme_for_pref_maps_known_themes() {
+    assert_eq!(window_theme_for_pref("midnight"), Some(tauri::Theme::Dark));
+    assert_eq!(window_theme_for_pref("elegant"), Some(tauri::Theme::Light));
+    assert_eq!(window_theme_for_pref("auto"), None);
+    assert_eq!(window_theme_for_pref(""), Some(tauri::Theme::Light));
+    assert_eq!(window_theme_for_pref("unknown"), Some(tauri::Theme::Light));
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn attach_child_to_job_assigns_running_child() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+      let mut child = tokio::process::Command::new("cmd.exe")
+        .args(["/C", "ping", "-n", "6", "127.0.0.1", ">nul"])
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .unwrap();
+      assert!(attach_child_to_job(&child));
+      let _ = child.kill().await;
+      let _ = child.wait().await;
+    });
   }
 
   #[cfg(windows)]

@@ -430,7 +430,7 @@ async fn download_asset(
           let _ = fs::remove_file(&part_path);
           continue;
         }
-        fs::rename(&part_path, &final_path).map_err(|error| error.to_string())?;
+        crate::settings::rename_replacing(&part_path, &final_path).map_err(|error| error.to_string())?;
         emit_progress(app, "downloading", already + asset.size, None);
         return Ok(());
       }
@@ -750,6 +750,7 @@ async fn ensure_sidecar(latency_ms: u32) -> Result<SidecarEndpoint> {
   let port = reserve_loopback_port()?;
   let token = next_token();
   let mut child = sidecar_command(runtime_path(&base))
+    .current_dir(&base)
     .arg("serve")
     .arg("--host")
     .arg("127.0.0.1")
@@ -765,7 +766,7 @@ async fn ensure_sidecar(latency_ms: u32) -> Result<SidecarEndpoint> {
     .arg("120")
     .arg("--no-ui")
     .arg("--asr-model")
-    .arg(model_path(&base))
+    .arg(MODEL_FILE)
     .arg("--device")
     .arg(spec.device)
     .arg("--asr.streaming.rnnt_right_context")
@@ -777,6 +778,7 @@ async fn ensure_sidecar(latency_ms: u32) -> Result<SidecarEndpoint> {
     .kill_on_drop(true)
     .spawn()
     .context("failed to start the Nemotron runtime")?;
+  crate::platform::attach_child_to_job(&child);
 
   let endpoint = SidecarEndpoint { port, token };
   let client = reqwest::Client::builder()
