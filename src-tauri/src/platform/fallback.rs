@@ -15,7 +15,7 @@ use super::InsertResult;
 use anyhow::Result;
 #[cfg(not(windows))]
 use anyhow::anyhow;
-use enigo::{Enigo, Keyboard, Settings};
+use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
 pub fn accessibility_required() -> bool {
   false
@@ -86,19 +86,74 @@ fn text_chunks(text: &str, max_chars: usize) -> Vec<&str> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FocusTarget {
+  #[cfg_attr(windows, allow(dead_code))]
   Unsupported,
+  #[cfg_attr(not(windows), allow(dead_code))]
   None,
+  #[cfg_attr(not(windows), allow(dead_code))]
   Window(usize),
 }
 
-fn insert_chunks_with<F, G>(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InsertStep<'a> {
+  Text(&'a str),
+  Return,
+  Tab,
+}
+
+fn push_plain_run<'a>(steps: &mut Vec<InsertStep<'a>>, run: &'a str, max_chars: usize) {
+  for chunk in text_chunks(run, max_chars) {
+    steps.push(InsertStep::Text(chunk));
+  }
+}
+
+/// Split `text` into bounded `Text` chunks plus explicit `Return` / `Tab` key
+/// steps. `enigo 0.3.0`'s Windows `Enigo::text()` lacks `continue` after
+/// queuing `Key::Return` / `Key::Tab` / ignoring `\r`, so passing `\n` or `\t`
+/// to `enigo.text()` sends both the virtual key and a Unicode char event,
+/// doubling newlines and tabs in multiline editors.
+fn insert_steps(text: &str, max_chars: usize) -> Vec<InsertStep<'_>> {
+  if text.is_empty() || max_chars == 0 {
+    return Vec::new();
+  }
+  let mut steps = Vec::new();
+  let mut run_start = 0;
+  let mut chars = text.char_indices().peekable();
+  while let Some((idx, ch)) = chars.next() {
+    let step = match ch {
+      '\r' => {
+        if matches!(chars.peek(), Some((_, '\n'))) {
+          chars.next();
+        }
+        Some(InsertStep::Return)
+      }
+      '\n' => Some(InsertStep::Return),
+      '\t' => Some(InsertStep::Tab),
+      '\0' => None,
+      _ => continue,
+    };
+    if run_start < idx {
+      push_plain_run(&mut steps, &text[run_start..idx], max_chars);
+    }
+    if let Some(step) = step {
+      steps.push(step);
+    }
+    run_start = chars.peek().map_or(text.len(), |&(next_idx, _)| next_idx);
+  }
+  if run_start < text.len() {
+    push_plain_run(&mut steps, &text[run_start..], max_chars);
+  }
+  steps
+}
+
+fn insert_steps_with<F, G>(
   text: &str,
-  mut send_chunk: F,
+  mut send_step: F,
   mut current_target: G,
   pause: std::time::Duration,
 ) -> InsertResult
 where
-  F: FnMut(&str) -> Result<(), String>,
+  F: FnMut(InsertStep<'_>) -> Result<(), String>,
   G: FnMut() -> FocusTarget,
 {
   let initial_target = current_target();
@@ -106,21 +161,21 @@ where
     log::warn!("no foreground window at insertion start; aborting");
     return InsertResult::Failed;
   }
-  let mut chunks = text_chunks(text, INSERT_CHUNK_CHARS).into_iter().enumerate().peekable();
-  while let Some((index, chunk)) = chunks.next() {
+  let mut steps = insert_steps(text, INSERT_CHUNK_CHARS).into_iter().enumerate().peekable();
+  while let Some((index, step)) = steps.next() {
     if index > 0 {
       if let FocusTarget::Window(expected) = initial_target {
         if current_target() != FocusTarget::Window(expected) {
-          log::warn!("foreground window changed mid-insertion; aborting remaining chunks");
+          log::warn!("foreground window changed mid-insertion; aborting remaining steps");
           return InsertResult::Failed;
         }
       }
     }
-    if let Err(error) = send_chunk(chunk) {
+    if let Err(error) = send_step(step) {
       log::warn!("enigo text insertion failed: {error}");
       return InsertResult::Failed;
     }
-    if chunks.peek().is_some() && !pause.is_zero() {
+    if steps.peek().is_some() && !pause.is_zero() {
       std::thread::sleep(pause);
     }
   }
@@ -151,9 +206,14 @@ pub fn insert_text(text: &str, _check_focus: bool) -> InsertResult {
       FocusTarget::Unsupported
     }
   };
-  insert_chunks_with(
+  insert_steps_with(
     text,
-    |chunk| enigo.text(chunk).map_err(|error| error.to_string()),
+    |step| match step {
+      InsertStep::Text(chunk) => enigo.text(chunk),
+      InsertStep::Return => enigo.key(Key::Return, Direction::Click),
+      InsertStep::Tab => enigo.key(Key::Tab, Direction::Click),
+    }
+    .map_err(|error| error.to_string()),
     current_target,
     INSERT_PAUSE_BETWEEN_CHUNKS,
   )
@@ -205,7 +265,19 @@ pub fn open_url(url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-  use super::{insert_chunks_with, text_chunks, FocusTarget, InsertResult};
+  use super::{insert_steps, insert_steps_with, text_chunks, FocusTarget, InsertResult, InsertStep};
+
+  fn format_steps(steps: &[InsertStep<'_>]) -> String {
+    let mut out = String::new();
+    for step in steps {
+      match step {
+        InsertStep::Text(chunk) => out.push_str(chunk),
+        InsertStep::Return => out.push('\n'),
+        InsertStep::Tab => out.push('\t'),
+      }
+    }
+    out
+  }
 
   #[test]
   fn text_chunks_splits_unicode_on_char_boundaries() {
@@ -218,14 +290,49 @@ mod tests {
   }
 
   #[test]
-  fn insert_chunks_aborts_when_windows_has_no_initial_foreground_window() {
+  fn insert_steps_separates_newlines_tabs_and_nulls() {
+    assert!(insert_steps("", 20).is_empty());
+    assert_eq!(
+      insert_steps("你好，TypeAloud！123\n", 20),
+      vec![InsertStep::Text("你好，TypeAloud！123"), InsertStep::Return]
+    );
+    assert_eq!(
+      insert_steps("a\r\nb\nc\rd\te\0f", 20),
+      vec![
+        InsertStep::Text("a"),
+        InsertStep::Return,
+        InsertStep::Text("b"),
+        InsertStep::Return,
+        InsertStep::Text("c"),
+        InsertStep::Return,
+        InsertStep::Text("d"),
+        InsertStep::Tab,
+        InsertStep::Text("e"),
+        InsertStep::Text("f"),
+      ]
+    );
+    assert_eq!(
+      insert_steps("\n\n", 20),
+      vec![InsertStep::Return, InsertStep::Return]
+    );
+    let long = "这是一段超过二十个字符的中文和 English 混合测试文本\n第二行\t缩进";
+    let steps = insert_steps(long, 20);
+    assert!(steps.iter().all(|step| match step {
+      InsertStep::Text(chunk) => chunk.chars().count() <= 20 && !chunk.contains(['\r', '\n', '\t', '\0']),
+      InsertStep::Return | InsertStep::Tab => true,
+    }));
+    assert_eq!(format_steps(&steps), long);
+  }
+
+  #[test]
+  fn insert_steps_aborts_when_windows_has_no_initial_foreground_window() {
     let sample = "你好TypeAloud🎙️测试一段超过二十个字符的文本";
     let mut sent = Vec::new();
     let mut calls = 0usize;
-    let result = insert_chunks_with(
+    let result = insert_steps_with(
       sample,
-      |chunk| {
-        sent.push(chunk.to_string());
+      |step| {
+        sent.push(format!("{step:?}"));
         Ok(())
       },
       || {
@@ -239,14 +346,18 @@ mod tests {
   }
 
   #[test]
-  fn insert_chunks_aborts_when_foreground_window_changes() {
+  fn insert_steps_aborts_when_foreground_window_changes() {
     let sample = "你好TypeAloud🎙️测试一段超过二十个字符的文本";
     let mut sent = Vec::new();
     let mut calls = 0usize;
-    let result = insert_chunks_with(
+    let result = insert_steps_with(
       sample,
-      |chunk| {
-        sent.push(chunk.to_string());
+      |step| {
+        sent.push(match step {
+          InsertStep::Text(chunk) => chunk.to_string(),
+          InsertStep::Return => "\n".to_string(),
+          InsertStep::Tab => "\t".to_string(),
+        });
         Ok(())
       },
       || {
@@ -258,16 +369,42 @@ mod tests {
     assert!(matches!(result, InsertResult::Failed));
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].chars().count(), 20);
+
+    // Also abort before a trailing Return step if focus changes after the text chunk.
+    let mut sent_before_return = Vec::new();
+    let mut calls = 0usize;
+    let result = insert_steps_with(
+      "hello\n",
+      |step| {
+        sent_before_return.push(match step {
+          InsertStep::Text(chunk) => chunk.to_string(),
+          InsertStep::Return => "\n".to_string(),
+          InsertStep::Tab => "\t".to_string(),
+        });
+        Ok(())
+      },
+      || {
+        calls += 1;
+        FocusTarget::Window(if calls <= 1 { 100 } else { 200 })
+      },
+      std::time::Duration::ZERO,
+    );
+    assert!(matches!(result, InsertResult::Failed));
+    assert_eq!(sent_before_return, vec!["hello".to_string()]);
   }
 
   #[test]
-  fn insert_chunks_completes_when_target_is_unchanged() {
-    let sample = "你好TypeAloud🎙️测试一段超过二十个字符的文本";
+  fn insert_steps_completes_when_target_is_unchanged() {
+    let sample = "你好TypeAloud🎙️\n测试一段超过二十个字符的文本\t结束";
     let mut sent = Vec::new();
-    let result = insert_chunks_with(
+    let result = insert_steps_with(
       sample,
-      |chunk| {
-        sent.push(chunk.to_string());
+      |step| {
+        sent.push(match step {
+          InsertStep::Text(chunk) => chunk.to_string(),
+          InsertStep::Return => "\n".to_string(),
+          InsertStep::Tab => "\t".to_string(),
+        });
         Ok(())
       },
       || FocusTarget::Window(100),
@@ -278,13 +415,17 @@ mod tests {
   }
 
   #[test]
-  fn insert_chunks_completes_when_focus_tracking_is_unsupported() {
-    let sample = "你好TypeAloud🎙️测试一段超过二十个字符的文本";
+  fn insert_steps_completes_when_focus_tracking_is_unsupported() {
+    let sample = "你好TypeAloud🎙️\n测试一段超过二十个字符的文本";
     let mut sent = Vec::new();
-    let result = insert_chunks_with(
+    let result = insert_steps_with(
       sample,
-      |chunk| {
-        sent.push(chunk.to_string());
+      |step| {
+        sent.push(match step {
+          InsertStep::Text(chunk) => chunk.to_string(),
+          InsertStep::Return => "\n".to_string(),
+          InsertStep::Tab => "\t".to_string(),
+        });
         Ok(())
       },
       || FocusTarget::Unsupported,
