@@ -85,10 +85,16 @@ pub(super) async fn gpu_install_guard() -> tokio::sync::MutexGuard<'static, ()> 
 // length alone cannot justify stamping the extracted files as verified.
 async fn install_locked(
   base: &Path, runtime: Runtime, client: &reqwest::Client, cancel: &CancellationToken,
-  report: &(dyn Fn(u64) + Sync), done: u64,
-) -> Result<(), String> {
-  if runtime_is_installed(base, runtime) { return Ok(()); }
-  let asset = runtime_asset(runtime).ok_or("Runtime unavailable on this platform")?;
+  report: &(dyn Fn(u64) + Sync), done: u64, trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
+  if runtime_is_installed(base, runtime) {
+    trace.progress(done + runtime_asset(runtime).map_or(0, |asset| asset.size));
+    return Ok(());
+  }
+  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
+  let prepare = |context: &str, e: std::io::Error| {
+    DownloadError::from(Failure::io(Stage::Prepare, context, &e).asset(AssetKind::Runtime))
+  };
   let archive = base.join(asset.rel_path);
   if archive.exists() {
     // Feed a complete cached file back through the downloader's existing SHA
@@ -96,31 +102,37 @@ async fn install_locked(
     if fs::metadata(&archive).map(|m| m.len() == asset.size).unwrap_or(false) {
       let part = base.join(format!("{}.part", asset.rel_path));
       if !part.exists() {
-        fs::rename(&archive, part).map_err(|e| e.to_string())?;
+        fs::rename(&archive, part).map_err(|e| prepare("could not reuse the cached runtime archive", e))?;
       }
     }
-    if archive.exists() { fs::remove_file(&archive).map_err(|e| e.to_string())?; }
+    if archive.exists() {
+      fs::remove_file(&archive).map_err(|e| prepare("could not remove an old runtime archive", e))?;
+    }
   }
-  download_asset(report, client, base, asset, cancel, done).await?;
+  download_asset(report, client, base, asset, AssetKind::Runtime, cancel, done, trace).await?;
   let dir = base.to_owned();
-  tokio::task::spawn_blocking(move || {
+  tokio::task::spawn_blocking(move || -> Result<(), Failure> {
     // A previous failed extraction must not supply a missing binary or dylib.
-    remove_legacy_dir(&runtime_bin_dir(&dir, runtime)).map_err(|e| e.to_string())?;
+    remove_legacy_dir(&runtime_bin_dir(&dir, runtime))
+      .map_err(|e| Failure::anyhow(Stage::Extract, &e).asset(AssetKind::Runtime))?;
     extract_runtime_archive(&dir, runtime)
-  }).await.map_err(|e| e.to_string())??;
+  })
+  .await
+  .map_err(|e| Failure::new(Stage::Extract, ErrorKind::Internal, e.to_string()).asset(AssetKind::Runtime))??;
   let _ = fs::remove_file(archive);
   Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn install(
   base: &Path, runtime: Runtime, client: &reqwest::Client, cancel: &CancellationToken,
-  report: &(dyn Fn(u64) + Sync), done: u64,
-) -> Result<(), String> {
+  report: &(dyn Fn(u64) + Sync), done: u64, trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
   let _guard = tokio::select! {
     guard = install_gate(runtime).manual() => guard,
-    _ = cancel.cancelled() => return Err("DOWNLOAD_CANCELLED".into()),
+    _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
   };
-  install_locked(base, runtime, client, cancel, report, done).await
+  install_locked(base, runtime, client, cancel, report, done, trace).await
 }
 
 fn pending(base: &Path, runtime: Runtime) -> bool {
@@ -132,13 +144,16 @@ async fn upgrade_if_installed(base: &Path, runtime: Runtime, client: &reqwest::C
   let (_guard, cancel) = install_gate(runtime).background().ok_or("runtime install busy")?;
   // A manual install or removal may have won between the check and try_lock.
   if !pending(base, runtime) { return Ok(()); }
-  install_locked(base, runtime, client, &cancel, &|_| {}, 0).await
+  let trace = DownloadTrace::default();
+  install_locked(base, runtime, client, &cancel, &|_| {}, 0, &trace).await.map_err(|error| error.to_string())
 }
 
 pub(crate) fn start() {
   tauri::async_runtime::spawn(async {
     let Ok(base) = local_asr_dir() else { return };
-    let Ok(client) = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).build() else { return };
+    let Ok(client) = crate::http::client_builder()
+      .connect_timeout(Duration::from_secs(15))
+      .build() else { return };
     loop {
       let mut retry = false;
       for runtime in [Runtime::Cpu, Runtime::Gpu] {
@@ -164,7 +179,7 @@ mod tests {
   }
 
   fn offline_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http::client_builder()
       .proxy(reqwest::Proxy::all("http://127.0.0.1:0").unwrap())
       .timeout(Duration::from_secs(1)).build().unwrap()
   }
@@ -215,19 +230,19 @@ mod tests {
     let base = temp.path();
     let previous = stage_previous(base, Runtime::Cpu);
     let stalled = Arc::new(StalledDns(tokio::sync::Notify::new()));
-    let slow = reqwest::Client::builder().no_proxy().dns_resolver(stalled.clone()).build().unwrap();
+    let slow = crate::http::client_builder().no_proxy().dns_resolver(stalled.clone()).build().unwrap();
     let fast = offline_client();
     let cancel = CancellationToken::new();
     let foreground = async {
       stalled.0.notified().await;
-      install(base, Runtime::Cpu, &fast, &cancel, &|_| {}, 0).await
+      install(base, Runtime::Cpu, &fast, &cancel, &|_| {}, 0, &DownloadTrace::default()).await
     };
 
     let (background, manual) = tokio::time::timeout(Duration::from_secs(3), async {
       tokio::join!(upgrade_if_installed(base, Runtime::Cpu, &slow), foreground)
     }).await.expect("manual request must not wait for stalled DNS or a network timeout");
     assert_eq!(background.unwrap_err(), "DOWNLOAD_CANCELLED");
-    assert_ne!(manual.unwrap_err(), "DOWNLOAD_CANCELLED", "only the background download was cancelled");
+    assert!(!matches!(manual.unwrap_err(), DownloadError::Cancelled), "only the background download was cancelled");
     assert_eq!(usable_cli(base, Runtime::Cpu), Some(previous));
   }
 
@@ -276,9 +291,10 @@ mod tests {
     fs::copy(std::env::var("TYPEALOUD_TEST_RUNTIME_ARCHIVE").unwrap(), base.join(asset.rel_path)).unwrap();
     let client = offline_client();
     let cancel = CancellationToken::new();
+    let trace = DownloadTrace::default();
     let (automatic, manual) = tokio::join!(
       upgrade_if_installed(&base, Runtime::Cpu, &client),
-      install(&base, Runtime::Cpu, &client, &cancel, &|_| {}, 0),
+      install(&base, Runtime::Cpu, &client, &cancel, &|_| {}, 0, &trace),
     );
     // If the manual request won or cancelled a pending HTTP request,
     // maintenance defers to it; neither interrupts verified extraction.

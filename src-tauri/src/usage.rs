@@ -19,6 +19,7 @@ use chrono::{Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::download_diag::{self, DownloadError, DownloadTrace};
 use crate::settings::{self, AppConfig};
 
 pub const USAGE_FILE_NAME: &str = "usage-stats.json";
@@ -83,24 +84,6 @@ struct QueuedEvent {
   properties: Map<String, Value>,
 }
 
-/// Outcome of a local model download.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DownloadResult {
-  Ok,
-  Error,
-  Cancelled,
-}
-
-impl DownloadResult {
-  fn as_str(self) -> &'static str {
-    match self {
-      Self::Ok => "ok",
-      Self::Error => "error",
-      Self::Cancelled => "cancelled",
-    }
-  }
-}
-
 fn usage_path() -> Result<PathBuf> {
   Ok(settings::app_data_dir()?.join(USAGE_FILE_NAME))
 }
@@ -138,16 +121,25 @@ fn update(change: impl FnOnce(&mut UsageStore, &AppConfig)) {
   let Ok(config) = settings::read_config() else {
     return;
   };
-  if !config.usage_stats {
-    return;
-  }
   let result = usage_path().and_then(|path| {
     let _guard = usage_lock();
-    update_at(&path, &config, change)
+    update_if_enabled(&path, &config, change)
   });
   if let Err(error) = result {
     log::warn!("usage: could not update stats: {error:#}");
   }
+}
+
+/// With statistics off nothing is recorded, not even locally.
+fn update_if_enabled(
+  path: &Path,
+  config: &AppConfig,
+  change: impl FnOnce(&mut UsageStore, &AppConfig),
+) -> Result<()> {
+  if !config.usage_stats {
+    return Ok(());
+  }
+  update_at(path, config, change)
 }
 
 fn update_at(
@@ -254,10 +246,22 @@ pub fn record_onboarding_completed() {
   update(|store, _| queue_event(store, "onboarding_completed", json!({})));
 }
 
-pub fn record_model_download(model: &str, result: DownloadResult) {
-  update(|store, _| {
-    queue_event(store, "model_download", json!({ "model": model, "result": result.as_str() }));
-  });
+/// One event per download attempt, whatever its outcome. The diagnostic
+/// fields are fixed labels and numbers (download_diag.rs); the readable error
+/// stays in the Settings message and the local log.
+pub fn record_model_download(model: &str, result: &Result<(), DownloadError>, trace: &DownloadTrace) {
+  update(|store, _| apply_model_download(store, model, result, trace));
+}
+
+fn apply_model_download(
+  store: &mut UsageStore,
+  model: &str,
+  result: &Result<(), DownloadError>,
+  trace: &DownloadTrace,
+) {
+  let mut properties = download_diag::event_properties(result, trace);
+  properties.insert("model".into(), json!(model));
+  queue_event(store, "model_download", Value::Object(properties));
 }
 
 /// Called when the user turns statistics off: nothing unsent survives, and a
@@ -389,7 +393,7 @@ async fn send_pending() -> Result<()> {
     return Ok(());
   }
 
-  let response = reqwest::Client::new()
+  let response = crate::http::client()
     .post(format!("{POSTHOG_HOST}/batch/"))
     .timeout(SEND_TIMEOUT)
     .json(&json!({ "api_key": key, "batch": batch }))
@@ -526,6 +530,45 @@ mod tests {
     assert_eq!(store.days.len(), MAX_UNSENT_DAYS);
     assert_eq!(store.days.keys().next().unwrap(), "2026-01-11");
     assert_eq!(store.events.len(), MAX_QUEUED_EVENTS);
+  }
+
+  #[test]
+  fn each_download_attempt_queues_exactly_one_terminal_event() {
+    use crate::download_diag::{ErrorKind, Failure, Stage};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    let trace = DownloadTrace::new(100);
+    trace.switched_source();
+    let ok: Result<(), DownloadError> = Ok(());
+    update_if_enabled(&path, &config, |store, _| apply_model_download(store, "qwen3-asr-0.6b-q8_0", &ok, &trace)).unwrap();
+    let failed: Result<(), DownloadError> =
+      Err(Failure::new(Stage::Extract, ErrorKind::ExecutableMissing, "C:\\Users\\x\\bin missing").into());
+    update_if_enabled(&path, &config, |store, _| apply_model_download(store, "nemotron", &failed, &trace)).unwrap();
+    let store = read_store(&path);
+    assert_eq!(store.events.len(), 2, "one event per attempt");
+    assert_eq!(store.events[0].properties["result"], "ok");
+    assert_eq!(store.events[0].properties["mirror_switched"], true, "a fallback success stays ok");
+    assert_eq!(store.events[1].properties["result"], "error");
+    assert_eq!(store.events[1].properties["stage"], "extract");
+    assert_eq!(store.events[1].properties["error_kind"], "executable_missing");
+    let (batch, _, _) = build_batch(&store, date("2026-09-29"), false);
+    let text = serde_json::to_string(&batch).unwrap();
+    assert!(!text.contains("Users") && !text.contains("bin missing"), "the readable error stays local: {text}");
+  }
+
+  #[test]
+  fn nothing_is_recorded_while_statistics_are_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let mut config = config();
+    config.usage_stats = false;
+    let trace = DownloadTrace::new(100);
+    update_if_enabled(&path, &config, |store, _| {
+      apply_model_download(store, "qwen3-asr-0.6b-q8_0", &Err(DownloadError::Cancelled), &trace)
+    })
+    .unwrap();
+    assert!(!path.exists());
   }
 
   #[test]

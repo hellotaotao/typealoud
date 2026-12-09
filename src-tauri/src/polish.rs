@@ -542,7 +542,7 @@ mod tests {
     let mode = if !openai.is_empty() { "openai" } else if !openrouter.is_empty() { "openrouter" } else { "typealoud" };
     let (route, key) = route(mode, &openai, &openrouter).unwrap();
     let key = if route == Route::TypeAloud { "live-test-0000000000" } else { key };
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     for text in [
       "嗯我们明天三点开会，啊不对，是四点开会，记得通知大家",
       "这个这个功能我觉得就是说挺好的然后然后我们下周上线吧",

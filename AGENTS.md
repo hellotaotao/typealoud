@@ -192,6 +192,18 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 - `history.rs` — the History store (`{ "activities": [...] }`, 200-entry `HISTORY_CAP`, atomic
   writes), including pending audio.
 - `retry_error.rs` — typed registry of the persisted `RETRY_*` codes.
+- `download_diag.rs` — classifies model and runtime download failures where they happen (asset,
+  stage, error kind, HTTP status or OS error code, source) for the local log and the anonymous
+  `model_download` event. The event carries only these fixed labels and numbers, never error text,
+  URLs or paths. Each attempt records exactly one result, and a mirror that succeeds after a failed
+  source is still `ok`.
+- `http.rs` — the only place HTTP clients are built (`client_builder`, `client`; a test fails on
+  any other `reqwest::Client::builder()`/`new()`). reqwest 0.13, the one version in the app and the
+  updater's too, verifies certificates through the operating system, so an antivirus or company
+  proxy that re-signs HTTPS with a root only the system knows doesn't break downloads, cloud
+  transcription or polish. It is built without a bundled crypto provider (aws-lc-rs needs a C
+  toolchain), and a client built before one is installed panics, which is why this module installs
+  rustls's ring provider first.
 - `file_transcription.rs` — the Files page, **hidden in packaged builds for now** (`PAGE_ENABLED`
   is on only under `tauri dev`: otherwise no sidebar entry and window drops are ignored) until its
   interface is polished and tested. Turning it on also means

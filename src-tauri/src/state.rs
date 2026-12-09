@@ -50,7 +50,7 @@ impl Default for AppState {
       accessibility: Mutex::new(None),
       #[cfg(windows)]
       microphone: Mutex::new(crate::microphone::CaptureMicrophoneState::default()),
-      http_client: reqwest::Client::builder()
+      http_client: crate::http::client_builder()
         .timeout(Duration::from_secs(120))
         .connect_timeout(Duration::from_secs(15))
         .build()

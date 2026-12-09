@@ -67,9 +67,18 @@ One row per day on which the app ran, sent the following day:
 
 In addition, a few one-off events describe the first run, each sent at most once per install:
 the onboarding step reached (`onboarding_step`: welcome, privacy, engine, polish, microphone, accessibility,
-shortcut, practice), finishing onboarding (`onboarding_completed`), a local model download finishing, failing
-or being cancelled (`model_download`, with the model name), and whether the very first dictation
+shortcut, practice), finishing onboarding (`onboarding_completed`), and whether the very first dictation
 worked (`first_dictation`).
+
+Each local model download sends one `model_download` event when it ends: the model name, whether it
+finished, failed or was cancelled, whether it switched to a backup download source or resumed an
+interrupted file, and, unless it finished, roughly how far it got (0, under 25%, 25–50%, 50–75%, over
+75%, 100%). A failed download adds what went wrong, as fixed labels: which file (model, audio encoder
+or runtime), the step (for example connecting, downloading, checking the file, unpacking), the kind of
+error (for example timeout, certificate not trusted, file locked by another program, checksum
+mismatch), the download host by name (Hugging Face, ModelScope, GitHub or TypeAloud's own mirror),
+the HTTP status or system error number, and the same labels for each source tried. Never the error
+text, a web address or a file path.
 
 Nothing is sent before you have passed the onboarding privacy page.
 
@@ -154,7 +163,8 @@ App 运行过的每一天对应一条，第二天发出：
 
 - `distinct_id` 是在这台电脑上随机生成的 ID，不来自硬件、账号、姓名或任何其他信息，除了这些统计行之外不和任何东西关联。
 - `dictations`、`failures` 是完成和失败的录音次数，`inserted_chars` 只是一个字数。
-- 另外还有几条首次使用时的一次性事件，每个安装最多发一次：引导走到了哪一步（`onboarding_step`）、完成引导（`onboarding_completed`）、本地模型下载成功、失败或取消（`model_download`，带模型名）、第一次听写是否成功（`first_dictation`）。
+- 另外还有几条首次使用时的一次性事件，每个安装最多发一次：引导走到了哪一步（`onboarding_step`）、完成引导（`onboarding_completed`）、第一次听写是否成功（`first_dictation`）。
+- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub 或 TypeAloud 自己的镜像）、HTTP 状态码或系统错误号，以及每个尝试过的下载源各自的这些标签。绝不包含报错原文、网址或文件路径。
 
 在你看过引导里的隐私页之前，什么都不会发送。
 

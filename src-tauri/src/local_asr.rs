@@ -19,6 +19,8 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Source, Stage};
+
 pub const LOCAL_PROVIDER: &str = "local";
 pub const QWEN_MODEL_ID: &str = "qwen3-asr-0.6b-q8_0";
 pub const QWEN_LARGE_MODEL_ID: &str = "qwen3-asr-1.7b-q8_0";
@@ -272,6 +274,8 @@ pub fn total_download_bytes() -> u64 {
 }
 
 pub(crate) mod runtime_upgrade;
+#[cfg(test)]
+mod download_tests;
 use runtime_upgrade::usable_cli;
 
 pub fn local_asr_dir() -> Result<PathBuf> {
@@ -455,9 +459,14 @@ pub(crate) fn read_runtime_stamp(path: &Path) -> Option<String> {
     .ok()
 }
 
-fn write_runtime_stamp(base: &Path, runtime: Runtime) -> Result<(), String> {
-  let asset = runtime_asset(runtime).ok_or("no runtime archive for this platform")?;
-  fs::write(runtime_stamp_path(base, runtime), asset.sha256).map_err(|e| e.to_string())
+fn write_runtime_stamp(base: &Path, runtime: Runtime) -> Result<(), Failure> {
+  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
+  fs::write(runtime_stamp_path(base, runtime), asset.sha256)
+    .map_err(|e| Failure::io(Stage::Install, "could not mark the runtime installed", &e))
+}
+
+fn unsupported_runtime() -> Failure {
+  Failure::new(Stage::Prepare, ErrorKind::Unsupported, "no runtime archive for this platform").asset(AssetKind::Runtime)
 }
 
 fn verified_cli(cli: &Path, hash: &str) -> bool {
@@ -1060,10 +1069,14 @@ pub async fn download_gpu_runtime(
 ) -> Result<(), String> {
   let dir = local_asr_dir().map_err(|e| e.to_string())?;
   if runtime_is_installed(&dir, Runtime::Gpu) { return Ok(()); }
-  let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15))
+  let client = crate::http::client_builder()
+    .connect_timeout(Duration::from_secs(15))
     .build().map_err(|e| e.to_string())?;
   let report = |downloaded| emit_gpu_progress(&app, "downloading", downloaded, None);
-  runtime_upgrade::install(&dir, Runtime::Gpu, &client, &cancel, &report, 0).await?;
+  let trace = DownloadTrace::new(gpu_zip_asset().map_or(0, |asset| asset.size));
+  runtime_upgrade::install(&dir, Runtime::Gpu, &client, &cancel, &report, 0, &trace)
+    .await
+    .map_err(|error| error.to_string())?;
 
   // Only a process started after this can use the pack, and the device list was
   // cached as "none" while it was missing.
@@ -2349,32 +2362,38 @@ fn qwen_status(model: &str, downloading: bool) -> ModelStatus {
   }
 }
 
-fn ensure_bundled_runtime_at(dir: &Path) -> Result<(), String> {
+fn ensure_bundled_runtime_at(dir: &Path) -> Result<(), Failure> {
   let asset = llama_zip_asset();
   let Some(bytes) = asset.bundled else { return Ok(()) };
   if !models_ready_at(dir) || installed_runtime_is_current(dir) {
     return Ok(());
   }
+  let failed = |stage, kind, detail: String| Failure::new(stage, kind, detail).asset(AssetKind::Runtime);
 
-  let _install = BUNDLED_RUNTIME_INSTALL.lock().map_err(|e| e.to_string())?;
+  let _install = BUNDLED_RUNTIME_INSTALL
+    .lock()
+    .map_err(|e| failed(Stage::Install, ErrorKind::Internal, e.to_string()))?;
   if installed_runtime_is_current(dir) {
     return Ok(());
   }
   if bytes.len() as u64 != asset.size {
-    return Err(format!("bundled runtime size mismatch: {} != {}", bytes.len(), asset.size));
+    let detail = format!("bundled runtime size mismatch: {} != {}", bytes.len(), asset.size);
+    return Err(failed(Stage::Verify, ErrorKind::SizeMismatch, detail));
   }
   let hash = format!("{:x}", sha2::Sha256::digest(bytes));
   if hash != asset.sha256 {
-    return Err("bundled runtime sha256 mismatch".into());
+    return Err(failed(Stage::Verify, ErrorKind::HashMismatch, "bundled runtime sha256 mismatch".into()));
   }
 
   let archive_path = dir.join(asset.rel_path);
   let part_path = dir.join(format!("{}.part", asset.rel_path));
+  let io = |stage, context: &str, e: std::io::Error| Failure::io(stage, context, &e).asset(AssetKind::Runtime);
   if let Some(parent) = archive_path.parent() {
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).map_err(|e| io(Stage::Prepare, "could not create the runtime folder", e))?;
   }
-  fs::write(&part_path, bytes).map_err(|e| e.to_string())?;
-  crate::settings::rename_replacing(&part_path, &archive_path).map_err(|e| e.to_string())?;
+  fs::write(&part_path, bytes).map_err(|e| io(Stage::Write, "could not write the bundled runtime", e))?;
+  crate::settings::rename_replacing(&part_path, &archive_path)
+    .map_err(|e| io(Stage::Finalize, "could not move the bundled runtime into place", e))?;
   extract_runtime_archive(dir, Runtime::Cpu)?;
   let _ = fs::remove_file(archive_path);
   Ok(())
@@ -2438,30 +2457,38 @@ fn emit_progress(model: &str, app: &tauri::AppHandle, state: &str, downloaded: u
 
 /// Download all missing assets (resumable), verify sha256, extract the llama
 /// archive, mark the CLI executable. Terminal events are emitted by the COMMAND.
-async fn download_qwen_model(model: &str, app: tauri::AppHandle, cancel: CancellationToken) -> Result<(), String> {
-  let dir = local_asr_dir().map_err(|e| e.to_string())?;
-  let client = reqwest::Client::builder()
+async fn download_qwen_model(
+  model: &str,
+  app: tauri::AppHandle,
+  cancel: CancellationToken,
+  trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
+  let dir = local_asr_dir().map_err(|e| Failure::anyhow(Stage::Prepare, &e))?;
+  let client = crate::http::client_builder()
     .connect_timeout(std::time::Duration::from_secs(15))
     .build()
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| Failure::http(Stage::Prepare, &e))?;
 
   let report = |downloaded: u64| emit_progress(model, &app, "downloading", downloaded, None);
 
   let mut done: u64 = 0;
-  for (a, present) in qwen_assets(model).iter().zip(qwen_files_present(&dir, model)) {
+  // The assets come as [weights, audio encoder].
+  let kinds = [AssetKind::Model, AssetKind::AudioProjector];
+  for ((a, present), kind) in qwen_assets(model).iter().zip(qwen_files_present(&dir, model)).zip(kinds) {
     // Older app versions used unversioned partials, which cannot be resumed safely.
     let _ = fs::remove_file(dir.join(format!("{}.part", a.rel_path)));
     if present {
       done += a.size;
+      trace.progress(done);
       continue;
     }
-    download_asset(&report, &client, &dir, a, &cancel, done).await?;
+    download_asset(&report, &client, &dir, a, kind, &cancel, done, trace).await?;
     done += a.size;
     emit_progress(model, &app, "downloading", done, None);
   }
 
   ensure_bundled_runtime_at(&dir)?;
-  runtime_upgrade::install(&dir, Runtime::Cpu, &client, &cancel, &report, done).await
+  runtime_upgrade::install(&dir, Runtime::Cpu, &client, &cancel, &report, done, trace).await
 }
 
 /// Extract the archive into bin/<LLAMA_BUILD>/, flattening every entry to its
@@ -2481,19 +2508,25 @@ async fn download_qwen_model(model: &str, app: tauri::AppHandle, cancel: Cancell
 /// macOS/Linux releases are gzip-compressed tarballs; Windows releases are a
 /// real zip (Task 2 finding) -- so the two platforms use different crates.
 #[cfg(unix)]
-fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), String> {
+fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), Failure> {
   use std::os::unix::fs::PermissionsExt;
-  let asset = runtime_asset(runtime).ok_or("no runtime archive for this platform")?;
+  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
+  let io = |context: &str, e: std::io::Error| Failure::io(Stage::Extract, context, &e).asset(AssetKind::Runtime);
+  // tar reports a corrupt archive as an io::Error too; reading it is not a disk problem.
+  let corrupt = |e: std::io::Error| {
+    Failure::new(Stage::Extract, ErrorKind::ArchiveInvalid, format!("runtime archive is unreadable: {e}"))
+      .asset(AssetKind::Runtime)
+  };
   let archive_path = base.join(asset.rel_path);
   let out_dir = runtime_bin_dir(base, runtime);
-  fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-  let file = fs::File::open(&archive_path).map_err(|e| e.to_string())?;
+  fs::create_dir_all(&out_dir).map_err(|e| io("could not create the runtime folder", e))?;
+  let file = fs::File::open(&archive_path).map_err(|e| io("could not open the runtime archive", e))?;
   let gz = flate2::read::GzDecoder::new(file);
   let mut archive = tar::Archive::new(gz);
-  for entry in archive.entries().map_err(|e| e.to_string())? {
-    let mut entry = entry.map_err(|e| e.to_string())?;
+  for entry in archive.entries().map_err(corrupt)? {
+    let mut entry = entry.map_err(corrupt)?;
     let entry_type = entry.header().entry_type();
-    let entry_path = entry.path().map_err(|e| e.to_string())?.into_owned();
+    let entry_path = entry.path().map_err(corrupt)?.into_owned();
     let Some(name) = entry_path.file_name().map(|n| n.to_owned()) else { continue };
     let out_path = out_dir.join(&name);
 
@@ -2505,70 +2538,114 @@ fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), String> 
     if entry_type.is_symlink() {
       if let Some(target) = entry
         .link_name()
-        .map_err(|e| e.to_string())?
+        .map_err(corrupt)?
         .and_then(|t| t.file_name().map(|n| n.to_owned()))
       {
         let _ = fs::remove_file(&out_path); // replace any stale entry
-        std::os::unix::fs::symlink(&target, &out_path).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&target, &out_path).map_err(|e| io("could not create a runtime link", e))?;
       }
       continue;
     }
     if !entry_type.is_file() {
       continue;
     }
-    let mut out = fs::File::create(&out_path).map_err(|e| e.to_string())?;
-    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-    fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let mut out = fs::File::create(&out_path).map_err(|e| io("could not create a runtime file", e))?;
+    copy_archive_entry(&mut entry, &mut out)?;
+    fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755))
+      .map_err(|e| io("could not mark a runtime file executable", e))?;
   }
-  if !fs::metadata(runtime_cli_path(base, runtime)).map(|m| m.is_file()).unwrap_or(false) {
-    return Err("archive did not contain llama-mtmd-cli".into());
-  }
+  ensure_extracted_cli(base, runtime)?;
   write_runtime_stamp(base, runtime)
 }
 
+/// Copy one archive entry, telling a corrupt archive (read side) from a disk
+/// problem (write side), which `io::copy` alone does not.
+fn copy_archive_entry(entry: &mut impl std::io::Read, out: &mut fs::File) -> Result<(), Failure> {
+  use std::io::Write;
+  let mut buffer = vec![0u8; 256 * 1024];
+  loop {
+    let read = entry.read(&mut buffer).map_err(|e| {
+      Failure::new(Stage::Extract, ErrorKind::ArchiveInvalid, format!("runtime archive is unreadable: {e}"))
+        .asset(AssetKind::Runtime)
+    })?;
+    if read == 0 {
+      return Ok(());
+    }
+    out
+      .write_all(&buffer[..read])
+      .map_err(|e| Failure::io(Stage::Extract, "could not write a runtime file", &e).asset(AssetKind::Runtime))?;
+  }
+}
+
+/// The CLI must exist after extraction. Antivirus quarantining it right after
+/// it was written also lands here, as distinct from a bad archive.
+fn ensure_extracted_cli(base: &Path, runtime: Runtime) -> Result<(), Failure> {
+  if fs::metadata(runtime_cli_path(base, runtime)).map(|m| m.is_file()).unwrap_or(false) {
+    return Ok(());
+  }
+  Err(
+    Failure::new(Stage::Extract, ErrorKind::ExecutableMissing, "archive did not contain llama-mtmd-cli")
+      .asset(AssetKind::Runtime),
+  )
+}
+
 #[cfg(windows)]
-fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), String> {
-  let asset = runtime_asset(runtime).ok_or("no runtime archive for this platform")?;
+fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), Failure> {
+  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
+  let io = |context: &str, e: std::io::Error| Failure::io(Stage::Extract, context, &e).asset(AssetKind::Runtime);
+  let corrupt = |e: zip::result::ZipError| match e {
+    zip::result::ZipError::Io(e) => io("could not read the runtime archive", e),
+    other => Failure::new(Stage::Extract, ErrorKind::ArchiveInvalid, format!("runtime archive is unreadable: {other}"))
+      .asset(AssetKind::Runtime),
+  };
   let zip_path = base.join(asset.rel_path);
   let out_dir = runtime_bin_dir(base, runtime);
-  fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-  let file = fs::File::open(&zip_path).map_err(|e| e.to_string())?;
-  let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+  fs::create_dir_all(&out_dir).map_err(|e| io("could not create the runtime folder", e))?;
+  let file = fs::File::open(&zip_path).map_err(|e| io("could not open the runtime archive", e))?;
+  let mut archive = zip::ZipArchive::new(file).map_err(corrupt)?;
   for i in 0..archive.len() {
-    let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+    let mut entry = archive.by_index(i).map_err(corrupt)?;
     if entry.is_dir() {
       continue;
     }
     let Some(name) = Path::new(entry.name()).file_name().map(|n| n.to_owned()) else { continue };
     let out_path = out_dir.join(name);
-    let mut out = fs::File::create(&out_path).map_err(|e| e.to_string())?;
-    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    let mut out = fs::File::create(&out_path).map_err(|e| io("could not create a runtime file", e))?;
+    copy_archive_entry(&mut entry, &mut out)?;
   }
-  if !fs::metadata(runtime_cli_path(base, runtime)).map(|m| m.is_file()).unwrap_or(false) {
-    return Err("archive did not contain llama-mtmd-cli".into());
-  }
+  ensure_extracted_cli(base, runtime)?;
   write_runtime_stamp(base, runtime)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_asset(
   on_progress: &(dyn Fn(u64) + Sync),
   client: &reqwest::Client,
   dir: &Path,
   asset: &Asset,
+  kind: AssetKind,
   cancel: &CancellationToken,
   done_bytes: u64,
-) -> Result<(), String> {
+  trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
   let part_path = asset.part_path(dir);
   if let Some(parent) = part_path.parent() {
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent)
+      .map_err(|e| Failure::io(Stage::Prepare, "could not create the download folder", &e).asset(kind))?;
   }
 
-  let mut last_err = String::new();
+  // Every source that failed, in order. When all fail, the first one heads the
+  // report: a fallback's own error must not hide why the first source failed.
+  let mut trail: Vec<Failure> = Vec::new();
   let urls = ordered_urls(asset);
   for (index, url) in urls.iter().copied().enumerate() {
     let has_fallback = index + 1 < urls.len();
+    let source = Source::of(url);
     if cancel.is_cancelled() {
-      return Err("DOWNLOAD_CANCELLED".into());
+      return Err(DownloadError::Cancelled);
+    }
+    if index > 0 {
+      trace.switched_source();
     }
     let offset = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     // A .part larger than the target is corrupt — restart it. One exactly at
@@ -2576,45 +2653,89 @@ async fn download_asset(
     // (sha256 of ~800MB takes seconds) — skip straight to verification and
     // salvage it instead of asking the server for `bytes=<size>-` (HTTP 416).
     let offset = if offset > asset.size { 0 } else { offset };
+    trace.progress(done_bytes + offset);
     let stream_result = if offset == asset.size {
       Ok(())
     } else {
-      stream_to_part(on_progress, client, url, &part_path, offset, asset, cancel, done_bytes, has_fallback).await
+      stream_to_part(on_progress, client, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace).await
+    };
+    let failed_here = |failure: Failure| {
+      let failure = failure.asset(kind).source(source);
+      // Progress events are coarse; record what this source left on disk.
+      trace.progress(done_bytes + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
+      log::warn!(
+        "asset download source failed: {} {} {}/{}: {}",
+        asset.rel_path,
+        source.label(),
+        failure.stage.label(),
+        failure.kind.label(),
+        failure.detail
+      );
+      failure
     };
     match stream_result {
       Ok(()) => {
         let got = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
         if got != asset.size {
-          last_err = format!("{}: size mismatch {got} != {}", asset.rel_path, asset.size);
+          let detail = format!("{}: size mismatch {got} != {}", crate::download_diag::host_of(url), asset.size);
+          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail)));
           let _ = fs::remove_file(&part_path);
           continue;
         }
         let path_for_hash = part_path.clone();
-        let hash = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let hash = tokio::task::spawn_blocking(move || -> Result<String, Failure> {
           let mut hasher = sha2::Sha256::new();
-          let mut reader = fs::File::open(&path_for_hash).map_err(|e| e.to_string())?;
-          std::io::copy(&mut reader, &mut hasher).map_err(|e| e.to_string())?;
+          let mut reader = fs::File::open(&path_for_hash)
+            .map_err(|e| Failure::io(Stage::Verify, "could not open the downloaded file", &e))?;
+          std::io::copy(&mut reader, &mut hasher)
+            .map_err(|e| Failure::io(Stage::Verify, "could not read the downloaded file", &e))?;
           Ok(format!("{:x}", hasher.finalize()))
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| Failure::new(Stage::Verify, ErrorKind::Internal, e.to_string()))
+        .and_then(|hash| hash)
+        .map_err(|failure| DownloadError::from(with_trail(failure.asset(kind).source(source), &trail)))?;
+        trace.progress(done_bytes + asset.size);
         if hash != asset.sha256 {
-          last_err = format!("{}: sha256 mismatch", asset.rel_path);
+          let detail = format!("{}: sha256 mismatch", crate::download_diag::host_of(url));
+          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, detail)));
           let _ = fs::remove_file(&part_path);
           continue;
         }
-        crate::settings::rename_replacing(&part_path, &dir.join(asset.rel_path)).map_err(|e| e.to_string())?;
+        crate::settings::rename_replacing(&part_path, &dir.join(asset.rel_path)).map_err(|e| {
+          let failure = Failure::io(Stage::Finalize, "could not move the downloaded file into place", &e);
+          DownloadError::from(with_trail(failure.asset(kind).source(source), &trail))
+        })?;
+        trace.progress(done_bytes + asset.size);
         return Ok(());
       }
-      Err(err) if err == "DOWNLOAD_CANCELLED" => return Err(err),
-      Err(err) => {
+      Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
+      Err(DownloadError::Failed(failure)) => {
         // Keep the .part -- the next source (byte-identical) resumes it.
-        last_err = format!("{url}: {err}");
-        log::warn!("asset download source failed: {last_err}");
+        let mut failure = *failure;
+        failure.detail = format!("{}: {}", crate::download_diag::host_of(url), failure.detail);
+        trail.push(failed_here(failure));
       }
     }
   }
-  Err(format!("failed to download {}: {last_err}", asset.rel_path))
+  let Some(first) = trail.first() else {
+    let failure = Failure::new(Stage::Prepare, ErrorKind::Internal, format!("no download source for {}", asset.rel_path));
+    return Err(failure.asset(kind).into());
+  };
+  let mut headline = first.clone();
+  headline.detail = format!(
+    "failed to download {}: {}",
+    asset.rel_path,
+    trail.iter().map(|failure| failure.detail.as_str()).collect::<Vec<_>>().join("; ")
+  );
+  headline.trail = trail;
+  Err(headline.into())
+}
+
+/// A failure after some sources already failed keeps them for the report.
+fn with_trail(mut failure: Failure, trail: &[Failure]) -> Failure {
+  failure.trail = trail.to_vec();
+  failure
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2628,7 +2749,8 @@ async fn stream_to_part(
   cancel: &CancellationToken,
   done_bytes: u64,
   has_fallback: bool,
-) -> Result<(), String> {
+  trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
   use std::io::Write;
 
   let mut request = client.get(url);
@@ -2636,23 +2758,30 @@ async fn stream_to_part(
     request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
   }
   let response = tokio::select! {
-    _ = cancel.cancelled() => return Err("DOWNLOAD_CANCELLED".into()),
+    _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
     response = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, request.send()) => {
-      response.map_err(|_| "no response".to_string())?.map_err(|e| e.to_string())?
+      let no_response = format!("no response in {}s", DOWNLOAD_STALL_TIMEOUT.as_secs());
+      response
+        .map_err(|_| Failure::new(Stage::Request, ErrorKind::Timeout, no_response))?
+        .map_err(|e| Failure::http(Stage::Request, &e))?
     }
   };
   let status = response.status();
   if !status.is_success() {
-    return Err(format!("HTTP {status}"));
+    return Err(Failure::status(status).into());
   }
   let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+  if append {
+    trace.resumed();
+  }
+  let write_failed = |context: &str, e: std::io::Error| DownloadError::from(Failure::io(Stage::Write, context, &e));
   let mut out = fs::OpenOptions::new()
     .create(true)
     .append(append)
     .write(true)
     .truncate(!append)
     .open(part_path)
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| write_failed("could not open the partial download", e))?;
   let mut written = if append { offset } else { 0 };
   let mut last_emit = written;
 
@@ -2661,28 +2790,33 @@ async fn stream_to_part(
   let mut speed_checked = !has_fallback;
   loop {
     let chunk = tokio::select! {
-      _ = cancel.cancelled() => return Err("DOWNLOAD_CANCELLED".into()),
+      _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
       chunk = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, response.chunk()) => {
-        chunk.map_err(|_| format!("stalled for {}s", DOWNLOAD_STALL_TIMEOUT.as_secs()))?.map_err(|e| e.to_string())?
+        let stalled = format!("stalled for {}s", DOWNLOAD_STALL_TIMEOUT.as_secs());
+        chunk
+          .map_err(|_| Failure::new(Stage::Transfer, ErrorKind::Stalled, stalled))?
+          .map_err(|e| Failure::http(Stage::Transfer, &e))?
       }
     };
     let Some(chunk) = chunk else { break };
-    out.write_all(&chunk).map_err(|e| e.to_string())?;
+    out.write_all(&chunk).map_err(|e| write_failed("could not write the partial download", e))?;
     written += chunk.len() as u64;
     if !speed_checked && started.elapsed() >= DOWNLOAD_SLOW_WINDOW {
       speed_checked = true;
       let streamed = written - if append { offset } else { 0 };
       if source_too_slow(streamed, started.elapsed()) {
-        out.flush().map_err(|e| e.to_string())?;
-        return Err(format!("too slow ({} KB in {}s)", streamed / 1024, started.elapsed().as_secs()));
+        out.flush().map_err(|e| write_failed("could not write the partial download", e))?;
+        let detail = format!("too slow ({} KB in {}s)", streamed / 1024, started.elapsed().as_secs());
+        return Err(Failure::new(Stage::Transfer, ErrorKind::TooSlow, detail).into());
       }
     }
     if written - last_emit >= PROGRESS_EMIT_STEP {
       last_emit = written;
       on_progress(done_bytes + written.min(asset.size));
+      trace.progress(done_bytes + written.min(asset.size));
     }
   }
-  out.flush().map_err(|e| e.to_string())?;
+  out.flush().map_err(|e| write_failed("could not write the partial download", e))?;
   Ok(())
 }
 
@@ -2718,10 +2852,19 @@ pub async fn download_model_for(
   model: &str,
   app: tauri::AppHandle,
   cancel: CancellationToken,
-) -> Result<(), String> {
+  trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
   match normalize_local_model_id(model) {
-    NEMOTRON_MODEL_ID => crate::nemotron_asr::download_model(app, cancel).await,
-    _ => download_qwen_model(model, app, cancel).await,
+    NEMOTRON_MODEL_ID => crate::nemotron_asr::download_model(app, cancel, trace).await,
+    _ => download_qwen_model(model, app, cancel, trace).await,
+  }
+}
+
+/// Everything one model needs (weights, audio encoder, runtime), for progress.
+pub fn total_bytes_for(model: &str) -> u64 {
+  match normalize_local_model_id(model) {
+    NEMOTRON_MODEL_ID => crate::nemotron_asr::total_bytes(),
+    _ => qwen_total_bytes(model),
   }
 }
 
@@ -2842,15 +2985,17 @@ mod tests {
     fs::create_dir(dir.join("models")).unwrap();
     let final_path = dir.join(a.rel_path);
     fs::write(&final_path, b"old").unwrap();
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let cancel = CancellationToken::new();
     fs::write(a.part_path(dir), b"bad").unwrap();
-    let err = download_asset(&|_| {}, &client, dir, &a, &cancel, 0).await.unwrap_err();
-    assert!(err.contains("sha256 mismatch"));
+    let trace = DownloadTrace::new(3);
+    let err = download_asset(&|_| {}, &client, dir, &a, AssetKind::Model, &cancel, 0, &trace).await.unwrap_err();
+    assert!(err.to_string().contains("sha256 mismatch"));
+    assert_eq!(err.failure().map(|f| f.kind), Some(ErrorKind::HashMismatch));
     assert_eq!(fs::read(&final_path).unwrap(), b"old");
     assert!(!a.part_path(dir).exists());
     fs::write(a.part_path(dir), b"abc").unwrap();
-    download_asset(&|_| {}, &client, dir, &a, &cancel, 0).await.unwrap();
+    download_asset(&|_| {}, &client, dir, &a, AssetKind::Model, &cancel, 0, &trace).await.unwrap();
     assert_eq!(fs::read(&final_path).unwrap(), b"abc");
     assert!(!a.part_path(dir).exists());
   }

@@ -1,10 +1,12 @@
 mod ax_cloud;
 mod commands;
 mod dictionary;
+mod download_diag;
 mod file_transcription;
 mod filler;
 mod glass;
 mod history;
+mod http;
 mod hardware;
 mod retry_error;
 mod hotkey;

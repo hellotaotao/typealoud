@@ -24,7 +24,7 @@ below keep their own licenses.
 The executable is built from the Rust crates pinned in `src-tauri/Cargo.lock`. Nearly all of them
 are MIT and/or Apache-2.0. As of 1.15.1 the exceptions are the ICU4X crates (`icu_*`, `zerovec`
 and related; Unicode-3.0), `rustls-webpki` and `untrusted` (ISC), `subtle`, `alloc-stdlib` and
-`alloc-no-stdlib` (BSD-3-Clause), `zlib-rs` (Zlib), `webpki-roots` (CDLA-Permissive-2.0), and
+`alloc-no-stdlib` (BSD-3-Clause), `zlib-rs` (Zlib), and
 `cssparser`, `cssparser-macros`, `selectors`, `dtoa-short` and `option-ext` (MPL-2.0). MPL-2.0
 applies file by file; TypeAloud uses those crates unmodified, and their source is on crates.io.
 The Windows clipboard dependencies `clipboard-win` and `error-code` use the Boost Software

@@ -28,7 +28,13 @@ iana-time-zone = "0.1"
 dirs = "6.0"
 futures-util = "0.3"
 log = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+# 0.13 verifies certificates through the operating system (platform verifier),
+# like the updater. No bundled crypto provider: aws-lc-rs needs a C toolchain,
+# so `http.rs` installs rustls's ring provider before the first client.
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls-no-provider", "system-proxy"] }
+# The same 0.23 crate reqwest links: supplies the ring crypto provider (with
+# TLS 1.2 kept on) and lets download diagnostics tell certificate failures apart.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rdev = "0.5"
 regex = "1"
 serde = { version = "1.0", features = ["derive"] }
@@ -80,4 +86,5 @@ flate2 = "1"
 tar = "0.4"
 
 [dev-dependencies]
+rcgen = "0.13"
 tempfile = "3"

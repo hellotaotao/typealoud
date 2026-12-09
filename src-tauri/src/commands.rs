@@ -848,7 +848,7 @@ pub async fn check_api_key(provider: String, api_key: String) -> Result<KeyCheck
     "openai" => "https://api.openai.com/v1/models",
     other => return Err(format!("Unknown provider: {other}")),
   };
-  let client = reqwest::Client::builder()
+  let client = crate::http::client_builder()
     .timeout(std::time::Duration::from_secs(10))
     .build()
     .map_err(stringify_error)?;
@@ -2035,15 +2035,16 @@ pub async fn download_local_model(
     });
   }
 
-  let result = crate::local_asr::download_model_for(model, app.clone(), cancel).await;
+  let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model));
+  let result = crate::local_asr::download_model_for(model, app.clone(), cancel, &trace).await;
   *state.local_model_download.lock().unwrap() = None;
 
+  // The one terminal record of this attempt: a source that failed before a
+  // fallback succeeded stays an "ok" with mirror_switched set.
+  crate::download_diag::log_outcome(model, &result, &trace);
+  crate::usage::record_model_download(model, &result, &trace);
+  let result = result.map_err(|error| error.to_string());
   let status = crate::local_asr::model_status_for(model, false);
-  crate::usage::record_model_download(model, match &result {
-    Ok(()) => crate::usage::DownloadResult::Ok,
-    Err(err) if err == "DOWNLOAD_CANCELLED" => crate::usage::DownloadResult::Cancelled,
-    Err(_) => crate::usage::DownloadResult::Error,
-  });
   match result {
     Ok(()) => {
       // Switch before announcing "ready", so a window that re-reads settings on

@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
+use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Source, Stage};
 use crate::local_asr::{Asset, ModelStatus, NEMOTRON_MODEL_ID};
 
 const MODEL_FILE: &str = "models/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf";
@@ -156,34 +157,43 @@ fn asset_part_path(path: &Path) -> PathBuf {
   ))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+fn sha256_file(path: &Path) -> Result<String, Failure> {
   let mut hasher = sha2::Sha256::new();
-  let mut reader = fs::File::open(path).map_err(|error| error.to_string())?;
-  std::io::copy(&mut reader, &mut hasher).map_err(|error| error.to_string())?;
+  let mut reader = fs::File::open(path)
+    .map_err(|error| Failure::io(Stage::Verify, "could not open a downloaded file", &error))?;
+  std::io::copy(&mut reader, &mut hasher)
+    .map_err(|error| Failure::io(Stage::Verify, "could not read a downloaded file", &error))?;
   Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn unsupported() -> Failure {
+  Failure::new(Stage::Prepare, ErrorKind::Unsupported, UNSUPPORTED)
 }
 
 /// A completed runtime archive is reusable only after both its size and digest
 /// match the manifest. Invalid regular files are removed so the next download
 /// can replace them on Windows, where rename does not overwrite an existing
 /// destination.
-fn runtime_archive_verified_at(base: &Path) -> Result<bool, String> {
-  let spec = runtime()?;
+fn runtime_archive_verified_at(base: &Path) -> Result<bool, Failure> {
+  let spec = RUNTIME.as_ref().ok_or_else(unsupported)?;
   let path = runtime_archive_path(base);
+  let runtime_io = |context: &str, error: std::io::Error| {
+    Failure::io(Stage::Verify, context, &error).asset(AssetKind::Runtime)
+  };
   let metadata = match fs::symlink_metadata(&path) {
     Ok(metadata) => metadata,
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-    Err(error) => return Err(error.to_string()),
+    Err(error) => return Err(runtime_io("could not inspect the runtime archive", error)),
   };
   if !metadata.file_type().is_file() {
-    return Err(format!(
-      "runtime archive path is not a regular file: {}",
-      path.display()
-    ));
+    let detail = format!("runtime archive path is not a regular file: {}", path.display());
+    return Err(Failure::new(Stage::Verify, ErrorKind::Io, detail).asset(AssetKind::Runtime));
   }
-  if metadata.len() != spec.asset.size || sha256_file(&path)? != spec.asset.sha256 {
+  if metadata.len() != spec.asset.size
+    || sha256_file(&path).map_err(|failure| failure.asset(AssetKind::Runtime))? != spec.asset.sha256
+  {
     log::warn!("nemotron: discarding an invalid completed runtime archive");
-    fs::remove_file(&path).map_err(|error| error.to_string())?;
+    fs::remove_file(&path).map_err(|error| runtime_io("could not remove an invalid runtime archive", error))?;
     return Ok(false);
   }
   Ok(true)
@@ -236,7 +246,7 @@ fn runtime_size() -> u64 {
   RUNTIME.as_ref().map(|spec| spec.asset.size).unwrap_or(0)
 }
 
-fn total_bytes() -> u64 {
+pub(crate) fn total_bytes() -> u64 {
   MODEL_SIZE + runtime_size()
 }
 
@@ -317,13 +327,15 @@ fn emit_progress(app: &tauri::AppHandle, state: &str, downloaded: u64, message: 
 pub async fn download_model(
   app: tauri::AppHandle,
   cancel: CancellationToken,
-) -> Result<(), String> {
-  let spec = runtime()?;
-  let base = base_dir().map_err(|error| error.to_string())?;
-  let client = reqwest::Client::builder()
+  trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
+  let spec = RUNTIME.as_ref().ok_or_else(unsupported)?;
+  let base = base_dir().map_err(|error| Failure::anyhow(Stage::Prepare, &error))?;
+  let client = crate::http::client_builder()
     .connect_timeout(Duration::from_secs(15))
     .build()
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| Failure::http(Stage::Prepare, &error))?;
+  trace.progress(downloaded_bytes_at(&base));
   // Runtime first: it is a thousandth of the model's size, so a broken release
   // URL or a hostile network fails in seconds instead of after a 741 MB wait.
   if !runtime_archive_verified_at(&base)? {
@@ -332,11 +344,11 @@ pub async fn download_model(
     // missing, so its first runtime event must stay near 100% rather than fall
     // back to zero.
     let already = model_downloaded_bytes_at(&base);
-    download_asset(&app, &client, &base, &spec.asset, already, &cancel).await?;
+    download_asset(&app, &client, &base, &spec.asset, AssetKind::Runtime, already, &cancel, trace).await?;
   }
   if !exact_file(&model_path(&base), MODEL_SIZE) {
     let already = runtime_downloaded_bytes_at(&base);
-    download_asset(&app, &client, &base, &MODEL_ASSET, already, &cancel).await?;
+    download_asset(&app, &client, &base, &MODEL_ASSET, AssetKind::Model, already, &cancel, trace).await?;
   }
   ensure_runtime_at(&base)?;
   Ok(())
@@ -345,31 +357,41 @@ pub async fn download_model(
 /// `already` is the number of bytes the other asset contributes, so progress
 /// stays aggregate even when an upgrade downloads the runtime after the model
 /// is already present.
+#[allow(clippy::too_many_arguments)]
 async fn download_asset(
   app: &tauri::AppHandle,
   client: &reqwest::Client,
   base: &Path,
   asset: &Asset,
+  kind: AssetKind,
   already: u64,
   cancel: &CancellationToken,
-) -> Result<(), String> {
+  trace: &DownloadTrace,
+) -> Result<(), DownloadError> {
   use std::io::Write;
 
   let final_path = base.join(asset.rel_path);
   let part_path = asset_part_path(&final_path);
   if let Some(parent) = part_path.parent() {
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    fs::create_dir_all(parent)
+      .map_err(|error| Failure::io(Stage::Prepare, "could not create the download folder", &error).asset(kind))?;
   }
-  let mut last_error = String::new();
-  for url in asset.urls {
+  // Every failed source in order; the first one heads the report when all fail.
+  let mut trail: Vec<Failure> = Vec::new();
+  for (index, url) in asset.urls.iter().enumerate() {
+    let source = Source::of(url);
     if cancel.is_cancelled() {
-      return Err("DOWNLOAD_CANCELLED".into());
+      return Err(DownloadError::Cancelled);
+    }
+    if index > 0 {
+      trace.switched_source();
     }
     let existing = fs::metadata(&part_path)
       .map(|metadata| metadata.len())
       .unwrap_or(0);
     let offset = if existing > asset.size { 0 } else { existing };
-    let stream_result = async {
+    trace.progress(already + offset);
+    let stream_result: Result<(), DownloadError> = async {
       if offset == asset.size {
         return Ok(());
       }
@@ -377,81 +399,121 @@ async fn download_asset(
       if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
       }
-      let mut response = request.send().await.map_err(|error| error.to_string())?;
+      let mut response = request.send().await.map_err(|error| Failure::http(Stage::Request, &error))?;
       if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
+        return Err(Failure::status(response.status()).into());
       }
       let append = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+      if append {
+        trace.resumed();
+      }
+      let write_failed =
+        |error: std::io::Error| DownloadError::from(Failure::io(Stage::Write, "could not write the partial download", &error));
       let mut output = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .append(append)
         .truncate(!append)
         .open(&part_path)
-        .map_err(|error| error.to_string())?;
+        .map_err(write_failed)?;
       let mut written = if append { offset } else { 0 };
       let mut last_emit = written;
       loop {
         let chunk = tokio::select! {
-          _ = cancel.cancelled() => return Err("DOWNLOAD_CANCELLED".into()),
-          chunk = response.chunk() => chunk.map_err(|error| error.to_string())?,
+          _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
+          chunk = response.chunk() => chunk.map_err(|error| Failure::http(Stage::Transfer, &error))?,
         };
         let Some(chunk) = chunk else { break };
-        output
-          .write_all(&chunk)
-          .map_err(|error| error.to_string())?;
+        output.write_all(&chunk).map_err(write_failed)?;
         written += chunk.len() as u64;
         if written.saturating_sub(last_emit) >= PROGRESS_EMIT_STEP {
           last_emit = written;
           emit_progress(app, "downloading", already + written.min(asset.size), None);
+          trace.progress(already + written.min(asset.size));
         }
       }
-      output.flush().map_err(|error| error.to_string())?;
+      output.flush().map_err(write_failed)?;
       Ok(())
     }
     .await;
 
+    let failed_here = |failure: Failure| {
+      let failure = failure.asset(kind).source(source);
+      // Progress events are coarse; record what this source left on disk.
+      trace.progress(already + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
+      log::warn!(
+        "nemotron: download source failed: {} {}/{}: {}",
+        source.label(),
+        failure.stage.label(),
+        failure.kind.label(),
+        failure.detail
+      );
+      failure
+    };
+    let host = crate::download_diag::host_of(url);
     match stream_result {
       Ok(()) => {
         let got = fs::metadata(&part_path)
           .map(|metadata| metadata.len())
           .unwrap_or(0);
         if got != asset.size {
-          last_error = format!("size mismatch {got} != {}", asset.size);
+          let detail = format!("{host}: size mismatch {got} != {}", asset.size);
+          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail)));
           let _ = fs::remove_file(&part_path);
           continue;
         }
         let hash_path = part_path.clone();
         let hash = tokio::task::spawn_blocking(move || sha256_file(&hash_path))
           .await
-          .map_err(|error| error.to_string())??;
+          .map_err(|error| Failure::new(Stage::Verify, ErrorKind::Internal, error.to_string()))
+          .and_then(|hash| hash)
+          .map_err(|failure| DownloadError::from(with_trail(failure.asset(kind).source(source), &trail)))?;
+        trace.progress(already + asset.size);
         if hash != asset.sha256 {
-          last_error = "sha256 mismatch".into();
+          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, format!("{host}: sha256 mismatch"))));
           let _ = fs::remove_file(&part_path);
           continue;
         }
-        crate::settings::rename_replacing(&part_path, &final_path).map_err(|error| error.to_string())?;
+        crate::settings::rename_replacing(&part_path, &final_path).map_err(|error| {
+          let failure = Failure::io(Stage::Finalize, "could not move the downloaded file into place", &error);
+          DownloadError::from(with_trail(failure.asset(kind).source(source), &trail))
+        })?;
         emit_progress(app, "downloading", already + asset.size, None);
+        trace.progress(already + asset.size);
         return Ok(());
       }
-      Err(error) if error == "DOWNLOAD_CANCELLED" => return Err(error),
-      Err(error) => {
-        last_error = format!("{url}: {error}");
-        log::warn!("nemotron: download source failed: {last_error}");
+      Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
+      Err(DownloadError::Failed(failure)) => {
+        let mut failure = *failure;
+        failure.detail = format!("{host}: {}", failure.detail);
+        trail.push(failed_here(failure));
       }
     }
   }
-  Err(format!(
-    "failed to download {}: {last_error}",
-    asset.rel_path
-  ))
+  let Some(first) = trail.first() else {
+    let failure = Failure::new(Stage::Prepare, ErrorKind::Internal, format!("no download source for {}", asset.rel_path));
+    return Err(failure.asset(kind).into());
+  };
+  let mut headline = first.clone();
+  headline.detail = format!(
+    "failed to download {}: {}",
+    asset.rel_path,
+    trail.iter().map(|failure| failure.detail.as_str()).collect::<Vec<_>>().join("; ")
+  );
+  headline.trail = trail;
+  Err(headline.into())
+}
+
+fn with_trail(mut failure: Failure, trail: &[Failure]) -> Failure {
+  failure.trail = trail.to_vec();
+  failure
 }
 
 /// Unpack the downloaded archive when it is present and not already
 /// installed. A no-op (not an error) before the download runs, so readiness
 /// checks can call it freely.
-fn ensure_runtime_at(base: &Path) -> Result<(), String> {
-  let spec = runtime()?;
+fn ensure_runtime_at(base: &Path) -> Result<(), Failure> {
+  let spec = RUNTIME.as_ref().ok_or_else(unsupported)?;
   if runtime_ready_at(base) {
     return Ok(());
   }
@@ -459,12 +521,36 @@ fn ensure_runtime_at(base: &Path) -> Result<(), String> {
   if !runtime_archive_verified_at(base)? {
     return Ok(());
   }
-  extract_runtime(base, &archive)?;
+  extract_runtime(base, &archive).map_err(|failure| failure.asset(AssetKind::Runtime))?;
   if !runtime_path(base).is_file() {
-    return Err(format!("runtime archive did not contain {}", spec.exe));
+    let detail = format!("runtime archive did not contain {}", spec.exe);
+    return Err(Failure::new(Stage::Extract, ErrorKind::ExecutableMissing, detail).asset(AssetKind::Runtime));
   }
-  fs::write(runtime_stamp_path(base), spec.asset.sha256).map_err(|error| error.to_string())?;
+  fs::write(runtime_stamp_path(base), spec.asset.sha256).map_err(|error| {
+    Failure::io(Stage::Install, "could not mark the runtime installed", &error).asset(AssetKind::Runtime)
+  })?;
   Ok(())
+}
+
+fn extract_io(context: &str, error: std::io::Error) -> Failure {
+  Failure::io(Stage::Extract, context, &error)
+}
+
+fn archive_unreadable(error: impl std::fmt::Display) -> Failure {
+  Failure::new(Stage::Extract, ErrorKind::ArchiveInvalid, format!("runtime archive is unreadable: {error}"))
+}
+
+/// Copy one entry, telling a corrupt archive (read side) from a disk problem.
+fn copy_entry(entry: &mut impl std::io::Read, out: &mut fs::File) -> Result<(), Failure> {
+  use std::io::Write;
+  let mut buffer = vec![0u8; 256 * 1024];
+  loop {
+    let read = entry.read(&mut buffer).map_err(archive_unreadable)?;
+    if read == 0 {
+      return Ok(());
+    }
+    out.write_all(&buffer[..read]).map_err(|error| extract_io("could not write a runtime file", error))?;
+  }
 }
 
 /// Where an archive entry lands, or None if it should be skipped. The macOS
@@ -526,62 +612,66 @@ fn symlink_target_stays_within(out_dir: &Path, link_path: &Path, target: &Path) 
 }
 
 #[cfg(unix)]
-fn extract_runtime(base: &Path, archive_path: &Path) -> Result<(), String> {
+fn extract_runtime(base: &Path, archive_path: &Path) -> Result<(), Failure> {
   use std::os::unix::fs::PermissionsExt;
 
   let output_dir = runtime_dir(base);
   let _ = fs::remove_dir_all(&output_dir);
-  fs::create_dir_all(&output_dir).map_err(|error| error.to_string())?;
-  let file = fs::File::open(archive_path).map_err(|error| error.to_string())?;
+  fs::create_dir_all(&output_dir).map_err(|error| extract_io("could not create the runtime folder", error))?;
+  let file = fs::File::open(archive_path).map_err(|error| extract_io("could not open the runtime archive", error))?;
   let decoder = flate2::read::GzDecoder::new(file);
   let mut archive = tar::Archive::new(decoder);
-  for entry in archive.entries().map_err(|error| error.to_string())? {
-    let mut entry = entry.map_err(|error| error.to_string())?;
+  for entry in archive.entries().map_err(archive_unreadable)? {
+    let mut entry = entry.map_err(archive_unreadable)?;
     let entry_type = entry.header().entry_type();
     let raw = entry
       .path()
-      .map_err(|error| error.to_string())?
+      .map_err(archive_unreadable)?
       .to_string_lossy()
       .into_owned();
     let Some(out_path) = entry_destination(&output_dir, &raw) else {
       continue;
     };
     if let Some(parent) = out_path.parent() {
-      fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+      fs::create_dir_all(parent).map_err(|error| extract_io("could not create a runtime folder", error))?;
     }
     // The compat symlinks (libggml.0.dylib -> libggml.0.12.0.dylib) are what
     // the binary actually loads, so they have to survive extraction.
     if entry_type.is_symlink() {
-      if let Some(target) = entry.link_name().map_err(|error| error.to_string())? {
+      if let Some(target) = entry.link_name().map_err(archive_unreadable)? {
         if !symlink_target_stays_within(&output_dir, &out_path, target.as_ref()) {
-          return Err(format!("runtime archive contained an unsafe symlink: {raw}"));
+          return Err(archive_unreadable(format!("unsafe symlink {raw}")));
         }
         let _ = fs::remove_file(&out_path);
         std::os::unix::fs::symlink(target.as_ref(), &out_path)
-          .map_err(|error| error.to_string())?;
+          .map_err(|error| extract_io("could not create a runtime link", error))?;
       }
       continue;
     }
     if !entry_type.is_file() {
       continue;
     }
-    let mut out = fs::File::create(&out_path).map_err(|error| error.to_string())?;
-    std::io::copy(&mut entry, &mut out).map_err(|error| error.to_string())?;
+    let mut out = fs::File::create(&out_path).map_err(|error| extract_io("could not create a runtime file", error))?;
+    copy_entry(&mut entry, &mut out)?;
     fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755))
-      .map_err(|error| error.to_string())?;
+      .map_err(|error| extract_io("could not mark a runtime file executable", error))?;
   }
   Ok(())
 }
 
 #[cfg(windows)]
-fn extract_runtime(base: &Path, archive_path: &Path) -> Result<(), String> {
+fn extract_runtime(base: &Path, archive_path: &Path) -> Result<(), Failure> {
   let output_dir = runtime_dir(base);
   let _ = fs::remove_dir_all(&output_dir);
-  fs::create_dir_all(&output_dir).map_err(|error| error.to_string())?;
-  let file = fs::File::open(archive_path).map_err(|error| error.to_string())?;
-  let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
+  fs::create_dir_all(&output_dir).map_err(|error| extract_io("could not create the runtime folder", error))?;
+  let file = fs::File::open(archive_path).map_err(|error| extract_io("could not open the runtime archive", error))?;
+  let zip_failed = |error: zip::result::ZipError| match error {
+    zip::result::ZipError::Io(error) => extract_io("could not read the runtime archive", error),
+    other => archive_unreadable(other),
+  };
+  let mut archive = zip::ZipArchive::new(file).map_err(zip_failed)?;
   for index in 0..archive.len() {
-    let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+    let mut entry = archive.by_index(index).map_err(zip_failed)?;
     if entry.is_dir() || entry.is_symlink() {
       continue;
     }
@@ -591,10 +681,10 @@ fn extract_runtime(base: &Path, archive_path: &Path) -> Result<(), String> {
       continue;
     };
     if let Some(parent) = out_path.parent() {
-      fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+      fs::create_dir_all(parent).map_err(|error| extract_io("could not create a runtime folder", error))?;
     }
-    let mut out = fs::File::create(&out_path).map_err(|error| error.to_string())?;
-    std::io::copy(&mut entry, &mut out).map_err(|error| error.to_string())?;
+    let mut out = fs::File::create(&out_path).map_err(|error| extract_io("could not create a runtime file", error))?;
+    copy_entry(&mut entry, &mut out)?;
   }
   Ok(())
 }
@@ -781,7 +871,7 @@ async fn ensure_sidecar(latency_ms: u32) -> Result<SidecarEndpoint> {
   crate::platform::attach_child_to_job(&child);
 
   let endpoint = SidecarEndpoint { port, token };
-  let client = reqwest::Client::builder()
+  let client = crate::http::client_builder()
     .connect_timeout(Duration::from_millis(300))
     .timeout(Duration::from_secs(2))
     .build()?;
@@ -1029,7 +1119,7 @@ pub async fn transcribe_wav(
       .to_string(),
     )
     .text("response_format", "json");
-  let client = reqwest::Client::builder()
+  let client = crate::http::client_builder()
     .connect_timeout(Duration::from_secs(5))
     .timeout(FINAL_TIMEOUT)
     .build()?;
