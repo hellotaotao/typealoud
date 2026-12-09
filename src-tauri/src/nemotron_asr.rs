@@ -378,28 +378,37 @@ async fn download_asset(
   }
   // Every failed source in order; the first one heads the report when all fail.
   let mut trail: Vec<Failure> = Vec::new();
-  for (index, url) in asset.urls.iter().enumerate() {
-    let source = Source::of(url);
+  let mut index = 0;
+  let mut requested = false;
+  while let Some(url) = asset.urls.get(index).copied() {
     if cancel.is_cancelled() {
       return Err(DownloadError::Cancelled);
-    }
-    if index > 0 {
-      trace.switched_source();
     }
     let existing = fs::metadata(&part_path)
       .map(|metadata| metadata.len())
       .unwrap_or(0);
     let offset = if existing > asset.size { 0 } else { existing };
+    // A complete .part is checked without a request: its failures belong to
+    // the cache, and a rejected cache is retried from this same source.
+    let cached = offset == asset.size;
+    let source = if cached { Source::Cache } else { Source::of(url) };
     trace.progress(already + offset);
+    if !cached {
+      if requested {
+        trace.switched_source();
+      }
+      requested = true;
+    }
     let stream_result: Result<(), DownloadError> = async {
-      if offset == asset.size {
+      if cached {
         return Ok(());
       }
-      let mut request = client.get(*url);
+      let mut request = client.get(url);
       if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
       }
-      let mut response = request.send().await.map_err(|error| Failure::http(Stage::Request, &error))?;
+      let stall = crate::local_asr::DOWNLOAD_STALL_TIMEOUT;
+      let mut response = crate::download_diag::send(request, cancel, stall).await?;
       if !response.status().is_success() {
         return Err(Failure::status(response.status()).into());
       }
@@ -419,10 +428,7 @@ async fn download_asset(
       let mut written = if append { offset } else { 0 };
       let mut last_emit = written;
       loop {
-        let chunk = tokio::select! {
-          _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-          chunk = response.chunk() => chunk.map_err(|error| Failure::http(Stage::Transfer, &error))?,
-        };
+        let chunk = crate::download_diag::next_chunk(&mut response, cancel, stall).await?;
         let Some(chunk) = chunk else { break };
         output.write_all(&chunk).map_err(write_failed)?;
         written += chunk.len() as u64;
@@ -437,8 +443,11 @@ async fn download_asset(
     }
     .await;
 
+    // Moves on to the next source unless the failed check was the cache's.
+    let next = |index: usize| if cached { index } else { index + 1 };
     let failed_here = |failure: Failure| {
       let failure = failure.asset(kind).source(source);
+      trace.source_failed(&failure);
       // Progress events are coarse; record what this source left on disk.
       trace.progress(already + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
       log::warn!(
@@ -450,7 +459,7 @@ async fn download_asset(
       );
       failure
     };
-    let host = crate::download_diag::host_of(url);
+    let host = if cached { "cached download" } else { crate::download_diag::host_of(url) };
     match stream_result {
       Ok(()) => {
         let got = fs::metadata(&part_path)
@@ -459,7 +468,8 @@ async fn download_asset(
         if got != asset.size {
           let detail = format!("{host}: size mismatch {got} != {}", asset.size);
           trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail)));
-          let _ = fs::remove_file(&part_path);
+          crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
+          index = next(index);
           continue;
         }
         let hash_path = part_path.clone();
@@ -467,16 +477,17 @@ async fn download_asset(
           .await
           .map_err(|error| Failure::new(Stage::Verify, ErrorKind::Internal, error.to_string()))
           .and_then(|hash| hash)
-          .map_err(|failure| DownloadError::from(with_trail(failure.asset(kind).source(source), &trail)))?;
+          .map_err(|failure| DownloadError::from(failure.asset(kind).source(source)))?;
         trace.progress(already + asset.size);
         if hash != asset.sha256 {
           trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, format!("{host}: sha256 mismatch"))));
-          let _ = fs::remove_file(&part_path);
+          crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
+          index = next(index);
           continue;
         }
         crate::settings::rename_replacing(&part_path, &final_path).map_err(|error| {
           let failure = Failure::io(Stage::Finalize, "could not move the downloaded file into place", &error);
-          DownloadError::from(with_trail(failure.asset(kind).source(source), &trail))
+          DownloadError::from(failure.asset(kind).source(source))
         })?;
         emit_progress(app, "downloading", already + asset.size, None);
         trace.progress(already + asset.size);
@@ -487,6 +498,7 @@ async fn download_asset(
         let mut failure = *failure;
         failure.detail = format!("{host}: {}", failure.detail);
         trail.push(failed_here(failure));
+        index += 1;
       }
     }
   }
@@ -500,14 +512,9 @@ async fn download_asset(
     asset.rel_path,
     trail.iter().map(|failure| failure.detail.as_str()).collect::<Vec<_>>().join("; ")
   );
-  headline.trail = trail;
   Err(headline.into())
 }
 
-fn with_trail(mut failure: Failure, trail: &[Failure]) -> Failure {
-  failure.trail = trail.to_vec();
-  failure
-}
 
 /// Unpack the downloaded archive when it is present and not already
 /// installed. A no-op (not an error) before the download runs, so readiness
@@ -871,7 +878,10 @@ async fn ensure_sidecar(latency_ms: u32) -> Result<SidecarEndpoint> {
   crate::platform::attach_child_to_job(&child);
 
   let endpoint = SidecarEndpoint { port, token };
+  // The sidecar is on loopback: a system or environment proxy must never see
+  // these requests (they carry audio and the sidecar's token).
   let client = crate::http::client_builder()
+    .no_proxy()
     .connect_timeout(Duration::from_millis(300))
     .timeout(Duration::from_secs(2))
     .build()?;
@@ -1120,6 +1130,7 @@ pub async fn transcribe_wav(
     )
     .text("response_format", "json");
   let client = crate::http::client_builder()
+    .no_proxy()
     .connect_timeout(Duration::from_secs(5))
     .timeout(FINAL_TIMEOUT)
     .build()?;

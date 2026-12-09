@@ -11,8 +11,11 @@
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
+use tokio_util::sync::CancellationToken;
 
 /// The terminal error string the Settings page already understands.
 pub const CANCELLED: &str = "DOWNLOAD_CANCELLED";
@@ -142,6 +145,8 @@ pub enum Source {
   /// TypeAloud's own mirror (`typealoud.app/download`).
   TypeAloud,
   Other,
+  /// A complete `.part` already on disk, checked without any request.
+  Cache,
 }
 
 impl Source {
@@ -165,6 +170,7 @@ impl Source {
   pub fn label(self) -> &'static str {
     match self {
       Self::HuggingFace => "huggingface",
+      Self::Cache => "cache",
       Self::ModelScope => "modelscope",
       Self::GitHub => "github",
       Self::TypeAloud => "typealoud",
@@ -188,10 +194,6 @@ pub struct Failure {
   pub source: Option<Source>,
   /// Readable, local only (Settings message and log).
   pub detail: String,
-  /// Every source that failed for this asset, in the order tried. The first
-  /// one is kept as the headline when all of them fail, so a fallback's error
-  /// never hides the original one.
-  pub trail: Vec<Failure>,
 }
 
 impl fmt::Display for Failure {
@@ -210,7 +212,6 @@ impl Failure {
       os_error: None,
       source: None,
       detail: detail.into(),
-      trail: Vec::new(),
     }
   }
 
@@ -255,21 +256,17 @@ impl Failure {
     self
   }
 
-  /// `"huggingface:stalled,modelscope:http_403"`: fixed labels only.
-  pub fn trail_label(&self) -> String {
-    self
-      .trail
-      .iter()
-      .map(|failure| {
-        let source = failure.source.map_or("unknown", Source::label);
-        match failure.http_status {
-          Some(code) => format!("{source}:http_{code}"),
-          None => format!("{source}:{}", failure.kind.label()),
-        }
-      })
-      .collect::<Vec<_>>()
-      .join(",")
+  /// One source's outcome as fixed labels: `"huggingface:http_403"`,
+  /// `"modelscope:connect_10060"`, `"cache:hash_mismatch"`.
+  pub fn source_label(&self) -> String {
+    let source = self.source.map_or("unknown", Source::label);
+    match (self.http_status, self.os_error) {
+      (Some(code), _) => format!("{source}:http_{code}"),
+      (None, Some(code)) => format!("{source}:{}_{code}", self.kind.label()),
+      (None, None) => format!("{source}:{}", self.kind.label()),
+    }
   }
+
 }
 
 #[derive(Debug)]
@@ -304,12 +301,17 @@ impl DownloadError {
 
 /// What happened during one download attempt (one press of "Download"),
 /// across all of its assets. Shared by reference with the download code.
+/// Enough for every source of every file in one attempt, with a retry each.
+const MAX_SOURCE_FAILURES: usize = 12;
+
 #[derive(Debug, Default)]
 pub struct DownloadTrace {
   total: u64,
   progress: AtomicU64,
   mirror_switched: AtomicBool,
   resumed: AtomicBool,
+  /// Every source failure of the attempt, across all its files, in order.
+  source_failures: Mutex<Vec<String>>,
 }
 
 impl DownloadTrace {
@@ -330,6 +332,23 @@ impl DownloadTrace {
   /// A server honoured a Range request and an earlier `.part` was continued.
   pub fn resumed(&self) {
     self.resumed.store(true, Ordering::Relaxed);
+  }
+
+  /// Record a source that failed. Kept for the whole attempt, so an earlier
+  /// source's error survives a mirror that succeeded and a later step that
+  /// failed.
+  pub fn source_failed(&self, failure: &Failure) {
+    let mut failures = self.source_failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if failures.len() < MAX_SOURCE_FAILURES {
+      failures.push(failure.source_label());
+    }
+  }
+
+  /// `"huggingface:http_403,modelscope:connect_10060"`, or `None` when no
+  /// source failed.
+  pub fn source_trail(&self) -> Option<String> {
+    let failures = self.source_failures.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    (!failures.is_empty()).then(|| failures.join(","))
   }
 
   pub fn mirror_switched(&self) -> bool {
@@ -358,6 +377,62 @@ impl DownloadTrace {
   }
 }
 
+/// Deletes a `.part` that failed its size or checksum check. A network `.part`
+/// that cannot be deleted is left to the next source, which restarts or
+/// overwrites it; a complete cached one that cannot be deleted ends the
+/// attempt, since retrying would check the same file again forever.
+pub fn discard_rejected_part(path: &std::path::Path, cached: bool) -> Result<(), Failure> {
+  match std::fs::remove_file(path) {
+    Ok(()) => Ok(()),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    Err(_) if !cached => Ok(()),
+    Err(error) => {
+      Err(Failure::io(Stage::Verify, "could not delete the damaged cached download", &error).source(Source::Cache))
+    }
+  }
+}
+
+/// Sends a download request. Gives up when `cancel` fires (as a cancel, not an
+/// error) or when no response headers arrive within `stall`: a blocked host
+/// often accepts the connection and then goes silent, which the connect
+/// timeout alone never catches.
+pub async fn send(
+  request: reqwest::RequestBuilder,
+  cancel: &CancellationToken,
+  stall: Duration,
+) -> Result<reqwest::Response, DownloadError> {
+  tokio::select! {
+    _ = cancel.cancelled() => Err(DownloadError::Cancelled),
+    response = tokio::time::timeout(stall, request.send()) => {
+      let no_response = format!("no response in {}s", stall.as_secs());
+      Ok(
+        response
+          .map_err(|_| Failure::new(Stage::Request, ErrorKind::Timeout, no_response))?
+          .map_err(|e| Failure::http(Stage::Request, &e))?,
+      )
+    }
+  }
+}
+
+/// The next body chunk, under the same cancel and `stall` rules as `send`.
+pub async fn next_chunk(
+  response: &mut reqwest::Response,
+  cancel: &CancellationToken,
+  stall: Duration,
+) -> Result<Option<impl std::ops::Deref<Target = [u8]>>, DownloadError> {
+  tokio::select! {
+    _ = cancel.cancelled() => Err(DownloadError::Cancelled),
+    chunk = tokio::time::timeout(stall, response.chunk()) => {
+      let stalled = format!("stalled for {}s", stall.as_secs());
+      Ok(
+        chunk
+          .map_err(|_| Failure::new(Stage::Transfer, ErrorKind::Stalled, stalled))?
+          .map_err(|e| Failure::http(Stage::Transfer, &e))?,
+      )
+    }
+  }
+}
+
 /// `model_download` event properties for one finished attempt: fixed labels,
 /// booleans and numbers only, never `detail`, URLs or paths.
 pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrace) -> Map<String, Value> {
@@ -370,6 +445,10 @@ pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrac
   properties.insert("result".into(), json!(label));
   properties.insert("mirror_switched".into(), json!(trace.mirror_switched()));
   properties.insert("resumed".into(), json!(trace.was_resumed()));
+  // Also on success: which sources failed before one worked.
+  if let Some(trail) = trace.source_trail() {
+    properties.insert("source_trail".into(), json!(trail));
+  }
   let Err(error) = result else {
     return properties;
   };
@@ -390,9 +469,6 @@ pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrac
   }
   if let Some(source) = failure.source {
     properties.insert("source".into(), json!(source.label()));
-  }
-  if !failure.trail.is_empty() {
-    properties.insert("source_trail".into(), json!(failure.trail_label()));
   }
   properties
 }
@@ -573,10 +649,11 @@ mod tests {
     )
     .source(Source::ModelScope);
     let mut primary = first.clone();
-    primary.detail = "failed to download models/x.gguf: see trail".into();
-    primary.trail = vec![first, second];
+    primary.detail = "failed to download models/x.gguf: see the log".into();
     let error = DownloadError::from(primary.asset(AssetKind::AudioProjector));
     let trace = DownloadTrace::new(100);
+    trace.source_failed(&first);
+    trace.source_failed(&second);
     trace.progress(30);
     trace.switched_source();
     let properties = event_properties(&Err(error), &trace);
@@ -595,7 +672,8 @@ mod tests {
     assert_eq!(properties["error_kind"], "http_status");
     assert_eq!(properties["http_status"], 403);
     assert_eq!(properties["source"], "huggingface");
-    assert_eq!(properties["source_trail"], "huggingface:http_403,modelscope:disk_full");
+    let disk_full_label = format!("huggingface:http_403,modelscope:disk_full_{disk_full}");
+    assert_eq!(properties["source_trail"], disk_full_label.as_str());
     assert_eq!(properties["progress_bucket"], "25-50");
     assert_eq!(properties["mirror_switched"], true);
   }

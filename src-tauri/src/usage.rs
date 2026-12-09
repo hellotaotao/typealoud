@@ -118,11 +118,12 @@ fn today() -> NaiveDate {
 /// Apply `change` to the store when statistics are enabled. Stats are
 /// best-effort: a failure is logged and never reaches the dictation path.
 fn update(change: impl FnOnce(&mut UsageStore, &AppConfig)) {
-  let Ok(config) = settings::read_config() else {
-    return;
-  };
   let result = usage_path().and_then(|path| {
+    // Read the setting under the lock: turning statistics off saves the
+    // config first and then deletes the file under this lock, so a write
+    // that waited here sees the new setting instead of recreating the file.
     let _guard = usage_lock();
+    let config = settings::read_config()?;
     update_if_enabled(&path, &config, change)
   });
   if let Err(error) = result {
@@ -376,13 +377,16 @@ async fn send_pending() -> Result<()> {
   let Some(key) = sending_configured() else {
     return Ok(());
   };
-  let config = settings::read_config()?;
-  if !config.usage_stats {
-    return Ok(());
-  }
   let path = usage_path()?;
   let (batch, sent_days, sent_events) = {
+    // The setting is read under the lock, like `update`. A batch already on
+    // its way when statistics are turned off still goes out: it was built
+    // while they were on.
     let _guard = usage_lock();
+    let config = settings::read_config()?;
+    if !config.usage_stats {
+      return Ok(());
+    }
     let store = read_store(&path);
     if store.install_id.is_empty() || !(config.onboarding_completed || store.disclosure_seen) {
       return Ok(());

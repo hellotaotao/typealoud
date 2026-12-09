@@ -122,7 +122,7 @@ async fn http_errors_on_every_source_keep_the_first_one_in_front() {
   let failure = failure(&result);
   assert_eq!((failure.stage, failure.kind, failure.http_status), (Stage::Request, ErrorKind::HttpStatus, Some(403)));
   assert_eq!(failure.asset, Some(AssetKind::Model));
-  assert_eq!(failure.trail_label(), "other:http_403,other:http_500");
+  assert_eq!(trace.source_trail().as_deref(), Some("other:http_403,other:http_500"));
   let message = result.as_ref().unwrap_err().to_string();
   assert!(message.contains("403") && message.contains("500"), "{message}");
   let properties = event_properties(&result, &trace);
@@ -142,6 +142,7 @@ async fn a_fallback_that_succeeds_is_reported_as_ok() {
   let properties = event_properties(&result, &trace);
   assert_eq!(properties["result"], "ok");
   assert_eq!(properties["mirror_switched"], true);
+  assert_eq!(properties["source_trail"], "other:http_503", "why the first source was skipped");
   assert!(!properties.contains_key("error_kind"));
 }
 
@@ -176,10 +177,10 @@ async fn a_checksum_failure_is_a_verify_error() {
   bad[100] ^= 0xff;
   let bad = Arc::new(bad);
   let asset = asset_for(vec![serve(Reply::Body(bad.clone())), serve(Reply::Body(bad))], &good);
-  let (result, _) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
+  let (result, trace) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
   let failure = failure(&result);
   assert_eq!((failure.stage, failure.kind), (Stage::Verify, ErrorKind::HashMismatch));
-  assert_eq!(failure.trail_label(), "other:hash_mismatch,other:hash_mismatch");
+  assert_eq!(trace.source_trail().as_deref(), Some("other:hash_mismatch,other:hash_mismatch"));
   assert!(!asset.part_path(temp.path()).exists());
 }
 
@@ -198,10 +199,11 @@ async fn a_refused_connection_carries_the_os_error_code() {
   let temp = tempfile::tempdir().unwrap();
   let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
   let asset = asset_for(vec![format!("http://{closed}/asset.gguf")], &payload());
-  let (result, _) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
+  let (result, trace) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
   let failure = failure(&result);
   assert_eq!((failure.stage, failure.kind), (Stage::Request, ErrorKind::Connect));
-  assert!(failure.os_error.is_some(), "ECONNREFUSED / WSAECONNREFUSED reaches the report");
+  let code = failure.os_error.expect("ECONNREFUSED / WSAECONNREFUSED reaches the report");
+  assert_eq!(trace.source_trail(), Some(format!("other:connect_{code}")), "the trail keeps the code too");
 }
 
 #[tokio::test]
@@ -310,7 +312,7 @@ async fn a_failed_rename_is_a_finalize_error_after_a_good_download() {
   let failure = failure(&result);
   assert_eq!(failure.stage, Stage::Finalize);
   assert!(failure.os_error.is_some());
-  assert_eq!(failure.trail_label(), "other:http_502", "the earlier source failure is kept");
+  assert_eq!(trace.source_trail().as_deref(), Some("other:http_502"), "the earlier source failure is kept");
   assert_eq!(event_properties(&result, &trace)["progress_bucket"], "100");
 }
 
@@ -332,4 +334,108 @@ async fn a_held_part_file_is_reported_as_locked() {
   let (result, _) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
   let failure = failure(&result);
   assert_eq!((failure.stage, failure.kind, failure.os_error), (Stage::Finalize, ErrorKind::FileLocked, Some(32)));
+  assert_eq!(failure.source, Some(crate::download_diag::Source::Cache), "no request was made");
+}
+
+#[tokio::test]
+async fn a_corrupt_complete_part_is_retried_from_the_first_source() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  // The second source would fail: success proves the first one was retried.
+  let asset = asset_for(vec![serve(Reply::Body(body.clone())), serve(Reply::Status(500))], &body);
+  let part = asset.part_path(temp.path());
+  fs::create_dir_all(part.parent().unwrap()).unwrap();
+  fs::write(&part, vec![0u8; body.len()]).unwrap();
+  let (result, trace) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
+  result.as_ref().unwrap();
+  assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+  let properties = event_properties(&result, &trace);
+  assert_eq!(properties["source_trail"], "cache:hash_mismatch");
+  assert_eq!(properties["mirror_switched"], false, "only one source was ever asked");
+}
+
+#[tokio::test]
+async fn an_earlier_files_source_failure_survives_a_later_failure() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let first = asset_for(vec![serve(Reply::Status(403)), serve(Reply::Body(body.clone()))], &body);
+  let mut second = asset_for(vec![serve(Reply::Status(404))], &body);
+  second.rel_path = "models/download-test-2.gguf";
+  let trace = DownloadTrace::new(body.len() as u64 * 2);
+  let cancel = CancellationToken::new();
+  let client = client();
+  download_asset(&|_| {}, &client, temp.path(), &first, AssetKind::Model, &cancel, 0, &trace).await.unwrap();
+  let result = download_asset(&|_| {}, &client, temp.path(), &second, AssetKind::AudioProjector, &cancel, body.len() as u64, &trace).await;
+  let properties = event_properties(&result, &trace);
+  assert_eq!(properties["asset_kind"], "audio_projector");
+  assert_eq!(properties["http_status"], 404);
+  assert_eq!(properties["source_trail"], "other:http_403,other:http_404");
+}
+
+#[tokio::test]
+async fn waiting_for_headers_gives_way_to_cancel_and_to_the_stall_timeout() {
+  let client = client();
+  let url = serve(Reply::Silent);
+  let cancel = CancellationToken::new();
+  let cancel_soon = cancel.clone();
+  tokio::spawn(async move {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    cancel_soon.cancel();
+  });
+  let sent = crate::download_diag::send(client.get(&url), &cancel, Duration::from_secs(30)).await;
+  assert!(matches!(sent, Err(DownloadError::Cancelled)));
+
+  let sent = crate::download_diag::send(client.get(&url), &CancellationToken::new(), Duration::from_millis(200)).await;
+  let Err(DownloadError::Failed(failure)) = sent else { panic!("expected a timeout") };
+  assert_eq!((failure.stage, failure.kind), (Stage::Request, ErrorKind::Timeout));
+}
+
+/// A damaged complete `.part` that can be read but not deleted must end the
+/// attempt instead of being checked again and again.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_undeletable_damaged_cache_ends_the_attempt() {
+  use std::os::unix::fs::PermissionsExt;
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let asset = asset_for(vec![serve(Reply::Body(body.clone()))], &body);
+  let part = asset.part_path(temp.path());
+  let folder = part.parent().unwrap().to_owned();
+  fs::create_dir_all(&folder).unwrap();
+  fs::write(&part, vec![0u8; body.len()]).unwrap();
+  fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+  if fs::write(folder.join("probe"), b"x").is_ok() {
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    return; // running as root: permissions are not enforced
+  }
+  let (client, cancel) = (client(), CancellationToken::new());
+  let attempt = fetch(temp.path(), &asset, &client, &cancel);
+  let (result, trace) = tokio::time::timeout(Duration::from_secs(10), attempt).await.expect("the attempt ends");
+  fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+  let failure = failure(&result);
+  assert_eq!((failure.stage, failure.kind, failure.os_error), (Stage::Verify, ErrorKind::AccessDenied, Some(13)));
+  assert_eq!(failure.source, Some(crate::download_diag::Source::Cache));
+  assert_eq!(trace.source_trail().as_deref(), Some("cache:hash_mismatch"));
+}
+
+/// The same on Windows, with the damaged `.part` held open by another program
+/// that allows reading but not deleting. Runs on the Windows CI leg.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_held_damaged_cache_ends_the_attempt() {
+  use std::os::windows::fs::OpenOptionsExt;
+  const FILE_SHARE_READ: u32 = 0x1;
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let asset = asset_for(vec![serve(Reply::Body(body.clone()))], &body);
+  let part = asset.part_path(temp.path());
+  fs::create_dir_all(part.parent().unwrap()).unwrap();
+  fs::write(&part, vec![0u8; body.len()]).unwrap();
+  let _held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&part).unwrap();
+  let (client, cancel) = (client(), CancellationToken::new());
+  let attempt = fetch(temp.path(), &asset, &client, &cancel);
+  let (result, _) = tokio::time::timeout(Duration::from_secs(10), attempt).await.expect("the attempt ends");
+  let failure = failure(&result);
+  assert_eq!((failure.stage, failure.kind, failure.os_error), (Stage::Verify, ErrorKind::FileLocked, Some(32)));
+  assert_eq!(failure.source, Some(crate::download_diag::Source::Cache));
 }

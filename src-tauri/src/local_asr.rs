@@ -2288,7 +2288,7 @@ const PROGRESS_EMIT_STEP: u64 = 8 * 1024 * 1024;
 /// A source that sends nothing for this long is treated as failed, so the next
 /// source resumes the .part. A blocked host often accepts the connection and
 /// then goes silent, which the connect timeout alone never catches.
-const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// After this long, a source averaging below `DOWNLOAD_MIN_BYTES_PER_SEC` gives
 /// way to the next one. The last source is never dropped for being slow.
 const DOWNLOAD_SLOW_WINDOW: Duration = Duration::from_secs(15);
@@ -2638,29 +2638,38 @@ async fn download_asset(
   // report: a fallback's own error must not hide why the first source failed.
   let mut trail: Vec<Failure> = Vec::new();
   let urls = ordered_urls(asset);
-  for (index, url) in urls.iter().copied().enumerate() {
+  let mut index = 0;
+  let mut requested = false;
+  while let Some(url) = urls.get(index).copied() {
     let has_fallback = index + 1 < urls.len();
-    let source = Source::of(url);
     if cancel.is_cancelled() {
       return Err(DownloadError::Cancelled);
-    }
-    if index > 0 {
-      trace.switched_source();
     }
     let offset = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     // A .part larger than the target is corrupt — restart it. One exactly at
     // the target size may be a finished stream that died before verification
     // (sha256 of ~800MB takes seconds) — skip straight to verification and
     // salvage it instead of asking the server for `bytes=<size>-` (HTTP 416).
+    // No request goes out then, so its failures belong to the cache, and a
+    // rejected cache is retried from this same source, from zero.
     let offset = if offset > asset.size { 0 } else { offset };
+    let cached = offset == asset.size;
+    let source = if cached { Source::Cache } else { Source::of(url) };
     trace.progress(done_bytes + offset);
-    let stream_result = if offset == asset.size {
+    let stream_result = if cached {
       Ok(())
     } else {
+      if requested {
+        trace.switched_source();
+      }
+      requested = true;
       stream_to_part(on_progress, client, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace).await
     };
+    // Moves on to the next source unless the failed check was the cache's.
+    let next = |index: usize| if cached { index } else { index + 1 };
     let failed_here = |failure: Failure| {
       let failure = failure.asset(kind).source(source);
+      trace.source_failed(&failure);
       // Progress events are coarse; record what this source left on disk.
       trace.progress(done_bytes + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
       log::warn!(
@@ -2679,7 +2688,8 @@ async fn download_asset(
         if got != asset.size {
           let detail = format!("{}: size mismatch {got} != {}", crate::download_diag::host_of(url), asset.size);
           trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail)));
-          let _ = fs::remove_file(&part_path);
+          crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
+          index = next(index);
           continue;
         }
         let path_for_hash = part_path.clone();
@@ -2694,17 +2704,19 @@ async fn download_asset(
         .await
         .map_err(|e| Failure::new(Stage::Verify, ErrorKind::Internal, e.to_string()))
         .and_then(|hash| hash)
-        .map_err(|failure| DownloadError::from(with_trail(failure.asset(kind).source(source), &trail)))?;
+        .map_err(|failure| DownloadError::from(failure.asset(kind).source(source)))?;
         trace.progress(done_bytes + asset.size);
         if hash != asset.sha256 {
-          let detail = format!("{}: sha256 mismatch", crate::download_diag::host_of(url));
+          let origin = if cached { "cached download" } else { crate::download_diag::host_of(url) };
+          let detail = format!("{origin}: sha256 mismatch");
           trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, detail)));
-          let _ = fs::remove_file(&part_path);
+          crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
+          index = next(index);
           continue;
         }
         crate::settings::rename_replacing(&part_path, &dir.join(asset.rel_path)).map_err(|e| {
           let failure = Failure::io(Stage::Finalize, "could not move the downloaded file into place", &e);
-          DownloadError::from(with_trail(failure.asset(kind).source(source), &trail))
+          DownloadError::from(failure.asset(kind).source(source))
         })?;
         trace.progress(done_bytes + asset.size);
         return Ok(());
@@ -2715,6 +2727,7 @@ async fn download_asset(
         let mut failure = *failure;
         failure.detail = format!("{}: {}", crate::download_diag::host_of(url), failure.detail);
         trail.push(failed_here(failure));
+        index += 1;
       }
     }
   }
@@ -2728,14 +2741,7 @@ async fn download_asset(
     asset.rel_path,
     trail.iter().map(|failure| failure.detail.as_str()).collect::<Vec<_>>().join("; ")
   );
-  headline.trail = trail;
   Err(headline.into())
-}
-
-/// A failure after some sources already failed keeps them for the report.
-fn with_trail(mut failure: Failure, trail: &[Failure]) -> Failure {
-  failure.trail = trail.to_vec();
-  failure
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2757,15 +2763,7 @@ async fn stream_to_part(
   if offset > 0 {
     request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
   }
-  let response = tokio::select! {
-    _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-    response = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, request.send()) => {
-      let no_response = format!("no response in {}s", DOWNLOAD_STALL_TIMEOUT.as_secs());
-      response
-        .map_err(|_| Failure::new(Stage::Request, ErrorKind::Timeout, no_response))?
-        .map_err(|e| Failure::http(Stage::Request, &e))?
-    }
-  };
+  let response = crate::download_diag::send(request, cancel, DOWNLOAD_STALL_TIMEOUT).await?;
   let status = response.status();
   if !status.is_success() {
     return Err(Failure::status(status).into());
@@ -2789,15 +2787,7 @@ async fn stream_to_part(
   let started = std::time::Instant::now();
   let mut speed_checked = !has_fallback;
   loop {
-    let chunk = tokio::select! {
-      _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
-      chunk = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, response.chunk()) => {
-        let stalled = format!("stalled for {}s", DOWNLOAD_STALL_TIMEOUT.as_secs());
-        chunk
-          .map_err(|_| Failure::new(Stage::Transfer, ErrorKind::Stalled, stalled))?
-          .map_err(|e| Failure::http(Stage::Transfer, &e))?
-      }
-    };
+    let chunk = crate::download_diag::next_chunk(&mut response, cancel, DOWNLOAD_STALL_TIMEOUT).await?;
     let Some(chunk) = chunk else { break };
     out.write_all(&chunk).map_err(|e| write_failed("could not write the partial download", e))?;
     written += chunk.len() as u64;
