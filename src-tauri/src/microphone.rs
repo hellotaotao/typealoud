@@ -1,4 +1,8 @@
-//! Process-local observations of WebView microphone capture, not an OS grant.
+//! Observations of WebView microphone capture, not an OS grant.
+//!
+//! Only a success outlives the process (config `microphone_capture_ok`): a
+//! restart, an update included, starts from "granted" when the last capture
+//! worked, instead of warning "not yet checked" about a microphone that works.
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct CaptureMicrophoneState {
@@ -13,6 +17,16 @@ impl Default for CaptureMicrophoneState {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl CaptureMicrophoneState {
+  /// The state a new process starts in, from the saved `microphone_capture_ok`.
+  pub fn from_last_capture(ok: bool) -> Self {
+    Self { status: if ok { "granted" } else { "unknown" } }
+  }
+
+  /// Whether the current observation is the one worth remembering across restarts.
+  pub fn capture_ok(&self) -> bool {
+    self.status == "granted"
+  }
+
   pub fn status(&self) -> &'static str {
     self.status
   }
@@ -45,6 +59,27 @@ mod tests {
   #[test]
   fn a_new_process_starts_unknown() {
     assert_eq!(CaptureMicrophoneState::default().status(), "unknown");
+  }
+
+  #[test]
+  fn a_remembered_success_starts_granted() {
+    let state = CaptureMicrophoneState::from_last_capture(true);
+    assert_eq!(state.status(), "granted");
+    assert!(state.capture_ok());
+    assert_eq!(CaptureMicrophoneState::from_last_capture(false).status(), "unknown");
+  }
+
+  #[test]
+  fn only_a_success_is_remembered() {
+    let mut state = CaptureMicrophoneState::from_last_capture(true);
+    for outcome in ["denied", "no-device", "error", "unknown"] {
+      state.report(outcome).unwrap();
+      assert!(!state.capture_ok(), "outcome={outcome}");
+      state.report("ok").unwrap();
+      assert!(state.capture_ok());
+    }
+    assert!(state.reset());
+    assert!(!state.capture_ok());
   }
 
   #[test]

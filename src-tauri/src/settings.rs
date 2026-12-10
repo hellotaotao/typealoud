@@ -194,6 +194,12 @@ pub struct AppConfig {
   /// one-time "new shortcuts" prompt; see `shortcut_prompt_due`.
   #[serde(default)]
   pub shortcut_prompt_seen: bool,
+  /// Windows only: the last microphone capture succeeded. A restart (an update
+  /// included) starts from it instead of "not yet checked"; any other capture
+  /// outcome, or opening the microphone privacy page, clears it. Set by
+  /// `report_microphone_capture`, never by the settings form.
+  #[serde(default)]
+  pub microphone_capture_ok: bool,
   /// The Qwen size last used ("qwen3-asr-0.6b-q8_0" | "qwen3-asr-1.7b-q8_0"),
   /// so switching back to Qwen from a cloud engine returns to it. Empty means
   /// the default size. Kept up to date by `remember_qwen_model`.
@@ -235,6 +241,7 @@ impl Default for AppConfig {
       local_gpu_device: String::new(),
       onboarding_completed: false,
       shortcut_prompt_seen: false,
+      microphone_capture_ok: false,
       qwen_model: String::new(),
       usage_stats: default_usage_stats(),
       debug_save_audio: false,

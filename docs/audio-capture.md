@@ -24,12 +24,16 @@ check in onboarding or Settings briefly opens a stream and stops every track bef
 result; it does not encode or transcribe audio. Windows runs WebView2 (Chromium).
 Linux runs WebKitGTK, whose `getUserMedia` support currently blocks recording there.
 
-Windows microphone readiness is the last capture observation in this process, not a permanent OS
-grant. It starts `unknown`; capture/check success reports `granted`, permission rejection reports
-`denied`, missing devices report `unavailable`, and other capture failures report `error`. Normal
+Windows microphone readiness is the last capture observation, not a permanent OS
+grant. Capture/check success reports `granted`, permission rejection reports `denied`, missing
+devices report `unavailable`, and other capture failures report `error`. Only a success outlives
+the process (config `microphone_capture_ok`): a launch, an update's restart included, starts
+`granted` when the last capture worked and `unknown` otherwise. Until 2026-12-10 every restart started
+`unknown`, so Home warned "not yet checked" after each update about a microphone that worked. Normal
 recording reports asynchronously so IPC cannot delay capture startup. The shared status event
 refreshes Home, onboarding and Settings. Opening Windows microphone privacy Settings invalidates
-the observation to `unknown`; the user can then check again. No readiness check keeps a stream alive.
+the observation to `unknown` (and clears the saved success); the user can then check again. No
+readiness check keeps a stream alive.
 
 Until 2026-09-14 these platforms kept one stream open for the whole process: the WKWebView workaround
 described below, left in place after macOS moved to native capture. The 3.0 s attenuation it guarded

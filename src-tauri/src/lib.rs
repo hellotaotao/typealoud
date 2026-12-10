@@ -212,6 +212,11 @@ pub fn run() {
 
       let config = settings::read_config().unwrap_or_default();
       commands::sync_local_runtime(&app.handle(), &config);
+      #[cfg(windows)]
+      {
+        *app.state::<state::AppState>().microphone.lock().unwrap() =
+          microphone::CaptureMicrophoneState::from_last_capture(config.microphone_capture_ok);
+      }
       let accessibility = commands::current_accessibility_granted();
       *app.state::<state::AppState>().accessibility.lock().unwrap() = Some(accessibility);
 

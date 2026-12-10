@@ -610,6 +610,8 @@ pub fn save_settings(
     config.local_gpu_device = existing.local_gpu_device.clone();
     // Set by set_record_shortcut and dismiss_shortcut_prompt; not a form field.
     config.shortcut_prompt_seen = existing.shortcut_prompt_seen;
+    // Written by report_microphone_capture; not a form field.
+    config.microphone_capture_ok = existing.microphone_capture_ok;
     config.shortcut = settings::normalize_record_shortcut(&config.shortcut);
     config.nemotron_latency_ms =
       settings::normalize_nemotron_latency_ms(config.nemotron_latency_ms);
@@ -1828,16 +1830,32 @@ pub fn open_microphone_settings(app: AppHandle, state: State<'_, AppState>) -> R
   platform::open_microphone_settings().map_err(stringify_error)?;
   #[cfg(windows)]
   {
-    let mut microphone = state.microphone.lock().unwrap();
-    if microphone.reset() {
-      let _ = app.emit("microphone-status-changed", MicrophoneStatus {
-        status: microphone.status().into(),
-      });
+    let (changed, status) = {
+      let mut microphone = state.microphone.lock().unwrap();
+      (microphone.reset(), microphone.status())
+    };
+    if changed {
+      remember_microphone_capture(false);
+      let _ = app.emit("microphone-status-changed", MicrophoneStatus { status: status.into() });
     }
   }
   #[cfg(not(windows))]
   let _ = (app, state);
   Ok(())
+}
+
+/// Saves whether the last capture worked, so the next launch (after an update,
+/// say) doesn't call a working microphone "not yet checked". Only called when
+/// the observation changed, so a normal dictation writes nothing.
+#[cfg(windows)]
+fn remember_microphone_capture(ok: bool) {
+  let result = settings::mutate_config(|config| {
+    config.microphone_capture_ok = ok;
+    Ok(())
+  });
+  if let Err(error) = result {
+    log::warn!("microphone: could not save capture_ok={ok}: {error}");
+  }
 }
 
 // Accessibility recovery: reveal the app bundle in Finder so the user can
@@ -1919,9 +1937,15 @@ pub fn report_microphone_capture(
 ) -> Result<MicrophoneStatus, String> {
   #[cfg(windows)]
   {
-    let mut microphone = state.microphone.lock().unwrap();
-    let changed = microphone.report(&outcome)?;
-    let status = MicrophoneStatus { status: microphone.status().into() };
+    let (changed, was_ok, now_ok, status) = {
+      let mut microphone = state.microphone.lock().unwrap();
+      let was_ok = microphone.capture_ok();
+      let changed = microphone.report(&outcome)?;
+      (changed, was_ok, microphone.capture_ok(), MicrophoneStatus { status: microphone.status().into() })
+    };
+    if was_ok != now_ok {
+      remember_microphone_capture(now_ok);
+    }
     if changed {
       let _ = app.emit("microphone-status-changed", status.clone());
     }

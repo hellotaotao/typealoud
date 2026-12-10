@@ -298,8 +298,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   `enigo`, Accessibility requires no separate grant, and Linux autostart is a stub. Windows delegates
   explicit clipboard copy, microphone Settings and autostart (the Store package's `StartupTask`,
   otherwise the per-user `Run` key) to `windows.rs`, which also checks for the WebView2 runtime
-  before any window opens; microphone status is a
-  process-local capture observation (`microphone.rs`), initially unknown. Linux microphone status
+  before any window opens; microphone status is the
+  last capture observation (`microphone.rs`); only a success is saved (`microphone_capture_ok`), so
+  a restart or update starts `granted` after a working capture and `unknown` otherwise. Linux microphone status
   and clipboard remain stubs. Other
   platform-specific code keeps its own `#[cfg]` gates beside the feature: the hotkey event sources
   (`hotkey.rs`), native capture (`native_capture.rs`), runtime archives and GPU (`local_asr.rs`),
