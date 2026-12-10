@@ -98,6 +98,14 @@ jobs:
           TYPEALOUD_TEST_DESKTOP: isolated
         run: cargo test --bin typealoud --features windows-desktop-test configured_webview_preserves_external_editor -- --ignored --nocapture
 
+      - name: Test the global shortcut and native insertion in the Windows practice field
+        if: matrix.label == 'Windows'
+        timeout-minutes: 8
+        working-directory: src-tauri
+        env:
+          TYPEALOUD_TEST_DESKTOP: isolated
+        run: cargo test --bin typealoud --features windows-desktop-test practice_webview_receives_global_hotkey -- --ignored --nocapture
+
       - name: Build (bundles for this host)
         run: npm run tauri -- build --target ${{ matrix.target }}
 

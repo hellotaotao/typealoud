@@ -25,6 +25,10 @@ Current priority and scope: [Product pathway](PRODUCT_PATHWAY.md).
 | R08 | Induce an engine failure in an isolated test environment | Bounded failure; explicit incomplete state, retained recoverable content, working retry, no duplicate History result |
 | R09 | Test recovery save failure using automated injection; retry after restoring storage | No false saved acknowledgement or silent discard; stable recovery identity |
 | R10 | Fresh settings, model not ready, denied permissions, then resolve | User can identify and resolve each blocker without developer instructions |
+| R10-Mic | On the onboarding microphone page, try Next before checking, then run a failed check and retry with a usable microphone. In a separate run, use the small skip link | Next stays disabled until the check opens a stream successfully, even if permission was already granted. Success enables Next without automatically moving pages; the skip link advances without marking the check as passed |
+| R10-Practice | Choose a shortcut in onboarding and continue to practice. Type or paste a word, switch to another app and dictate there, then return and dictate into the practice field | Typing, pasting, and dictating elsewhere do not unlock Finish. A real transcript in the practice field unlocks Finish. With blockers or without a successful practice, the separate skip link remains usable |
+| R10-Practice-Win | With the caret in the actual Windows practice field, hold the configured Ctrl+Win or Right Ctrl shortcut while speaking, then release. Dictate a second sentence in the same field without clicking it again, then try the shortcut in a separate editor | One recording starts and stops per hold, the overlay leaves the caret in place, and the text lands in the expected field. The first practice insertion unlocks Finish; the second remains possible and leaves Finish enabled. Recording feedback does not create a scrollbar at the default window size |
+| R10-Shortcut-Settings | Pick a different keycap combination in Settings, revisit the page, and dictate into a separate editor | The choice is saved without a test or automatic rollback. The old shortcut no longer starts a recording; the new shortcut inserts text in the editor |
 | R11 | Local dictation with no cloud credentials | Local remains usable; no silent cloud fallback |
 
 Run relevant cases on both engines and supported target hardware; Qwen chunk accounting is not a Nemotron requirement. Do not disrupt the maintainer's active recording or permissions to automate these cases. Fault injection belongs in tests or a separate test instance.
@@ -50,6 +54,8 @@ Remaining uncertainty:
 
 From the repository root, run `npm test`. For runtime Rust changes also run `cargo test --manifest-path src-tauri/Cargo.toml`. Relevant existing suites include `src/views/input-prompt.test.mjs`, `scripts/retry-recovery.test.mjs`, and `scripts/native-capture-contract.test.mjs`.
 
+The Windows desktop smoke test `practice_webview_receives_global_hotkey` sends synthetic Ctrl+Win scan codes to the real practice WebView2. By default it records a generated tone with `MediaRecorder`, converts it to WAV, and sends one non-silent clip to a local IPC fixture. For an offline run with the real Qwen 0.6B model already installed, set `TYPEALOUD_NATIVE_PRACTICE_WAV` to a short generated WAV containing “The practice window is ready.” That mode uses the real local capture worklet and Qwen decoder. Both modes check release, stream cleanup, native insertion, and that Finish unlocks without losing focus. Neither opens a microphone or writes History. Run it only on a disposable interactive runner or through `scripts/windows-practice-acceptance.rs`, which creates a temporary input desktop only when the regular console has been idle for two minutes and restores the original desktop afterward.
+
 These do not replace the manual cases above. No manual case is marked passed by creating this checklist.
 
 ## Offline diagnostic report
@@ -64,6 +70,8 @@ node scripts/dictation-report.mjs "$HOME/Library/Logs/com.tao.typealoud/TypeAlou
 For Windows/Linux, pass the actual local log-file path. The macOS command above is only a path example, not a cross-platform location guarantee.
 
 The tool reads at most 16 MiB and 50,000 recognized events, performs no network requests, and emits only allowlisted lifecycle/chunk enums, numeric counters and booleans. It omits raw lines, free-form errors, transcript text, device names and file paths. Review the resulting JSON before sharing; operational counters are still usage metadata.
+
+For the Windows dev-build practice exercise, `windowsStartupEvents` lists the hotkey route and the startup, microphone-open, and audio-context-resume observations, if logged. These entries are deliberately not assigned to a recording session. An absent entry is not proof of a failed step, and a successful startup does not prove that the text reached the field.
 
 `evidenceGaps` names observations or missing evidence, not a confirmed defect count. Duplicate capture starts can happen inside one recording. Session IDs reset on app/window runs, so combined logs may be ambiguous; the tool does not invent run boundaries. Empty model output is not automatically classified as a failure.
 

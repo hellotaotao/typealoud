@@ -5,6 +5,8 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_EVENTS = 50000;
 const PHASES = new Set(['capture', 'recorder-stop', 'finalize', 'resample', 'chunk-ipc', 'history', 'insert', 'recovery', 'session']);
 const EVENTS = new Set(['start', 'complete', 'timeout', 'cancel', 'error', 'fallback', 'late']);
+const WINDOWS_STARTUP_PHASES = new Set(['startup', 'microphone-open', 'audio-context-resume']);
+const HOTKEY_ACTIONS = new Set(['start', 'stop', 'cancel', 'tap', 'lock']);
 const CHUNK_EVENTS = new Set(['queued', 'request-start', 'request-result', 'seal', 'final', 'stop']);
 const REASONS = new Set(['manual', 'silence', 'forced', 'release', 'cancelled', 'complete', 'no-speech', 'error', 'decode-error', 'coverage-mismatch', 'capture-incomplete']);
 const NUMBERS = new Set(['elapsed_ms', 'chunk_index', 'pending_count', 'chunk', 'rate', 'hold_ms', 'last_pcm_gap_ms', 'start', 'end', 'input_samples', 'wav_bytes', 'wav_frames', 'chars', 'accepted', 'buffered', 'queued', 'submitted', 'completed', 'queued_chunks', 'submitted_chunks', 'completed_chunks', 'native_samples', 'bytes', 'raw_chars', 'final_chars']);
@@ -30,10 +32,21 @@ function integer(value, minimum = 0) {
 }
 
 function parseLine(line) {
-  const match = /\[typealoud_lifecycle\]\s*(?:\[(?:INFO|WARN|ERROR|DEBUG|TRACE)\]\s*)?(frontend|audio-chunk(?::(?:received|complete|slow))?)\s+(.+)$/.exec(line);
+  const match = /\[typealoud_lifecycle\]\s*(?:\[(?:INFO|WARN|ERROR|DEBUG|TRACE)\]\s*)?(frontend|audio-chunk(?::(?:received|complete|slow))?|hotkey-route|recording-startup-stage)\s+(.+)$/.exec(line);
   if (!match) return null;
   const [, kind, tail] = match;
   const data = fields(tail);
+  if (kind === 'hotkey-route') {
+    if (!HOTKEY_ACTIONS.has(data.action) || !['typealoud', 'other'].includes(data.origin) ||
+        !['tester', 'dictation'].includes(data.route) || !['true', 'false'].includes(data.practice_backup)) return null;
+    return { event: { kind, action: data.action, origin: data.origin, route: data.route, practiceBackup: data.practice_backup === 'true' } };
+  }
+  if (kind === 'recording-startup-stage') {
+    const attempt = integer(data.attempt, 1);
+    const elapsedMs = integer(data.elapsed_ms);
+    if (!WINDOWS_STARTUP_PHASES.has(data.phase) || !EVENTS.has(data.event) || attempt === undefined || elapsedMs === undefined) return null;
+    return { event: { kind, attempt, phase: data.phase, event: data.event, elapsedMs } };
+  }
   const sessionId = integer(data.session_id);
   if (sessionId === undefined) return null;
   const event = {};
@@ -93,6 +106,7 @@ function summarize(session) {
 export function createDictationReport(log) {
   if (Buffer.byteLength(log, 'utf8') > MAX_BYTES) throw new Error('input-too-large');
   const sessions = new Map();
+  const windowsStartupEvents = [];
   let recognizedEvents = 0;
   let ignoredLines = 0;
   let sourceLine = 0;
@@ -102,8 +116,14 @@ export function createDictationReport(log) {
     const parsed = parseLine(line);
     if (!parsed) { ignoredLines++; continue; }
     if (++recognizedEvents > MAX_EVENTS) throw new Error('too-many-events');
-    if (!sessions.has(parsed.sessionId)) sessions.set(parsed.sessionId, { sessionId: parsed.sessionId, events: [] });
     parsed.event.sourceLine = sourceLine;
+    // A startup attempt is not a recording ID, and a route may never start
+    // recording at all. Do not attribute these events to a session by proximity.
+    if (parsed.sessionId === undefined) {
+      windowsStartupEvents.push(parsed.event);
+      continue;
+    }
+    if (!sessions.has(parsed.sessionId)) sessions.set(parsed.sessionId, { sessionId: parsed.sessionId, events: [] });
     sessions.get(parsed.sessionId).events.push(parsed.event);
   }
   return {
@@ -114,6 +134,7 @@ export function createDictationReport(log) {
     runBoundaries: 'not-established',
     recognizedEvents,
     ignoredLines,
+    windowsStartupEvents,
     sessions: [...sessions.values()].map(summarize),
   };
 }

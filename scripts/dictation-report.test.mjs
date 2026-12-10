@@ -96,6 +96,26 @@ test('duplicate identifiers and invalid identifiers cannot create sessions', () 
   assert.equal(result.sessions.length, 0);
 });
 
+test('Windows practice startup records only allowed fields and does not invent a session', () => {
+  const result = report([
+    line('hotkey-route action=start origin=typealoud route=dictation practice_backup=true title=PRIVATE_TITLE'),
+    line('recording-startup-stage attempt=42 phase=microphone-open event=start elapsed_ms=8 device=PRIVATE_MIC'),
+    line('recording-startup-stage attempt=42 phase=microphone-open event=error elapsed_ms=43 detail=PRIVATE_ERROR'),
+    line('hotkey-route action=start origin=PRIVATE_APP route=dictation practice_backup=false'),
+    line('recording-startup-stage attempt=42 attempt=43 phase=startup event=complete elapsed_ms=60'),
+  ]);
+  assert.equal(result.recognizedEvents, 3);
+  assert.equal(result.ignoredLines, 2);
+  assert.deepEqual(result.windowsStartupEvents, [
+    { kind: 'hotkey-route', action: 'start', origin: 'typealoud', route: 'dictation', practiceBackup: true, sourceLine: 1 },
+    { kind: 'recording-startup-stage', attempt: 42, phase: 'microphone-open', event: 'start', elapsedMs: 8, sourceLine: 2 },
+    { kind: 'recording-startup-stage', attempt: 42, phase: 'microphone-open', event: 'error', elapsedMs: 43, sourceLine: 3 },
+  ]);
+  assert.deepEqual(result.sessions, []);
+  assert.equal(result.targetDelivery, 'not-established');
+  assert.ok(!JSON.stringify(result).includes('PRIVATE'));
+});
+
 test('input and recognized event count are bounded', () => {
   assert.throws(() => createDictationReport('x'.repeat(16 * 1024 * 1024 + 1)), /input-too-large/);
   assert.throws(() => createDictationReport(`${lifecycle('capture', 'start')}\n`.repeat(50001)), /too-many-events/);
