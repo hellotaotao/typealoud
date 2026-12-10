@@ -349,7 +349,7 @@ function practiceHarness() {
     finishOnboarding:()=>finishes++,t:key=>key,
   });
   vm.runInContext([
-    "obStepSatisfied","renderObFooter","obMove","focusedObPracticeInput","beginObPractice",
+    "obStepSatisfied","renderObFooter","obMove","focusedObPracticeInput","liveObPracticeAttempts","beginObPractice",
     "noteObPracticeAction","noteObPracticeEdit","noteObPracticeInsertion","updateObPracticeResult","renderObPracticeFeedback",
   ].map(extract).join("\n"),context);
   context.renderObFooter();
@@ -480,6 +480,51 @@ test("successful Windows practice still accepts another hold without relocking F
   context.noteObPracticeInsertion({dispatchedAtUnixMs:9,inserted:false});
   assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.historyFallback");
   assert.equal(nodes.obNextBtn.disabled,false,"a later failure does not undo a completed practice");
+});
+
+test("a sentence still transcribing when the next hold starts still passes practice", () => {
+  for (const second of ["tap","cancelled","holding"]) {
+    for (const insertionFirst of [false,true]) {
+      const {context,input,nodes}=practiceHarness();
+      context.beginObPractice({dispatchedAtUnixMs:10});
+      context.noteObPracticeAction(null);
+      // The first sentence is still being transcribed when the second hold starts.
+      context.beginObPractice({dispatchedAtUnixMs:11});
+      if (second !== "holding") context.noteObPracticeAction(second);
+      const insert=()=>context.noteObPracticeInsertion({dispatchedAtUnixMs:10,inserted:true});
+      const edit=()=>{
+        input.value+="First sentence.";
+        context.noteObPracticeEdit({isTrusted:true});
+      };
+      (insertionFirst ? insert : edit)();
+      assert.equal(nodes.obNextBtn.disabled,true,"one signal on its own does not pass");
+      (insertionFirst ? edit : insert)();
+      assert.equal(nodes.obNextBtn.disabled,false,`first sentence passes (second: ${second})`);
+      assert.equal(nodes.obStepSkipBtn.hidden,true);
+      if (second === "holding") {
+        assert.equal(context.obPracticeAttempt.start,11,"the second hold keeps its own feedback");
+        assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.holding");
+      } else {
+        assert.equal(context.obPracticeAttempt,null);
+        assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.success");
+      }
+    }
+  }
+});
+
+test("a later hold's failure does not let an unrelated insertion pass, and the chain stays short", () => {
+  const {context,input,nodes}=practiceHarness();
+  context.beginObPractice({dispatchedAtUnixMs:20});
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:20,inserted:false});
+  context.beginObPractice({dispatchedAtUnixMs:21});
+  assert.equal(context.obPracticeAttempt.previous,null,"a failed attempt is not kept waiting");
+  context.noteObPracticeAction("tap");
+  input.value="typed by hand";
+  context.noteObPracticeEdit({isTrusted:true});
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:20,inserted:true});
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:21,inserted:true});
+  assert.equal(nodes.obNextBtn.disabled,true);
+  assert.equal(context.liveObPracticeAttempts().length,0);
 });
 
 test("only the one-time shortcut prompt uses a tester; Settings and onboarding leave real dictation alone", () => {

@@ -269,7 +269,7 @@
           success: "Text received. Try another sentence or click Done.",
           skip: "Skip practice for now",
           title: "Ready! Say your first sentence",
-          lead: "Click the text box, hold your shortcut while you speak, then release it. Once the text appears, click Finish.",
+          lead: "Click the text box, hold your shortcut while you speak, then release it. Once the text appears, click Done.",
           placeholder: "Put the cursor here, hold {keys} and say: nice weather today",
           hint: "Hold {keys} and speak → release → the text lands here",
         },

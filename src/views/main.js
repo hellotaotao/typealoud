@@ -1970,14 +1970,32 @@ function noteObPracticeKeyDown(event) {
   void ipc.invoke("practice-key-down").catch(error => console.error("Could not check the practice shortcut:", error));
 }
 
+// The newest attempt drives the feedback. A sentence still being transcribed
+// when the next hold starts stays linked behind it through `previous`, so its
+// own insertion can still pass the practice. Clearing obPracticeAttempt drops
+// the whole chain.
+function liveObPracticeAttempts() {
+  const live = [];
+  for (let attempt = obPracticeAttempt; attempt; attempt = attempt.previous) {
+    if (attempt.start && attempt.inserted !== false) live.push(attempt);
+  }
+  return live;
+}
+
 function beginObPractice(payload) {
   const input = focusedObPracticeInput();
   const start = payload?.dispatchedAtUnixMs;
   if (!input || !Number.isSafeInteger(start) || start <= 0) return;
-  obPracticeAttempt = { start, initialValue: input.value, edited: false, inserted: null, phase: "holding" };
+  // Relink only the attempts still waiting, so the chain stays short.
+  const earlier = liveObPracticeAttempts();
+  earlier.forEach((attempt, index) => { attempt.previous = earlier[index + 1] || null; });
+  obPracticeAttempt = {
+    start, initialValue: input.value, edited: false, inserted: null, phase: "holding", previous: earlier[0] || null,
+  };
   renderObPracticeFeedback();
 }
 
+// Gestures belong to the newest hold; a tap or cancel ends only that one.
 function noteObPracticeAction(phase) {
   if (!obPracticeAttempt?.start || !focusedObPracticeInput()) return;
   if (phase === "tap" || phase === "cancelled") obPracticeAttempt.start = null;
@@ -1987,22 +2005,29 @@ function noteObPracticeAction(phase) {
 
 function noteObPracticeEdit(event) {
   const input = focusedObPracticeInput();
-  if (!event.isTrusted || !input || !obPracticeAttempt?.start) return;
-  obPracticeAttempt.edited = !!input.value.trim() && input.value !== obPracticeAttempt.initialValue;
+  const live = liveObPracticeAttempts();
+  if (!event.isTrusted || !input || !live.length) return;
+  for (const attempt of live) {
+    attempt.edited = !!input.value.trim() && input.value !== attempt.initialValue;
+  }
   updateObPracticeResult();
 }
 
 function noteObPracticeInsertion(payload) {
-  if (!obPracticeAttempt?.start || payload?.dispatchedAtUnixMs !== obPracticeAttempt.start || !focusedObPracticeInput()) return;
-  obPracticeAttempt.inserted = payload.inserted === true;
+  const attempt = liveObPracticeAttempts().find(({ start }) => start === payload?.dispatchedAtUnixMs);
+  if (!attempt || !focusedObPracticeInput()) return;
+  attempt.inserted = payload.inserted === true;
   updateObPracticeResult();
 }
 
 function updateObPracticeResult() {
   // Native dispatch and the webview's input event can arrive in either order.
-  if (obPracticeAttempt?.inserted === true && obPracticeAttempt.edited) {
+  const passed = liveObPracticeAttempts().find(({ inserted, edited }) => inserted === true && edited);
+  if (passed) {
     obPracticePassed = true;
-    obPracticeAttempt = null;
+    passed.start = null;
+    // Keep showing a hold that is still in progress; anything else is answered.
+    if (!obPracticeAttempt?.start || obPracticeAttempt.inserted !== null) obPracticeAttempt = null;
     renderObFooter();
   }
   renderObPracticeFeedback();
