@@ -41,7 +41,8 @@
       stream?.getTracks().forEach((track) => track.stop());
     }
     // Stop the permission probe before any IPC await. Nothing is encoded or uploaded.
-    return await report(ipc, os, outcome);
+    await report(ipc, os, outcome);
+    return outcome;
   }
 
   window.TypeAloudMicrophone = { open, probe, report };

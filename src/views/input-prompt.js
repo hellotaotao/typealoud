@@ -322,6 +322,7 @@ function normalizeRecordingStartPayload(payload, receivedAtUnixMs = Date.now()) 
     eventDeliveryMs: Number.isFinite(dispatchedAtUnixMs)
       ? nonNegativeMilliseconds(receivedAtUnixMs - dispatchedAtUnixMs)
       : 0,
+    ...(Number.isSafeInteger(dispatchedAtUnixMs) && dispatchedAtUnixMs > 0 ? { dispatchedAtUnixMs } : {}),
   };
 }
 
@@ -1608,7 +1609,10 @@ class VoiceInputPrompt {
             // Native text insertion is irreversible once dispatched. Keep the
             // FIFO lock until its actual reply, even if the session is cancelled;
             // a JS deadline must not permit a second insertion to overtake it.
-            result = await this.typeText(text, { suppressUi: true });
+            result = await this.typeText(text, {
+              suppressUi: true,
+              dispatchedAtUnixMs: session?.dispatchedAtUnixMs,
+            });
             this.reportLifecycle(session, "insert",
               session && this.isSessionCancelled(session) ? "late" :
                 result?.ok || result?.noText ? "complete" : "error",
@@ -2560,6 +2564,7 @@ class VoiceInputPrompt {
     const onsetProbe = createOnsetProbe(16000, captureStartedAt);
     const recordingSession = {
       id: sessionId,
+      dispatchedAtUnixMs: startupTiming.dispatchedAtUnixMs,
       chunks: [],
       mimeType: "audio/wav",
       qwenSession: captureEngine.provider === "local" &&
@@ -2703,9 +2708,19 @@ class VoiceInputPrompt {
     this.clearInsertFailedUi();
     this.retryRecoveryPersistence();
     this.starting = true;
+    // Use the native dispatch timestamp to follow an attempt before it has a
+    // recording session. Keep the trace to phase labels and elapsed time.
+    const startupTrace = { id: startupTiming.dispatchedAtUnixMs };
+    const reportStartup = (phase, event) => {
+      if (this.osName === "windows") {
+        this.reportLifecycle(startupTrace, phase, event, performance.now() - startupStartedAt);
+      }
+    };
+    reportStartup("startup", "start");
     try {
       // Tell the user what is missing before opening the microphone.
       if (!(await this.hasReadyEngine())) {
+        reportStartup("startup", "fallback");
         if (this.engineBlocker === "local-model-missing") this.showLocalModelMissing(this.engineBlockerModel);
         else this.showApiKeyRequired();
         return;
@@ -2749,9 +2764,11 @@ class VoiceInputPrompt {
       // so the OS microphone indicator and Bluetooth call mode last only while
       // the hotkey is held. macOS normally records natively (above) and reaches
       // this path only when native capture could not start.
+      reportStartup("microphone-open", "start");
       const stream = this.osName === "windows"
         ? await window.TypeAloudMicrophone.open(ipc, this.osName, AUDIO_CONSTRAINTS)
         : await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
+      reportStartup("microphone-open", "complete");
       const microphoneReadyAt = performance.now();
 
       if (this.stopRequested) {
@@ -2759,6 +2776,7 @@ class VoiceInputPrompt {
         // bail without clearing older work or hiding recoverable text.
         stream.getTracks().forEach((track) => track.stop());
         this.scheduleHidePrompt(300);
+        reportStartup("startup", "cancel");
         return;
       }
 
@@ -2778,9 +2796,12 @@ class VoiceInputPrompt {
       let audioContextResumeMs = 0;
       if (this.audioContext.state === "suspended") {
         const resumeStartedAt = performance.now();
+        reportStartup("audio-context-resume", "start");
         try {
           await this.audioContext.resume();
+          reportStartup("audio-context-resume", "complete");
         } catch (error) {
+          reportStartup("audio-context-resume", "fallback");
           if (isDev) console.warn("AudioContext resume failed:", error);
         }
         audioContextResumeMs = performance.now() - resumeStartedAt;
@@ -2814,6 +2835,7 @@ class VoiceInputPrompt {
       const sessionId = ++this.recordingSessionId;
       const recordingSession = {
         id: sessionId,
+        dispatchedAtUnixMs: startupTiming.dispatchedAtUnixMs,
         chunks: [],
         mimeType: mimeType,
         qwenSession: captureEngine.provider === "local" &&
@@ -2893,6 +2915,7 @@ class VoiceInputPrompt {
       this.recordingStartedAt = Date.now();
       this.cancelledShortPress = false;
       this.isRecording = true;
+      reportStartup("startup", "complete");
       this.startWaveAnimation();
       this.startRecordingTimer();
 
@@ -2925,6 +2948,7 @@ class VoiceInputPrompt {
         this.stopRecording();
       }
     } catch (error) {
+      reportStartup("startup", "error");
       console.error("Error starting recording:", error);
       if (this.activeRecordingSession) {
         this.cancelRecordingSession(this.activeRecordingSession);
@@ -3604,7 +3628,7 @@ class VoiceInputPrompt {
   }
 
   async typeText(text, options = {}) {
-    const { suppressUi = false, skipFocusCheck = false } = options;
+    const { suppressUi = false, skipFocusCheck = false, dispatchedAtUnixMs } = options;
     if (!hasMeaningfulText(text)) {
       if (!suppressUi) {
         this.statusText.textContent = t("inputPrompt.noSpeech");
@@ -3616,7 +3640,7 @@ class VoiceInputPrompt {
 
     // Send the transcribed text to the active application.
     try {
-      const result = await ipc.invoke("type-text", text, textShape(text), skipFocusCheck);
+      const result = await ipc.invoke("type-text", text, textShape(text), skipFocusCheck, dispatchedAtUnixMs);
 
       // Any backend success means the text was injected directly (there is no
       // clipboard fallback). `method` differs per OS ("cgevent_unicode" on

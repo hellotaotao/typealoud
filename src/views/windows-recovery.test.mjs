@@ -24,13 +24,23 @@ function micHarness(getUserMedia,invoke=async(_command,outcome)=>({status:outcom
 }
 test('Windows probe closes every track before publishing readiness and never transcribes',async()=>{
  const calls=[];const {mic,ipc}=micHarness(async constraints=>{assert.equal(constraints.audio.echoCancellation,false);return{getTracks:()=>[{stop:()=>calls.push('stop')}]};},async(command,outcome)=>{calls.push([command,outcome]);return{status:'granted'};});
- assert.equal((await mic.probe(ipc,'windows')).status,'granted');
+ assert.equal(await mic.probe(ipc,'windows'),'ok');
  assert.deepEqual(calls,['stop',['report-microphone-capture','ok']]);
 });
 test('Windows probe reports permission, absent device and general failures separately',async()=>{
  for(const [name,outcome] of [['NotAllowedError','denied'],['PermissionDeniedError','denied'],['NotFoundError','no-device'],['NotReadableError','error']]){
   const calls=[];const {mic,ipc}=micHarness(async()=>{throw Object.assign(new Error(name),{name});},async(command,value)=>{calls.push([command,value]);return{status:value};});
-  await mic.probe(ipc,'windows');assert.deepEqual(calls,[['report-microphone-capture',outcome]]);
+    assert.equal(await mic.probe(ipc,'windows'),outcome);assert.deepEqual(calls,[['report-microphone-capture',outcome]]);
+ }
+});
+test('macOS and Linux probes return the capture result without changing native permission state',async()=>{
+ for(const os of ['macos','linux']){
+    let stopped=false;
+    const success=micHarness(async()=>({getTracks:()=>[{stop:()=>{stopped=true;}}]}));
+    const failure=micHarness(async()=>{throw new Error('capture unavailable');});
+    const ipc={invoke:()=>assert.fail('only Windows should report the observation over IPC')};
+    assert.equal(await success.mic.probe(ipc,os),'ok');assert.equal(stopped,true);
+    assert.equal(await failure.mic.probe(ipc,os),'error');
  }
 });
 test('capture reporting never changes macOS permission state or blocks capture on IPC failure',async()=>{
@@ -51,7 +61,7 @@ function extractFunction(file,name) {
 }
 test('onboarding preserves unavailable and error states instead of mislabeling denial',async()=>{
  for(const status of ['unknown','granted','denied','unavailable','error']){
-  const c=vm.createContext({obMicState:'unknown',obMicRefreshVersion:0,ipc:{invoke:async()=>({status})},renderObMic(){},renderObFooter(){},renderObFinal(){},obScheduleAdvance(){},console});
+    const c=vm.createContext({obMicState:'unknown',obMicRefreshVersion:0,ipc:{invoke:async()=>({status})},renderObMic(){},renderObFooter(){},renderObFinal(){},console});
   vm.runInContext(extractFunction('./main.js','obRefreshMicState'),c);await c.obRefreshMicState();assert.equal(c.obMicState,status);
  }
 });

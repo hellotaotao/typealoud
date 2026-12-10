@@ -1139,8 +1139,8 @@ body {
   animation: ax-guide-spin 1.6s linear infinite;
 }
 
-/* Shortcut picker (onboarding shortcut page and Settings): choice cards
-   above a tester whose keycaps light up while the keys are down. */
+/* Choice cards for Settings, onboarding and the one-time shortcut prompt.
+  Only the last has the tester whose keycaps light up while the keys are down. */
 .shortcut-picker {
   display: flex;
   flex-direction: column;
@@ -1512,6 +1512,12 @@ body {
 }
 
 /* Page 6: practice box */
+[data-ob-step="practice"] .ob-hero-icon {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 14px;
+}
+
 .ob-ready-summary {
   display: flex;
   flex-wrap: wrap;
@@ -1532,8 +1538,8 @@ body {
   background: var(--accent-soft-bg);
   border: 1.5px dashed var(--input-border-focus);
   border-radius: 16px;
-  padding: 26px 24px;
-  margin: 32px 0 22px;
+  padding: 18px 20px;
+  margin: 18px 0 8px;
 }
 
 .ob-try-input {
@@ -1659,7 +1665,8 @@ body {
   margin-right: 6px;
 }
 
-.onboard-footer .ob-step-skip:hover {
+.onboard-footer .ob-step-skip:hover,
+.onboard-footer .ob-step-skip:focus-visible {
   opacity: 1;
   color: var(--text-muted);
 }
@@ -2191,7 +2198,8 @@ body {
 .ob-key-input { min-width: 0; }
 .ob-download-footer { flex: none; font-size: 12px; padding-top: 8px; }
 .ob-download-footer .link-btn { font-size: inherit; text-align: left; padding: 3px 0; }
-.ob-try-feedback { font-size: 13px; line-height: 1.5; margin: 10px 0; color: var(--text-muted); }
+.ob-try-feedback-slot { font-size: 13px; line-height: 1.5; min-block-size: 3em; }
+.ob-try-feedback { color: var(--text-muted); }
 .ob-try-feedback.ok { color: var(--pill-ok-text); }
 .ob-history-hint { font-size: 12px; padding: 8px 0; text-align: left; white-space: normal; }
 .onboarding-resume { max-width: 760px; margin: 0 auto 16px; }
@@ -2208,11 +2216,9 @@ body {
   .onboard-footer .link-btn { padding: 9px; }
   .onboard-footer .btn { padding: 10px 18px; }
   .onboard-footer .ob-step-skip { max-width: 140px; font-size: 11px; }
-  .ob-try-box { padding: 16px; margin-top: 16px; }
-  [data-ob-step="practice"] .ob-hero-icon { width: 48px; height: 48px; margin-bottom: 14px; }
+  .ob-try-box { padding: 16px; margin-top: 8px; }
   .ob-ready-summary { margin-top: 10px; }
-  [data-ob-step="practice"] .ob-try-box { margin-top: 8px; margin-bottom: 12px; }
-  .ob-try-feedback { font-size: 12px; margin: 6px 0; }
+  .ob-try-feedback-slot { font-size: 12px; }
   .ob-history-hint { padding-block: 6px; }
   .ob-checklist { margin-top: 16px; gap: 6px; }
   .ob-check-row { padding: 10px 12px; font-size: 12px; }

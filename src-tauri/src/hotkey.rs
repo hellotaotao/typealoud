@@ -12,6 +12,9 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(target_os = "windows"))]
 use tauri::LogicalPosition;
 
+#[cfg(windows)]
+mod windows_listener;
+
 // Recording starts the instant the modifier combo is down — there is no startup
 // gate. A press shorter than this is treated as a mis-trigger and discarded
 // (see handle_event Release / NonModifierPress). Anchored on the key-down time,
@@ -230,9 +233,11 @@ pub enum HotkeyMsg {
   /// The frontend ended a locked recording on its own (startup failure,
   /// interrupted capture), so the next press must start, not stop.
   ReleaseLock(u64),
-  /// The shortcut tester (onboarding, Settings) is open: while the main window
+  /// The shortcut tester (shortcut prompt, Settings) is open: while the main window
   /// has focus, presses are reported to it instead of recording.
   SetProbe(bool),
+  #[cfg(windows)]
+  PracticeKeyDown,
 }
 
 #[derive(Clone)]
@@ -251,6 +256,11 @@ impl HotkeyHandle {
 
   pub fn set_probe(&self, enabled: bool) {
     let _ = self.tx.send(HotkeyMsg::SetProbe(enabled));
+  }
+
+  #[cfg(windows)]
+  pub fn practice_key_down(&self) {
+    let _ = self.tx.send(HotkeyMsg::PracticeKeyDown);
   }
 }
 
@@ -369,6 +379,38 @@ impl HotkeyState {
 
   fn combo_keys_up(&self) -> bool {
     self.modifiers.shortcut_keys_up(&self.record_shortcut)
+  }
+
+  fn start_hold(&mut self, now: Instant) {
+    self.is_recording = true;
+    self.record_started_at = Some(now);
+    self.stop_deadline = None;
+    self.pending.push(Action::Start);
+  }
+
+  // A trusted keydown in the Windows practice field is independent evidence
+  // of the gesture. Only this path can use the physical snapshot to start;
+  // the periodic repair remains release-only for every global shortcut.
+  #[cfg(windows)]
+  fn recover_practice_press(&mut self, actual: ModifierState, now: Instant, probe_session: bool) -> bool {
+    if !actual.matches(&self.record_shortcut) {
+      return false;
+    }
+    if self.is_recording {
+      // If a stale tester flag saw this same press first, promote its still
+      // held gesture. The tester has not dispatched any real recording yet.
+      if probe_session && self.combo_held() && self.tap_deadline.is_none() && self.lock.is_none() {
+        self.pending.push(Action::Start);
+        return true;
+      }
+      return false;
+    }
+    if self.combo_held() { return false; }
+    self.modifiers = actual;
+    self.last_key_event_at = Some(now);
+    self.resync_suspects.clear();
+    self.start_hold(now);
+    true
   }
 
   /// Some modifier is believed down. Only then can a missed key-up leave one
@@ -490,10 +532,7 @@ impl HotkeyState {
         // Combo just completed: start recording immediately — no startup gate.
         // Mis-triggers are handled after the fact (short release / combo key).
         if !self.is_recording && self.combo_held() {
-          self.is_recording = true;
-          self.record_started_at = Some(now);
-          self.stop_deadline = None;
-          self.pending.push(Action::Start);
+          self.start_hold(now);
         }
       }
       KeyEvent::Release(key) => {
@@ -663,7 +702,19 @@ fn spawn_os_listener(handle: HotkeyHandle) {
     .expect("failed to spawn hotkey listener thread");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn spawn_os_listener(handle: HotkeyHandle) {
+  thread::Builder::new()
+    .name("hotkey-win32".into())
+    .spawn(move || {
+      if let Err(error) = windows_listener::listen(handle.tx) {
+        log::error!("global Windows hotkey listener exited: {error}");
+      }
+    })
+    .expect("failed to spawn hotkey listener thread");
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn spawn_os_listener(handle: HotkeyHandle) {
   thread::Builder::new()
     .name("hotkey-rdev".into())
@@ -916,6 +967,8 @@ fn run_state_thread(app: AppHandle, rx: Receiver<HotkeyMsg>, initial_shortcut: S
   let mut probe = false;
   let mut probe_session = false;
   let mut probe_last: Option<ProbeEvent> = None;
+  #[cfg(windows)]
+  let mut route_trace = WindowsRouteTrace::default();
 
   loop {
     let timeout = state
@@ -932,6 +985,10 @@ fn run_state_thread(app: AppHandle, rx: Receiver<HotkeyMsg>, initial_shortcut: S
       None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
     };
     let now = Instant::now();
+    #[cfg(not(windows))]
+    let practice_backup = false;
+    #[cfg(windows)]
+    let mut practice_backup = false;
 
     match message {
       Ok(HotkeyMsg::KeyEvent(KeyEvent::Press(Key::Escape), _)) if !state.is_recording && is_input_prompt_visible(&app) => {
@@ -970,6 +1027,12 @@ fn run_state_thread(app: AppHandle, rx: Receiver<HotkeyMsg>, initial_shortcut: S
           state.reset_recording();
         }
       }
+      #[cfg(windows)]
+      Ok(HotkeyMsg::PracticeKeyDown) => {
+        if windows_main_is_foreground(&app) {
+          practice_backup = state.recover_practice_press(windows_modifier_state(), now, probe_session);
+        }
+      }
       Err(mpsc::RecvTimeoutError::Timeout) => {}
       Err(mpsc::RecvTimeoutError::Disconnected) => return,
     }
@@ -990,7 +1053,11 @@ fn run_state_thread(app: AppHandle, rx: Receiver<HotkeyMsg>, initial_shortcut: S
     state.handle_tick(now);
     for action in state.drain_actions() {
       if action == Action::Start {
-        probe_session = probe && main_window_focused(&app);
+        probe_session = !practice_backup && probe && main_window_focused(&app);
+      }
+      #[cfg(windows)]
+      if env!("TYPEALOUD_BUILD_CHANNEL") == "dev" {
+        route_trace.observe(action, probe_session, practice_backup);
       }
       if probe_session {
         let event = ProbeEvent { action: Some(probe_action_label(action)), ..probe_keys(&state) };
@@ -1004,6 +1071,40 @@ fn run_state_thread(app: AppHandle, rx: Receiver<HotkeyMsg>, initial_shortcut: S
         log::info!(target: "typealoud_lifecycle", "{line}");
       }
       dispatch_action(&app, action);
+    }
+  }
+}
+
+#[cfg(windows)]
+fn windows_main_is_foreground(app: &AppHandle) -> bool {
+  use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+  app.get_webview_window("main").and_then(|window| window.hwnd().ok())
+    .is_some_and(|hwnd| hwnd.0 == unsafe { GetForegroundWindow() })
+}
+
+// Local-build diagnostics for the app-focused WebView2 path. Record only
+// completed gesture decisions, never keys, window titles, HWNDs or processes.
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowsRouteTrace {
+  origin: Option<&'static str>,
+}
+
+#[cfg(windows)]
+impl WindowsRouteTrace {
+  fn observe(&mut self, action: Action, probe: bool, practice_backup: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    if action == Action::Start {
+      let mut foreground_pid = 0;
+      unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground_pid); }
+      self.origin = Some(if foreground_pid == std::process::id() { "typealoud" } else { "other" });
+    }
+    if let Some(origin) = self.origin {
+      let route = if probe { "tester" } else { "dictation" };
+      log::info!(target: "typealoud_lifecycle", "hotkey-route action={} origin={origin} route={route} practice_backup={practice_backup}", probe_action_label(action));
+    }
+    if matches!(action, Action::Stop | Action::Tap | Action::Cancel) {
+      self.origin = None;
     }
   }
 }
@@ -1192,7 +1293,9 @@ fn dispatch_action(app: &AppHandle, action: Action) {
         native_ms: native_elapsed.as_millis().try_into().unwrap_or(u64::MAX),
       };
       let emit_started = Instant::now();
-      let _ = app.emit("start-recording", payload);
+      if let Err(error) = app.emit("start-recording", payload) {
+        log::warn!("hotkey: could not emit start-recording: {error}");
+      }
       let emit_elapsed = emit_started.elapsed();
       let total_elapsed = startup_started.elapsed();
       if total_elapsed >= SLOW_NATIVE_STARTUP {
@@ -1443,6 +1546,66 @@ mod tests {
 
   fn fresh_state() -> HotkeyState {
     HotkeyState::new(Shortcut::parse(DEFAULT_RECORD_SHORTCUT).unwrap())
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn practice_can_recover_a_missing_hook_edge_without_duplicate_start() {
+    let now = Instant::now();
+    let mut state = HotkeyState::new(Shortcut::parse("Ctrl+Meta").unwrap());
+    state.handle_event(KeyEvent::Press(Key::ControlLeft), now);
+    let mut physical = ModifierState::default();
+    physical.press(Key::ControlLeft);
+    assert!(!state.recover_practice_press(physical, now, false));
+    physical.press(Key::MetaLeft);
+    physical.press(Key::Alt);
+    assert!(!state.recover_practice_press(physical, now, false));
+    physical.release(Key::Alt);
+    assert!(state.recover_practice_press(physical, now, false));
+    assert!(!state.recover_practice_press(physical, now, false));
+    state.handle_event(KeyEvent::Press(Key::MetaLeft), now);
+    assert_eq!(state.drain_actions(), vec![Action::Start]);
+
+    let up = now + Duration::from_secs(1);
+    state.handle_event(KeyEvent::Release(Key::MetaLeft), up);
+    state.handle_event(KeyEvent::Release(Key::ControlLeft), up);
+    state.handle_tick(up + STOP_DEBOUNCE);
+    assert_eq!(state.drain_actions(), vec![Action::Stop]);
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn practice_hold_stops_even_if_the_hook_misses_all_modifier_edges() {
+    let now = Instant::now();
+    let mut state = HotkeyState::new(Shortcut::parse("RightCtrl").unwrap());
+    let mut physical = ModifierState::default();
+    physical.press(Key::ControlRight);
+    assert!(state.recover_practice_press(physical, now, false));
+    assert_eq!(state.drain_actions(), vec![Action::Start]);
+
+    let up = now + Duration::from_secs(1);
+    physical.release(Key::ControlRight);
+    assert!(state.resync_released(physical, up).is_empty());
+    let confirmed = up + KEY_STATE_POLL;
+    assert_eq!(state.resync_released(physical, confirmed), vec![Key::ControlRight]);
+    state.handle_tick(confirmed + STOP_DEBOUNCE);
+    assert_eq!(state.drain_actions(), vec![Action::Stop]);
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn practice_promotes_a_held_probe_but_not_an_existing_dictation() {
+    let now = Instant::now();
+    let mut state = HotkeyState::new(Shortcut::parse("RightCtrl").unwrap());
+    state.handle_event(KeyEvent::Press(Key::ControlRight), now);
+    assert_eq!(state.drain_actions(), vec![Action::Start]);
+    let physical = state.modifiers;
+    assert!(!state.recover_practice_press(physical, now, false));
+    assert!(state.drain_actions().is_empty());
+    assert!(state.recover_practice_press(physical, now, true));
+    assert_eq!(state.drain_actions(), vec![Action::Start]);
+    assert!(!state.recover_practice_press(physical, now, false));
+    assert!(state.drain_actions().is_empty());
   }
 
   #[test]

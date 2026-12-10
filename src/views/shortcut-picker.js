@@ -1,6 +1,6 @@
 // Record-shortcut choices, keycap labels and the live shortcut tester, shared
-// by the onboarding wizard, Settings (main window) and the recording prompt's
-// hint. Plain script: exposes window.TypeAloudShortcuts.
+// by the onboarding wizard, Settings, the one-time shortcut prompt and the
+// recording hint. Plain script: exposes window.TypeAloudShortcuts.
 (() => {
   // Per platform, the first entry is the new-install default (settings.rs
   // new_install_shortcut). `more` entries sit behind "More combinations".
@@ -92,7 +92,7 @@
   }
 
   // What the tester says after each probe event. `passed` turns true once the
-  // whole shortcut was seen held, which is all the wizard needs to go on.
+  // whole shortcut was seen held.
   function nextTestState(state, probe) {
     const next = { ...state, held: !!probe?.held, down: probe?.down || [] };
     switch (probe?.action) {
@@ -124,9 +124,9 @@
     return keys.length === 1 && keys[0].right;
   }
 
-  // A list of shortcut cards with a tester under it. The owner saves the
+  // A list of shortcut cards with an optional tester. The owner saves the
   // choice (`onSelect`, which resolves to the stored value) and forwards the
-  // backend's `hotkey-probe` events while the tester is the visible one.
+  // backend's `hotkey-probe` events while its tester is visible, if it has one.
   // `usualValue` (optional) marks the key the user had before this picker
   // opened and keeps its card in view, so switching back is one click.
   // `confirmOneSided`: a one-sided key picked here is kept only once it has
@@ -134,7 +134,7 @@
   // dictation). Otherwise, after CONFIRM_ONE_SIDED_MS or on `settle()`, the
   // previous key comes back, so a keyboard that can't tell the sides apart
   // never leaves the user with no working shortcut.
-  function createPicker({ os, translate, onSelect, usualValue = "", confirmOneSided = false }) {
+  function createPicker({ os, translate, onSelect, usualValue = "", confirmOneSided = false, showTester = true }) {
     const platform = normalizeOs(os);
     const root = document.createElement("div");
     root.className = "shortcut-picker";
@@ -155,7 +155,8 @@
     status.className = "shortcut-test-status";
     status.setAttribute("aria-live", "polite");
     tester.append(caps, status);
-    root.append(list, moreToggle, more, tester);
+    root.append(list, moreToggle, more);
+    if (showTester) root.appendChild(tester);
 
     let current = "";
     let saving = false;
@@ -195,6 +196,7 @@
     }
 
     function resetTest() {
+      if (!showTester) return;
       test = { phase: "idle", passed: false, held: false, down: [], idleHint: false };
       if (idleTimer) window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => {
@@ -268,6 +270,7 @@
     }
 
     function renderTester() {
+      if (!showTester) return;
       const downKeys = new Set(test.down);
       caps.replaceChildren(...parseKeys(current).map(({ key, right }) => {
         const kbd = document.createElement("span");
@@ -360,9 +363,6 @@
       },
       get unconfirmed() {
         return fallback !== null;
-      },
-      get passed() {
-        return test.passed;
       },
     };
   }

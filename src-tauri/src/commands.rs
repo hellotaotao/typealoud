@@ -90,6 +90,9 @@ fn sanitize_audio_probe_detail(detail: &str) -> String {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TranscriptionPhase {
+  Startup,
+  MicrophoneOpen,
+  AudioContextResume,
   Capture,
   RecorderStop,
   Finalize,
@@ -104,6 +107,9 @@ pub enum TranscriptionPhase {
 impl TranscriptionPhase {
   fn as_str(&self) -> &'static str {
     match self {
+      Self::Startup => "startup",
+      Self::MicrophoneOpen => "microphone-open",
+      Self::AudioContextResume => "audio-context-resume",
       Self::Capture => "capture",
       Self::RecorderStop => "recorder-stop",
       Self::Finalize => "finalize",
@@ -478,6 +484,16 @@ pub fn report_transcription_lifecycle(
     return Err("transcription lifecycle reports are only accepted from input-prompt".into());
   }
   let level = if report.event.is_warning() { log::Level::Warn } else { log::Level::Info };
+  if matches!(report.phase, TranscriptionPhase::Startup | TranscriptionPhase::MicrophoneOpen | TranscriptionPhase::AudioContextResume) {
+    if cfg!(windows) && env!("TYPEALOUD_BUILD_CHANNEL") == "dev" {
+      log::log!(
+        target: "typealoud_lifecycle", level,
+        "recording-startup-stage attempt={} phase={} event={} elapsed_ms={}",
+        report.session_id, report.phase.as_str(), report.event.as_str(), report.elapsed_ms,
+      );
+    }
+    return Ok(());
+  }
   log::log!(
     target: "typealoud_lifecycle",
     level,
@@ -704,6 +720,18 @@ pub fn set_hotkey_probe(enabled: bool, state: State<'_, AppState>) {
   if let Some(handle) = state.hotkey.lock().unwrap().as_ref() {
     handle.set_probe(enabled);
   }
+}
+
+#[tauri::command]
+pub fn practice_key_down(window: tauri::WebviewWindow, state: State<'_, AppState>) {
+  #[cfg(windows)]
+  if window.label() == "main" {
+    if let Some(handle) = state.hotkey.lock().unwrap().as_ref() {
+      handle.practice_key_down();
+    }
+  }
+  #[cfg(not(windows))]
+  let _ = (window, state);
 }
 
 // The switch on the onboarding privacy page. Settings saves the same field
@@ -1700,12 +1728,14 @@ fn text_shape(text: &str) -> String {
 
 #[tauri::command]
 pub async fn type_text(
+  app: AppHandle,
   _state: State<'_, AppState>,
   text: String,
   shape: Option<String>,
   // The user picked the target themselves (the failure card's tap re-insert),
   // so the platform's guess about the focused element must not overrule them.
   skip_focus_check: Option<bool>,
+  dispatched_at_unix_ms: Option<u64>,
 ) -> Result<TypeTextResponse, String> {
   // The shape comparison exists to pin IPC-leg text corruption — only an
   // actual mismatch deserves warn (and thus the shipped log file, which
@@ -1746,8 +1776,17 @@ pub async fn type_text(
     }
   };
 
-  if matches!(outcome, InsertResult::Inserted { .. }) {
+  let inserted = matches!(outcome, InsertResult::Inserted { .. });
+  if inserted {
     crate::usage::record_inserted_chars(inserted_chars);
+  }
+  // The practice page pairs this result with an actual edit in its focused
+  // field. Native injection can succeed even when a target ignores the events.
+  if let Some(start) = dispatched_at_unix_ms {
+    let _ = app.emit_to("main", "dictation-insertion", serde_json::json!({
+      "dispatchedAtUnixMs": start,
+      "inserted": inserted,
+    }));
   }
 
   // No clipboard fallback by design: every transcription is already saved to

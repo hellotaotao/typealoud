@@ -322,6 +322,7 @@ pub fn run() {
       commands::set_polish_enabled,
       commands::set_record_shortcut,
       commands::set_hotkey_probe,
+      commands::practice_key_down,
       commands::dismiss_shortcut_prompt,
       commands::set_gpu_device,
       commands::record_onboarding_step,

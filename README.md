@@ -8,7 +8,7 @@ Free, open-source dictation for Mac and Windows. Hold a key, speak, and the text
 
 ## Features
 
-- **Hold-to-Record Hotkey**: Hold the dictation key to start recording, release to stop and transcribe. Double-tap it to record hands-free; press it once more to finish. New installs use the right Command key on macOS and Ctrl+Win on Windows; the first-use guide and Settings let you pick another and try it on the spot
+- **Hold-to-Record Hotkey**: Hold the dictation key to start recording, release to stop and transcribe. Double-tap it to record hands-free; press it once more to finish. New installs use the right Command key on macOS and Ctrl+Win on Windows. Choose another shortcut in Settings, or practice real dictation in the first-use guide
 - **Real-time Audio Visualization**: Waveform animation while recording
 - **Local-first AI Transcription**: Qwen3-ASR runs on-device for batch quality (0.6B by default, 1.7B as a larger option); Nemotron 3.5 adds live local transcription on Apple Silicon and Windows x64. OpenRouter (Qwen3-ASR or Microsoft MAI) and OpenAI remain optional cloud choices
 - **Auto-typing**: Inserts transcribed text into the active application (macOS and Windows; Linux experimental, untested)
@@ -111,7 +111,7 @@ Project direction: [Product pathway](docs/PRODUCT_PATHWAY.md) · [Reliability ac
 
 ## 功能特性
 
-- **按住录音快捷键**:按住说话键开始录音,松开即停止并转写;双击可免按住录音,再按一下结束。新安装时 macOS 默认右 Command,Windows 默认 Ctrl+Win;首次引导和设置里可以换成别的键并当场试按
+- **按住录音快捷键**:按住说话键开始录音,松开即停止并转写;双击可免按住录音,再按一下结束。新安装时 macOS 默认右 Command,Windows 默认 Ctrl+Win。可在设置里更换快捷键，也可在首次引导中练习实际听写
 - **实时音频可视化**:录音时显示波形动画
 - **本地优先 AI 转写**:Qwen3-ASR 在本机提供高质量批量转写(默认 0.6B,也可选更大的 1.7B);Nemotron 3.5 在 Apple Silicon 和 Windows x64 上提供本地实时转写。OpenRouter(千问或微软 MAI)和 OpenAI 作为可选云端方案
 - **自动输入**:将转写结果插入到当前活动应用(macOS;Windows/Linux 为实验性支持,未经真机验证)

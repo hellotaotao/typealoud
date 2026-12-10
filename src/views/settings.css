@@ -610,6 +610,31 @@
   margin-bottom: 10px;
 }
 
+/* Keep the keycaps and notes visible without the separate test panel. */
+#shortcutPicker .shortcut-picker {
+  margin-top: 0;
+  gap: 6px;
+}
+
+#shortcutPicker .shortcut-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 8px;
+}
+
+#shortcutPicker .shortcut-option {
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+
+#shortcutPicker .shortcut-option-note {
+  line-height: 1.35;
+}
+
+#shortcutPicker .shortcut-more-toggle {
+  padding-block: 3px;
+}
+
 /* The select is the accessible fallback, not the visible control. Off-screen
    rather than display:none so it keeps taking focus and announcing changes. */
 #settings-page .setting-control-fallback {

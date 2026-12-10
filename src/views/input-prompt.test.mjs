@@ -350,6 +350,7 @@ test("start event timing includes native work and renderer delivery delay", () =
     {
       nativeMs: 80,
       eventDeliveryMs: 300,
+      dispatchedAtUnixMs: 1000,
     }
   );
   assert.deepEqual(
@@ -441,6 +442,30 @@ test("recording startup reports native, delivery, microphone, and first-paint ti
     },
   ]]);
   assert.equal(prompt.cancelInProgress, false);
+});
+
+test("Windows startup reports the stage even when opening the mic never finishes", async () => {
+  const stages = [];
+  let finishMicrophone;
+  const VoiceInputPrompt = loadVoiceInputPrompt({
+    window: { TypeAloudMicrophone: { open: () => new Promise(resolve => { finishMicrophone = resolve; }) } },
+  });
+  let stopped = false;
+  const prompt = createBarePrompt(VoiceInputPrompt, {
+    osName: "windows",
+    clearHidePromptTimer() {}, clearActualHideTimer() {}, clearInsertFailedUi() {},
+    clearTranscriptionPreview() {}, scheduleHidePrompt() {},
+    hasReadyEngine: async () => true,
+    reportLifecycle(startup, phase, event) { stages.push([startup.id, phase, event]); },
+  });
+  const starting = prompt.startRecording({ dispatchedAtUnixMs: 12345 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(stages, [[12345, "startup", "start"], [12345, "microphone-open", "start"]]);
+  prompt.stopRequested = true;
+  finishMicrophone({ getTracks: () => [{ stop: () => { stopped = true; } }] });
+  await starting;
+  assert.equal(stopped, true);
+  assert.deepEqual(stages.slice(2), [[12345, "microphone-open", "complete"], [12345, "startup", "cancel"]]);
 });
 
 test("macOS records through native PCM without opening WebKit capture", async () => {
@@ -1936,6 +1961,7 @@ async function createLifecycleHarness(options = {}) {
   const VoiceInputPrompt = loadVoiceInputPrompt({
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
+    on: options.on,
     captureLifecycle: options.captureLifecycle,
     captureAudioProbe: options.captureAudioProbe,
     performance: options.performance,
@@ -1988,10 +2014,83 @@ async function createLifecycleHarness(options = {}) {
     showInsertFailed(text) { recovered.push(text); this._failedText = text; },
     hidePrompt() { hides++; },
   });
-  await prompt.startRecording();
+  if (options.emit) {
+    if (options.useInsertionIpc) delete prompt.typeText;
+    prompt.setupEventListeners();
+    await options.emit("start-recording", options.startPayload);
+  } else {
+    await prompt.startRecording();
+  }
   return { prompt, session: prompt.activeRecordingSession, recorder: prompt.mediaRecorder,
     calls, inserted, recovered, streams, timers, get hides() { return hides; } };
 }
+
+test("two holds append to the same focused practice field and keep Finish unlocked", async () => {
+  const listeners = new Map();
+  const on = (name, cb) => listeners.set(name, [...(listeners.get(name) || []), cb]);
+  const emit = (name, payload) => Promise.all((listeners.get(name) || []).map(cb => cb(null, payload)));
+  const inputListeners = new Map();
+  const input = { value: "", addEventListener: (name, cb) => inputListeners.set(name, cb) };
+  const next = { addEventListener() {} };
+  const nodes = { onboarding: { hidden: false }, obTryInput: input, obTryBox: { hidden: false }, obNextBtn: next };
+  const document = {
+    readyState: "loading", documentElement: { setAttribute() {} }, addEventListener() {},
+    getElementById: id => nodes[id], activeElement: input, hasFocus: () => true,
+  };
+  const main = vm.createContext({ document, window: {
+    __TYPEALOUD_IPC__: { on }, TypeAloudI18n: { t: key => key }, addEventListener() {},
+  } });
+  const mainEntry = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  vm.runInContext(`${mainEntry}\nobCurrent = 'practice'; bindEvents(); renderObFooter();`, main);
+  assert.equal(next.disabled, true);
+
+  const dispatch = Date.now();
+  const texts = ["这是一句练习听写。", "我可以继续说第二句。"];
+  let insertions = 0;
+  const h = await createLifecycleHarness({ on, emit, useInsertionIpc: true,
+    startPayload: { dispatchedAtUnixMs: dispatch, nativeMs: 1 },
+    async invoke(command, ...args) {
+      if (command === "transcribe-audio") {
+        assert.ok(args[0].byteLength > 44, "the release submits a WAV with PCM");
+        assert.equal(args[1], "audio/wav");
+        return texts[insertions];
+      }
+      if (command === "record-assembled-transcription") return args[0];
+      if (command !== "type-text") return null;
+      assert.equal(args[0], texts[insertions]);
+      assert.equal(args[3], dispatch + insertions);
+      assert.equal(next.disabled, insertions === 0, "the first pass stays unlocked on later attempts");
+      // Substitute only the OS text delivery: produce the receipt and the
+      // WebView's trusted input event, through the actual onboarding handlers.
+      await emit("dictation-insertion", { inserted: true, dispatchedAtUnixMs: args[3] });
+      assert.equal(next.disabled, insertions === 0, "a receipt alone isn't a field edit");
+      input.value += texts[insertions++];
+      inputListeners.get("input")({ isTrusted: true });
+      return { success: true, method: "enigo_text" };
+    },
+  });
+  assert.equal(h.prompt.isRecording, true);
+  assert.equal(input.value, "", "nothing is inserted while held");
+  await emit("stop-recording");
+  await settlePromises();
+  assert.equal(h.prompt.isRecording, false);
+  assert.equal(h.streams[0].stops, 1);
+  assert.equal(insertions, 1);
+  assert.equal(input.value, texts[0]);
+  assert.equal(next.disabled, false);
+
+  await emit("start-recording", { dispatchedAtUnixMs: dispatch + 1, nativeMs: 1 });
+  assert.equal(h.prompt.isRecording, true, "the second hold opens a new capture");
+  assert.equal(input.value, texts[0]);
+  assert.equal(next.disabled, false);
+  await emit("stop-recording");
+  await settlePromises();
+  assert.equal(h.prompt.isRecording, false);
+  assert.deepEqual(h.streams.map(stream => stream.stops), [1, 1]);
+  assert.equal(insertions, 2);
+  assert.equal(input.value, texts.join(""));
+  assert.equal(next.disabled, false);
+});
 
 test("letters spanning chunks reach final formatting once and insert its returned text", async () => {
   const h = await createLifecycleHarness({ invoke(command, ...args) {
@@ -3576,6 +3675,18 @@ test("only the tap re-insertion asks the backend to skip the focus check", async
     h.calls.filter(([command]) => command === "type-text").map(([, text, , skip]) => [text, skip]),
     [["text the focus check would block", true], ["ordinary dictation", false]]
   );
+});
+
+test("only real queued dictation passes its hotkey start time to native insertion", async () => {
+  const h = await createLifecycleHarness();
+  h.prompt.activeRecordingSession.dispatchedAtUnixMs = 1234;
+  h.prompt.typeText = Object.getPrototypeOf(h.prompt).typeText;
+  h.prompt.stopRecording();
+  await settlePromises();
+  const [,text,,skip,start] = h.calls.find(([command]) => command === "type-text");
+  assert.equal(text,"final 0");
+  assert.equal(skip,false);
+  assert.equal(start,1234);
 });
 
 test("a tap whose insertion fails again brings the same card back", async () => {

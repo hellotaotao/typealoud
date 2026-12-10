@@ -66,3 +66,102 @@ test("only a single right-hand key needs to be seen working before it is kept", 
   assert.equal(isOneSided("Ctrl+Shift"), false);
   assert.equal(isOneSided(""), false);
 });
+
+function settingsShortcutHarness(shortcut) {
+  const source = readFileSync(new URL("./settings.js", import.meta.url), "utf8");
+  const functions = ["setupShortcutSync", "renderRecordShortcut", "saveRecordShortcut", "queueSettingsOperation"];
+  function node() {
+    const classes = new Set();
+    const listeners = new Map();
+    return {
+      dataset: {}, attrs: {}, children: [], className: "",
+      classList: { toggle: (name, on) => on ? classes.add(name) : classes.delete(name) },
+      setAttribute(name, value) { this.attrs[name] = value; },
+      replaceChildren(...children) { this.children = children; },
+      append(...children) { this.children.push(...children); },
+      appendChild(child) { this.append(child); },
+      addEventListener(name, handler) { listeners.set(name, handler); },
+      click() { if (!this.disabled) listeners.get("click")?.(); },
+      querySelectorAll(selector) {
+        return this.children.flatMap((child) => [
+          ...(child.className.split(" ").includes(selector.slice(1)) ? [child] : []),
+          ...child.querySelectorAll(selector),
+        ]);
+      },
+    };
+  }
+  const host = node();
+  const calls = [], statuses = [], timers = [], events = new Map();
+  const sandbox = vm.createContext({
+    currentSettings: { os: "windows", shortcut },
+    shortcutPicker: null,
+    shortcutSyncBound: false,
+    window: { setTimeout: (...args) => timers.push(args), clearTimeout() {} },
+    document: { getElementById: (id) => id === "shortcutPicker" ? host : null, createElement: node },
+    translate,
+    saveSettings() {},
+    showSaveStatus: (...args) => statuses.push(args),
+    console: { error() {} },
+    ipc: {
+      on: (name, handler) => events.set(name, handler),
+      invoke: async (...args) => {
+        calls.push(args);
+        if (args[1] === "Ctrl+Alt") throw new Error("save failed");
+        return args[1];
+      },
+    },
+  });
+  vm.runInContext(readFileSync(new URL("./shortcut-picker.js", import.meta.url), "utf8"), sandbox);
+  for (const name of functions) {
+    const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+    assert.ok(match, `${name} must exist`);
+    vm.runInContext(match[0], sandbox);
+  }
+  sandbox.renderRecordShortcut();
+  return { sandbox, host, calls, statuses, events, timers,
+    card: (value) => host.querySelectorAll(".shortcut-option").find((button) => button.dataset.value === value) };
+}
+
+test("Settings shows selectable keycaps and more combinations without a tester", () => {
+  const html = readFileSync(new URL("./main.html", import.meta.url), "utf8");
+  assert.match(html, /id="shortcutPicker"[^>]*aria-labelledby="recordShortcutTitle"/);
+  assert.doesNotMatch(html, /id="recordShortcutSelect"/);
+  const { sandbox, host, card, events, timers } = settingsShortcutHarness("Ctrl+Shift+Alt");
+  sandbox.setupShortcutSync();
+  assert.equal(host.querySelectorAll(".shortcut-tester").length, 0);
+  assert.equal(card("Ctrl+Shift+Alt").attrs["aria-checked"], "true");
+  assert.deepEqual(card("Ctrl+Meta").querySelectorAll(".kbd").map((key) => key.textContent), ["Ctrl", "Win"]);
+  assert.equal(card("Ctrl+Meta").querySelectorAll(".shortcut-option-tag")[0].textContent, "shortcut.recommended");
+  const [more] = host.querySelectorAll(".shortcut-options-more");
+  assert.equal(more.hidden, true);
+  host.querySelectorAll(".shortcut-more-toggle")[0].click();
+  assert.equal(more.hidden, false);
+  assert.equal(more.children[0], card("Ctrl+Alt"));
+  assert.deepEqual([...events.keys()], ["shortcut-updated"]);
+  events.get("shortcut-updated")(null, { recordShortcut: "Ctrl+Shift" });
+  assert.equal(card("Ctrl+Shift").attrs["aria-checked"], "true");
+  assert.equal(card("Ctrl+Shift").querySelectorAll(".shortcut-option-note")[0].textContent, "shortcut.notes.ctrlShiftWindows");
+  assert.deepEqual(timers, []);
+});
+
+test("Settings saves a clicked card, with no right-hand confirmation or rollback timer", async () => {
+  const { sandbox, host, card, calls, statuses, timers } = settingsShortcutHarness("Ctrl+Meta");
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  let finishPreviousSave;
+  sandbox.saveSettings.pending = new Promise((resolve) => { finishPreviousSave = resolve; });
+  card("RightCtrl").click();
+  assert.equal(card("RightCtrl").disabled, true);
+  assert.deepEqual(calls, []);
+  finishPreviousSave();
+  await settle();
+  assert.equal(card("RightCtrl").attrs["aria-checked"], "true");
+  assert.equal(card("RightCtrl").disabled, false);
+  host.querySelectorAll(".shortcut-more-toggle")[0].click();
+  card("Ctrl+Alt").click();
+  await settle();
+  assert.equal(card("RightCtrl").attrs["aria-checked"], "true", "a failed save leaves the stored card selected");
+  assert.equal(card("Ctrl+Alt").disabled, false);
+  assert.deepEqual(calls, [["set-record-shortcut", "RightCtrl"], ["set-record-shortcut", "Ctrl+Alt"]]);
+  assert.deepEqual(statuses, [["ok", "settings.saved"], ["error", "settings.saveError"]]);
+  assert.deepEqual(timers, []);
+});

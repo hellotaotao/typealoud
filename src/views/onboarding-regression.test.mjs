@@ -56,18 +56,75 @@ test("opening Settings pauses the wizard and resume preserves its named step", a
   assert.equal(context.obPaused,false);
 });
 
-test("unknown microphone does not block practice, while denial and permission prompt do", () => {
-  const context=vm.createContext({obMicState:"unknown",obAxGranted:true,obEngineState:()=>({selected:true,ready:true})});
-  vm.runInContext(extract("obStepSatisfied"),context);
-  assert.equal(context.obStepSatisfied("microphone"),true);
-  for(const state of ["prompt","not-determined","denied","restricted"]) {context.obMicState=state;assert.equal(context.obStepSatisfied("microphone"),false);}
+function microphoneHarness() {
+  const nodes = { obMicActions: testNode(), obNextBtn: {}, obStepSkipBtn: {} };
+  let finishProbe;
+  let probeCalls = 0;
+  const context = vm.createContext({
+    document: { getElementById: id => nodes[id] }, onboardingVisible: () => true,
+    obCurrent: "microphone", obMicState: "unknown", obMicTest: { busy: false, outcome: null },
+    obMicRefreshVersion: 0, obAdvanceTimer: null, cachedSettings: { os: "windows" },
+    ipc: { invoke: async () => ({ status: "granted" }) },
+    window: { TypeAloudMicrophone: { probe: () => new Promise(resolve => { probeCalls++; finishProbe = resolve; }) } },
+    obSteps: () => ["microphone", "shortcut", "practice"], t: key => key,
+    renderObDownloadFooter() {}, renderObFinal() {},
+    renderOnboarding() { context.renderObFooter(); },
+    obActionHint: label => ({ label }), obActionButton: (label, click) => ({ label, click }), obStatusPill: label => ({ label }),
+    obScheduleAdvance() { assert.fail("the microphone step must not auto-advance"); },
+  });
+  vm.runInContext([
+    "obStepSatisfied", "obMove", "renderObFooter", "renderObMic", "obRefreshMicState", "obEnableMic",
+  ].map(extract).join("\n"), context);
+  context.renderObFooter();
+  return { context, nodes, completeProbe: outcome => finishProbe(outcome), probeCalls: () => probeCalls };
+}
+
+test("only a successful microphone test unlocks Next, even with permission already granted", async () => {
+  const { context, nodes, completeProbe, probeCalls } = microphoneHarness();
+  assert.equal(nodes.obNextBtn.disabled, true);
+  await context.obRefreshMicState();
+  assert.equal(context.obMicState, "granted");
+  assert.equal(nodes.obNextBtn.disabled, true);
+  assert.equal(nodes.obStepSkipBtn.textContent, "onboarding.skipStep");
+  assert.ok(nodes.obMicActions.children.some(node => node.label === "microphoneAccess.check"));
+
+  for (const [outcome, hint] of [["denied", "denied"], ["no-device", "unavailable"], ["error", "error"], ["ok", null]]) {
+    const check = context.obEnableMic();
+    await context.obEnableMic(); // Repeated clicks must not start another test.
+    assert.equal(nodes.obNextBtn.disabled, true);
+    assert.equal(nodes.obStepSkipBtn.hidden, false);
+    assert.equal(nodes.obMicActions.children[0].label, "microphoneAccess.checking");
+    assert.equal(nodes.obMicActions.children.at(-1).disabled, true);
+    context.obMove(1);
+    assert.equal(context.obCurrent, "microphone");
+    completeProbe(outcome);
+    await check;
+    assert.equal(context.obCurrent, "microphone", "the user must click Next after passing");
+    assert.equal(nodes.obNextBtn.disabled, outcome !== "ok");
+    assert.equal(nodes.obStepSkipBtn.hidden, outcome === "ok");
+    assert.equal(nodes.obMicActions.children[0].label, hint ? `microphoneAccess.${hint}` : "onboarding.mic.granted");
+  }
+  assert.equal(probeCalls(), 4);
+  context.obMove(1);
+  assert.equal(context.obCurrent, "shortcut");
+});
+
+test("explicit skip advances without passing the microphone test", () => {
+  const { context, nodes } = microphoneHarness();
+  context.obMove(1);
+  assert.equal(context.obCurrent, "microphone");
+  assert.equal(nodes.obStepSkipBtn.hidden, false);
+  context.obMove(1, { skip: true });
+  assert.equal(context.obCurrent, "shortcut");
+  assert.equal(context.obStepSatisfied("microphone"), false);
 });
 
 test("practice gives feedback and a History fallback", () => {
   assert.match(html,/id="obTryFeedback"[^>]*aria-live="polite"/);
   assert.match(html,/onboarding.try.historyHint/);
-  assert.match(source,/obTryInput"\)\?\.addEventListener\("input"/);
-  assert.match(source.slice(source.indexOf('ipc.on("activity-updated"'),source.indexOf('ipc.on("accessibility-permission-changed"')),/obPracticeActivity/);
+  assert.match(source,/obTryInput"\)\?\.addEventListener\("input", noteObPracticeEdit\)/);
+  assert.match(source,/ipc\.on\("dictation-insertion", \(_event, payload\) => noteObPracticeInsertion\(payload\)\)/);
+  assert.match(source,/ipc\.on\("activity-updated", \(\) => void loadActivities\(\)\)/);
   assert.doesNotMatch(html, /id="obTryTip"/);
   assert.doesNotMatch(extract("renderObKeycaps"), /translateShortcut|onboarding.try.tip/);
   assert.match(extract("renderObFinal"),/obDownloadLabel/);
@@ -201,12 +258,12 @@ test("ready practice hides the checklist and focuses without scrolling away the 
   const nodes = Object.fromEntries(["obTryTitle","obTryLead","obFinalIcon","obTryBox","obTryInput","obChecklist","obHistoryHint"].map(id=>[id,testNode()]));
   const page = {...testNode(),scrollTop:180};
   const context = vm.createContext({
-    onboardingVisible:()=>true,obCurrent:"practice",obTryFocused:false,obPracticeActivity:false,
-    obEngineState:()=>({ready:true}),obStepSatisfied:()=>true,obSteps:()=>["engine","microphone","accessibility","practice"],obAxGranted:true,
-    cachedSettings:{provider:"local",model:"qwen"},obMicState:"granted",engineAvailability:new Map(),
+    onboardingVisible:()=>true,obCurrent:"practice",obTryFocused:false,obPracticeAttempt:null,
+    obEngineState:()=>({ready:true}),obSteps:()=>["engine","microphone","accessibility","practice"],obAxGranted:true,
+    cachedSettings:{provider:"local",model:"qwen"},obMicState:"unknown",obMicTest:{outcome:null},engineAvailability:new Map(),
     t:key=>key,
     document:{getElementById:id=>nodes[id]||null,querySelector:()=>page,createElement:testNode},
-    makeIcon:name=>({...testNode(),textContent:name}),obDownloadLabel:()=>"Ready",
+    makeIcon:name=>({...testNode(),textContent:name}),obDownloadLabel:()=>"Ready",renderObPracticeFeedback(){},
   });
   vm.runInContext(extract("renderObReadySummary")+"\n"+extract("renderObFinal"),context);
   context.renderObFinal();
@@ -218,6 +275,9 @@ test("ready practice hides the checklist and focuses without scrolling away the 
   page.scrollTop=20;
   context.renderObFinal();
   assert.equal(page.scrollTop,20,"background refresh must not move the user's scroll position");
+  context.obMicState="denied";
+  context.renderObFinal();
+  assert.equal(nodes.obTryBox.hidden,true,"a known permission denial is still a practice blocker");
 });
 
 test("Accessibility action remains connected to the native permission flow", () => {
@@ -263,9 +323,166 @@ test("compact practice summary reflects verified state and applicable platform s
   assert.equal(summary.children.length,0);
 });
 
-test("the shortcut step gates Next on a detected press and the tester runs only on that step, Settings or the shortcut prompt", async () => {
-  assert.match(extract("obStepSatisfied"),/step === "shortcut"\) return !!obShortcutPicker\?\.passed/);
-  assert.match(extract("renderObFooter"),/"accessibility", "shortcut"\]/);
+test("the shortcut step allows Next without a detected press and uses a selection-only picker", () => {
+  const nodes={obNextBtn:{},obStepSkipBtn:{}};
+  const context=vm.createContext({
+    document:{getElementById:id=>nodes[id]},obCurrent:"shortcut",onboardingVisible:()=>true,
+    renderObDownloadFooter(){},t:key=>key,
+  });
+  vm.runInContext(extract("obStepSatisfied")+"\n"+extract("renderObFooter"),context);
+  context.renderObFooter();
+  assert.equal(nodes.obNextBtn.disabled,false);
+  assert.equal(nodes.obStepSkipBtn.hidden,true);
+  assert.match(extract("renderObShortcut"),/showTester: false/);
+});
+
+function practiceHarness() {
+  const input = { value: "" };
+  const nodes = {
+    obTryBox:{hidden:false},obTryInput:input,obTryFeedback:testNode(),obNextBtn:{},obStepSkipBtn:{},
+  };
+  let finishes = 0;
+  const document={getElementById:id=>nodes[id],activeElement:input,hasFocus:()=>true};
+  const context=vm.createContext({
+    document,obCurrent:"practice",onboardingVisible:()=>true,obAdvanceTimer:null,
+    obPracticeAttempt:null,obPracticePassed:false,renderObDownloadFooter(){},
+    finishOnboarding:()=>finishes++,t:key=>key,
+  });
+  vm.runInContext([
+    "obStepSatisfied","renderObFooter","obMove","focusedObPracticeInput","beginObPractice",
+    "noteObPracticeAction","noteObPracticeEdit","noteObPracticeInsertion","updateObPracticeResult","renderObPracticeFeedback",
+  ].map(extract).join("\n"),context);
+  context.renderObFooter();
+  context.renderObPracticeFeedback();
+  return { context, document, input, nodes, finishes:()=>finishes };
+}
+
+test("only a trusted modifier in the focused Windows practice field notifies the native backup", () => {
+  const { context, document, input, nodes } = practiceHarness();
+  const invoked = [];
+  context.ipc = { invoke: async (...args) => invoked.push(args) };
+  context.cachedSettings = { os: "windows" };
+  vm.runInContext(extract("noteObPracticeKeyDown"), context);
+  const key = { code: "MetaLeft", isTrusted: true, repeat: false };
+  context.noteObPracticeKeyDown({ ...key, isTrusted: false });
+  context.noteObPracticeKeyDown({ ...key, repeat: true });
+  context.noteObPracticeKeyDown({ ...key, code: "KeyA" });
+  document.activeElement = {};
+  context.noteObPracticeKeyDown(key);
+  document.activeElement = input;
+  nodes.obTryBox.hidden = true;
+  context.noteObPracticeKeyDown(key);
+  nodes.obTryBox.hidden = false;
+  context.cachedSettings.os = "macos";
+  context.noteObPracticeKeyDown(key);
+  assert.deepEqual(invoked, []);
+  context.cachedSettings.os = "windows";
+  context.noteObPracticeKeyDown(key);
+  assert.deepEqual(invoked, [["practice-key-down"]]);
+  assert.equal(nodes.obNextBtn.disabled, true);
+});
+
+test("practice requires a real insertion and a trusted edit, regardless of event order", () => {
+  for (const insertionFirst of [false,true]) {
+    const {context,input,nodes,finishes}=practiceHarness();
+    assert.equal(nodes.obNextBtn.disabled,true);
+    assert.equal(nodes.obStepSkipBtn.hidden,false);
+    assert.equal(nodes.obStepSkipBtn.textContent,"onboarding.try.skip");
+    context.obMove(1);
+    assert.equal(finishes(),0,"ordinary Next cannot bypass practice");
+
+    input.value="manually typed";
+    context.noteObPracticeEdit({isTrusted:true});
+    context.noteObPracticeInsertion({dispatchedAtUnixMs:1,inserted:true});
+    assert.equal(nodes.obNextBtn.disabled,true);
+    context.beginObPractice({dispatchedAtUnixMs:2});
+    const insert=()=>context.noteObPracticeInsertion({dispatchedAtUnixMs:2,inserted:true});
+    const edit=()=>{
+      input.value+=" real dictation";
+      context.noteObPracticeEdit({isTrusted:true});
+    };
+    (insertionFirst ? insert : edit)();
+    assert.equal(nodes.obNextBtn.disabled,true,"one signal on its own does not pass");
+    (insertionFirst ? edit : insert)();
+    assert.equal(nodes.obNextBtn.disabled,false);
+    assert.equal(nodes.obStepSkipBtn.hidden,true);
+    assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.success");
+    context.obMove(1);
+    assert.equal(finishes(),1);
+  }
+});
+
+test("stale, unfocused and failed insertions do not pass; explicit skip still works when blocked", () => {
+  const {context,document,input,nodes,finishes}=practiceHarness();
+  document.hasFocus=()=>false;
+  context.beginObPractice({dispatchedAtUnixMs:1});
+  assert.equal(context.obPracticeAttempt,null,"dictation in another app is not practice");
+  document.hasFocus=()=>true;
+  context.beginObPractice({dispatchedAtUnixMs:2});
+  input.value="synthetic input";
+  context.noteObPracticeEdit({isTrusted:false});
+  assert.equal(context.obPracticeAttempt.edited,false);
+  context.noteObPracticeEdit({isTrusted:true});
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:1,inserted:true});
+  assert.equal(nodes.obNextBtn.disabled,true);
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:2,inserted:false});
+  assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.historyFallback");
+  assert.equal(nodes.obNextBtn.disabled,true);
+  nodes.obTryBox.hidden=true;
+  context.beginObPractice({dispatchedAtUnixMs:3});
+  assert.equal(context.obPracticeAttempt.start,2,"a blocked practice box cannot start an attempt");
+  context.obMove(1,{skip:true});
+  assert.equal(finishes(),1);
+});
+
+test("practice shows that the real shortcut arrived without treating a tap as success", () => {
+  const {context,input,nodes}=practiceHarness();
+  assert.equal(nodes.obTryFeedback.hidden,true);
+  context.beginObPractice({dispatchedAtUnixMs:5});
+  assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.holding");
+  context.noteObPracticeAction("tap");
+  assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.tap");
+  input.value="unrelated input";
+  context.noteObPracticeEdit({isTrusted:true});
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:5,inserted:true});
+  assert.equal(nodes.obNextBtn.disabled,true);
+  context.beginObPractice({dispatchedAtUnixMs:6});
+  context.noteObPracticeAction("locked");
+  assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.locked");
+  context.noteObPracticeAction(null);
+  assert.equal(nodes.obTryFeedback.hidden,true);
+  assert.equal(nodes.obNextBtn.disabled,true);
+});
+
+test("successful Windows practice still accepts another hold without relocking Finish", () => {
+  const {context,input,nodes}=practiceHarness();
+  const invoked=[];
+  context.cachedSettings={os:"windows"};
+  context.ipc={invoke:async (...args)=>invoked.push(args)};
+  vm.runInContext(extract("noteObPracticeKeyDown"),context);
+  const key={code:"MetaLeft",isTrusted:true,repeat:false};
+
+  for (const [attempt, text] of [[7,"First sentence."],[8," Second sentence."]]) {
+    context.noteObPracticeKeyDown(key);
+    context.beginObPractice({dispatchedAtUnixMs:attempt});
+    assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.holding");
+    assert.equal(nodes.obNextBtn.disabled,attempt===7);
+    input.value+=text;
+    context.noteObPracticeEdit({isTrusted:true});
+    context.noteObPracticeInsertion({dispatchedAtUnixMs:attempt,inserted:true});
+    assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.success");
+    assert.equal(nodes.obNextBtn.disabled,false);
+  }
+  assert.equal(input.value,"First sentence. Second sentence.");
+  assert.deepEqual(invoked,[["practice-key-down"],["practice-key-down"]]);
+
+  context.beginObPractice({dispatchedAtUnixMs:9});
+  context.noteObPracticeInsertion({dispatchedAtUnixMs:9,inserted:false});
+  assert.equal(nodes.obTryFeedback.textContent,"onboarding.try.historyFallback");
+  assert.equal(nodes.obNextBtn.disabled,false,"a later failure does not undo a completed practice");
+});
+
+test("only the one-time shortcut prompt uses a tester; Settings and onboarding leave real dictation alone", () => {
   const invoked=[];
   const pages={"settings-page":{classList:{contains:()=>false}}};
   const context=vm.createContext({
@@ -275,18 +492,20 @@ test("the shortcut step gates Next on a detected press and the tester runs only 
   });
   vm.runInContext(extract("syncHotkeyProbe").replace("let hotkeyProbeOn = false;",""),context);
   context.syncHotkeyProbe();
-  context.syncHotkeyProbe();
   context.obCurrent="practice";
   context.syncHotkeyProbe();
+  assert.deepEqual(invoked,[]);
   context.visible=false;
   pages["settings-page"].classList.contains=()=>true;
   context.syncHotkeyProbe();
+  assert.deepEqual(invoked,[],"opening Settings must not switch to probe mode");
   pages["settings-page"].classList.contains=()=>false;
   context.syncHotkeyProbe();
   context.intro=true;
   context.syncHotkeyProbe();
+  context.visible=true;
+  context.syncHotkeyProbe();
   assert.deepEqual(invoked,[
-    ["set-hotkey-probe",true],["set-hotkey-probe",false],["set-hotkey-probe",true],
-    ["set-hotkey-probe",false],["set-hotkey-probe",true],
+    ["set-hotkey-probe",true],["set-hotkey-probe",false],
   ]);
 });

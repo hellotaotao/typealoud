@@ -112,7 +112,7 @@
         <div class="onboard-page-content">
           <div class="ob-hero-icon"><span class="material-icons">mic</span></div>
           <h1 data-i18n="onboarding.mic.title">Let TypeAloud hear you</h1>
-          <p class="ob-lead" data-i18n="onboarding.mic.lead">It records only while you hold the shortcut — release, and it stops.</p>
+          <p class="ob-lead" data-i18n="onboarding.mic.lead">Check your microphone first, then click Next. The check won't save or send any audio.</p>
           <div class="ob-actions" id="obMicActions"></div>
         </div>
       </div>
@@ -137,12 +137,12 @@
         <div class="ob-actions" id="obAxActions"></div>
       </div>
 
-      <!-- Shortcut: choose the dictation key and prove it reaches the app. -->
+      <!-- Shortcut: choose the key; real dictation is tried on the practice page. -->
       <div class="onboard-page" data-ob-step="shortcut">
         <div class="onboard-page-content">
           <div class="ob-hero-icon"><span class="material-icons" aria-hidden="true">keyboard</span></div>
           <h1 data-i18n="onboarding.shortcut.title">Pick your dictation key</h1>
-          <p class="ob-lead" data-i18n="onboarding.shortcut.lead">Hold it to talk, let go to insert the text. Try it below before moving on.</p>
+          <p class="ob-lead" data-i18n="onboarding.shortcut.lead">Choose a shortcut below, then click Next. You can try dictation in the practice text box once setup is ready.</p>
           <div id="obShortcutPicker"></div>
         </div>
       </div>
@@ -152,14 +152,16 @@
         <div class="onboard-page-content">
           <div class="ob-hero-icon"><span class="material-icons" id="obFinalIcon">celebration</span></div>
           <h1 id="obTryTitle" data-i18n="onboarding.try.title">Ready! Say your first sentence</h1>
-          <p class="ob-lead" id="obTryLead" data-i18n="onboarding.try.lead">It works the same way in every app from now on.</p>
+          <p class="ob-lead" id="obTryLead" data-i18n="onboarding.try.lead">Click the text box, hold your shortcut while you speak, then release it. Once the text appears, click Finish.</p>
           <ul class="ob-ready-summary" id="obReadySummary" hidden></ul>
           <div class="ob-checklist" id="obChecklist" hidden></div>
           <div class="ob-try-box" id="obTryBox">
-            <input class="ob-try-input" id="obTryInput" type="text" autocomplete="off" spellcheck="false" />
+            <input class="ob-try-input" id="obTryInput" type="text" autocomplete="off" spellcheck="false" aria-labelledby="obTryTitle" aria-describedby="obTryHint" />
             <div class="ob-try-hint" id="obTryHint"></div>
           </div>
-          <div id="obTryFeedback" class="ob-try-feedback" aria-live="polite" hidden></div>
+          <div class="ob-try-feedback-slot" id="obTryFeedbackSlot">
+            <div id="obTryFeedback" class="ob-try-feedback" aria-live="polite" hidden></div>
+          </div>
           <button type="button" class="link-btn ob-history-hint" id="obHistoryHint" data-i18n="onboarding.try.historyHint">Text didn't show up here? Find it in History to view or copy.</button>
         </div>
       </div>
@@ -530,13 +532,12 @@
           <div class="setting-group">
             <div class="setting-item setting-item-stacked">
               <div class="setting-info">
-                <div class="setting-title" data-i18n="settings.recordingShortcut.title">Recording shortcut</div>
-                <div class="setting-description" data-i18n="settings.recordingShortcut.description">
+                <div class="setting-title" id="recordShortcutTitle" data-i18n="settings.recordingShortcut.title">Recording shortcut</div>
+                <div class="setting-description" id="recordShortcutDescription" data-i18n="settings.recordingShortcut.description">
                   Hold this shortcut to talk; release to finish.
                 </div>
               </div>
-              <!-- Filled by shortcut-picker.js: the choices plus a live tester. -->
-              <div id="shortcutPicker"></div>
+              <div id="shortcutPicker" role="group" aria-labelledby="recordShortcutTitle" aria-describedby="recordShortcutDescription"></div>
             </div>
           </div>
 

@@ -159,7 +159,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   `tauri.updater-e2e.conf.json` (localhost harness), so local builds never need the key. Design:
   `docs/superpowers/specs/2026-07-13-auto-update-design.md`.
 - `hotkey.rs` — global hold-to-record: a CGEventTap on macOS (only when Accessibility is trusted),
-  `rdev::listen` elsewhere. Parses the modifier-only record shortcut: two or more modifiers
+  a keyboard-only Win32 hook on Windows, and `rdev::listen` on Linux. The Windows hook forwards
+  key edges without translating keystrokes or attaching to the focused app's input queue (which
+  can also be TypeAloud's own WebView2). Parses the modifier-only record shortcut: two or more modifiers
   (`Ctrl+Meta`) or one right-hand Ctrl/Alt/Meta (`RightAlt`); left and right keys are told apart
   (macOS through the device-dependent flag bits). New installs get `RightMeta` on macOS (not `RightAlt`: the Claude
   desktop app takes a double tap of Option for its quick entry), `Ctrl+Meta`
@@ -167,9 +169,13 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   On macOS and Windows an install still on one of the two original shortcuts (`Ctrl+Shift`,
   `Ctrl+Alt`) is shown the picker once in the main window (`settings::shortcut_prompt_due`);
   picking a key or closing it sets `shortcut_prompt_seen`.
-  It emits start/stop/cancel events. While the shortcut tester is open (`set_hotkey_probe`, the
-  onboarding shortcut step and Settings) and the main window has focus, gestures go to the
-  `hotkey-probe` event instead of recording. `STOP_DEBOUNCE` (250 ms) absorbs an accidental
+  It emits start/stop/cancel events. Only the one-time shortcut prompt opens a tester
+  (`set_hotkey_probe`): while the main window has focus, gestures go to the `hotkey-probe`
+  event instead of recording. Settings only saves the selection. Onboarding's practice
+  field uses real dictation. A trusted modifier keydown in the focused Windows practice field
+  can ask the same state machine to verify the physical shortcut in the foreground main window
+  and recover a missed start; this is not a general extra listener or a pass for the exercise.
+  `STOP_DEBOUNCE` (250 ms) absorbs an accidental
   release; keep it. A press under `CANCEL_THRESHOLD` (500 ms) is a tap: with no second press within
   `DOUBLE_TAP_WINDOW` (350 ms) it emits `tap-recording` (the prompt re-inserts a visible failure
   card's text at the caret, otherwise it cancels); a second press emits `lock-recording` and the
@@ -383,7 +389,7 @@ still the natural default for events more than one window may want.
 - **macOS** requires Microphone and Accessibility permissions; entitlements are at
   `build/entitlements.mac.plist` (referenced by `tauri.conf.json`). It is the main platform and gets
   the most real-machine testing.
-- **Windows**: hotkey (`rdev`), capture and insertion (`enigo`) work end to end, checked by hand on one
+- **Windows**: global hotkey, capture and insertion (`enigo`) work end to end, checked by hand on one
   old, slow Windows machine (reported 2026-11-02); expect slow local transcription on weak CPUs.
 - **Linux**: insertion and the hotkey are implemented but not verified end to end; CI builds its
   installers. Recording is blocked on WebKitGTK `getUserMedia`.

@@ -58,7 +58,6 @@ let expandedEngineProvider = null;
 let pageEventsBound = false;
 let shortcutSyncBound = false;
 let shortcutPicker = null;
-let shortcutAccessibilityMissing = false;
 let themeSyncBound = false;
 let pendingAccessibilityRecheck = false;
 let accessibilityRecheckTimer = null;
@@ -2177,9 +2176,6 @@ function renderPermissionSummary() {
 }
 
 function renderAccessibilityStatus(result) {
-  // A definite "no" only: an unreadable status must not claim the key is deaf.
-  shortcutAccessibilityMissing = !!result && !result.granted && result.status !== "not_required";
-  shortcutPicker?.setUnavailable(shortcutAccessibilityMissing ? "shortcut.test.axNeeded" : "");
   const statusElement = document.getElementById("accessibilityStatus");
   if (!statusElement) {
     return;
@@ -2285,45 +2281,40 @@ function setupShortcutSync() {
     }
 
     currentSettings.shortcut = payload.recordShortcut;
-    renderShortcutPicker();
-  });
-  // A real dictation proves a just-picked key works.
-  ipc.on("start-recording", () => shortcutPicker?.confirmFromUse());
-  // The main window turns the tester on while this page is showing.
-  ipc.on("hotkey-probe", (_event, payload) => {
-    if (!document.getElementById("settings-page")?.classList.contains("active")) return;
-    if (!document.getElementById("onboarding")?.hidden) return;
-    if (!document.getElementById("shortcutIntro")?.hidden) return;
-    shortcutPicker?.handleProbe(payload);
+    renderRecordShortcut();
   });
 }
 
-// The shortcut list and its tester; a choice is saved on its own, outside the
-// full-form save.
-function renderShortcutPicker() {
+function renderRecordShortcut() {
   const host = document.getElementById("shortcutPicker");
-  if (!host || !window.TypeAloudShortcuts) return;
+  const shortcuts = window.TypeAloudShortcuts;
+  if (!host || !shortcuts || !currentSettings.shortcut) return;
   if (!shortcutPicker) {
-    shortcutPicker = window.TypeAloudShortcuts.createPicker({
+    shortcutPicker = shortcuts.createPicker({
       os: currentSettings.os,
       translate,
-      confirmOneSided: true,
-      onSelect: async (value) => {
-        try {
-          const saved = await ipc.invoke("set-record-shortcut", value);
-          currentSettings.shortcut = saved;
-          showSaveStatus("ok", translate("settings.saved"));
-          return saved;
-        } catch (error) {
-          showSaveStatus("error", translate("settings.saveError"));
-          throw error;
-        }
-      },
+      showTester: false,
+      onSelect: saveRecordShortcut,
     });
     host.replaceChildren(shortcutPicker.element);
   }
-  shortcutPicker.setValue(currentSettings.shortcut || "Ctrl+Shift");
-  shortcutPicker.setUnavailable(shortcutAccessibilityMissing ? "shortcut.test.axNeeded" : "");
+  shortcutPicker.setValue(currentSettings.shortcut);
+}
+
+async function saveRecordShortcut(value) {
+  try {
+    // Serialize with full-form saves, which still carry the saved shortcut.
+    const saved = await queueSettingsOperation(async () => {
+      const stored = await ipc.invoke("set-record-shortcut", value);
+      currentSettings.shortcut = stored;
+      return stored;
+    });
+    showSaveStatus("ok", translate("settings.saved"));
+    return saved;
+  } catch (error) {
+    showSaveStatus("error", translate("settings.saveError"));
+    throw error;
+  }
 }
 
 function setupThemeSync() {
@@ -2607,7 +2598,7 @@ async function loadSettings() {
     }
     resetKeyEditorStatuses();
 
-    renderShortcutPicker();
+    renderRecordShortcut();
     setSelectValue(uiLanguageSelect, currentSettings.uiLanguage || "auto", "auto");
     setSelectValue(themeSelect, normalizeThemePref(currentSettings.uiTheme), "elegant");
     setSelectValue(languageSelect, currentSettings.language || "auto", "auto");

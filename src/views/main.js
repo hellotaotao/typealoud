@@ -144,7 +144,7 @@ function bindEvents() {
 
   document.getElementById("obNextBtn")?.addEventListener("click", () => obMove(1));
   document.getElementById("obBackBtn")?.addEventListener("click", () => obMove(-1));
-  document.getElementById("obStepSkipBtn")?.addEventListener("click", () => obMove(1));
+  document.getElementById("obStepSkipBtn")?.addEventListener("click", () => obMove(1, { skip: true }));
   document.getElementById("obSkipBtn")?.addEventListener("click", () => {
     void finishOnboarding();
   });
@@ -167,7 +167,12 @@ function bindEvents() {
     void obSetPolish(event.target);
   });
   document.getElementById("obResumeBtn")?.addEventListener("click", resumeOnboarding);
-  document.getElementById("obTryInput")?.addEventListener("input", renderObPracticeFeedback);
+  document.getElementById("obTryInput")?.addEventListener("input", noteObPracticeEdit);
+  document.getElementById("obTryInput")?.addEventListener("keydown", noteObPracticeKeyDown);
+  document.getElementById("obTryInput")?.addEventListener("blur", () => {
+    obPracticeAttempt = null;
+    renderObPracticeFeedback();
+  });
   document.getElementById("obHistoryHint")?.addEventListener("click", () => {
     pauseOnboarding();
     void showPage("history");
@@ -204,13 +209,7 @@ function bindEvents() {
     void renderPolishCard();
   });
 
-  ipc.on("activity-updated", async () => {
-    if (onboardingVisible() && obCurrent === "practice") {
-      obPracticeActivity = true;
-      renderObPracticeFeedback();
-    }
-    await loadActivities();
-  });
+  ipc.on("activity-updated", () => void loadActivities());
 
   document.addEventListener("click", closeEngineMenu, true);
   document.addEventListener("keydown", (event) => {
@@ -235,18 +234,20 @@ function bindEvents() {
   });
 
   // A real dictation proves a just-picked key works.
-  ipc.on("start-recording", () => {
+  ipc.on("start-recording", (_event, payload) => {
     shortcutIntroPicker?.confirmFromUse();
+    beginObPractice(payload);
   });
+  ipc.on("stop-recording", () => noteObPracticeAction(null));
+  ipc.on("lock-recording", () => noteObPracticeAction("locked"));
+  ipc.on("tap-recording", () => noteObPracticeAction("tap"));
+  ipc.on("cancel-recording", () => noteObPracticeAction("cancelled"));
+  ipc.on("dictation-insertion", (_event, payload) => noteObPracticeInsertion(payload));
 
   ipc.on("hotkey-probe", (_event, payload) => {
     if (shortcutIntroVisible()) {
       shortcutIntroPicker?.handleProbe(payload);
-      return;
     }
-    if (!onboardingVisible() || obCurrent !== "shortcut" || !obShortcutPicker) return;
-    obShortcutPicker.handleProbe(payload);
-    renderObFooter();
   });
 
   ipc.on("ui-language-updated", async (_event, payload) => {
@@ -1258,7 +1259,7 @@ function buildAxGuide() {
 // intent is independent of downloads, so background completion never changes it.
 let obCurrent = "welcome";
 let obMicState = "unknown";
-let obMicBusy = false;
+let obMicTest = { busy: false, outcome: null };
 let obMicRefreshVersion = 0;
 let obAxGranted = false;
 let obKeyProvider = "openai";
@@ -1272,10 +1273,10 @@ let obMoreExpanded = false;
 let obPaused = false;
 let obSelectionPending = false;
 let obLayoutSignature = "";
-let obPracticeActivity = false;
+let obPracticeAttempt = null;
+let obPracticePassed = false;
 let obTryFocused = false;
 let obShortcutPicker = null;
-let obRenderedStep = "";
 
 function obSteps() {
   const os = cachedSettings?.os || (/Mac/i.test(navigator.platform || "") ? "macos" : "windows");
@@ -1297,7 +1298,9 @@ function showOnboarding(step = "welcome") {
   obMoreExpanded = cachedSettings?.provider === "openai" ||
     (cachedSettings?.provider === "local" && cachedSettings.model === NEMOTRON_LOCAL_MODEL);
   obPaused = false;
-  obPracticeActivity = false;
+  obMicTest = { busy: false, outcome: null };
+  obPracticeAttempt = null;
+  obPracticePassed = false;
   obTryFocused = false;
   const input = document.getElementById("obTryInput");
   if (input) input.value = "";
@@ -1312,7 +1315,7 @@ function pauseOnboarding() {
   if (!onboardingVisible()) return;
   document.getElementById("onboarding").hidden = true;
   obPaused = true;
-  obRenderedStep = "";
+  obPracticeAttempt = null;
   if (obAdvanceTimer) window.clearTimeout(obAdvanceTimer);
   obAdvanceTimer = null;
   renderObResume();
@@ -1341,7 +1344,6 @@ async function finishOnboarding() {
   const overlay = document.getElementById("onboarding");
   if (overlay) overlay.hidden = true;
   obPaused = false;
-  obRenderedStep = "";
   renderObResume();
   syncHotkeyProbe();
   if (obAdvanceTimer) window.clearTimeout(obAdvanceTimer);
@@ -1355,7 +1357,8 @@ async function finishOnboarding() {
   void refreshReadiness();
 }
 
-function obMove(delta) {
+function obMove(delta, { skip = false } = {}) {
+  if (!onboardingVisible() || (delta > 0 && !skip && !obStepSatisfied(obCurrent))) return;
   if (obAdvanceTimer) window.clearTimeout(obAdvanceTimer);
   obAdvanceTimer = null;
   if (obCurrent === "practice" && delta > 0) {
@@ -1406,13 +1409,11 @@ function renderOnboarding() {
   syncHotkeyProbe();
 }
 
-// While a shortcut tester is on screen, presses made in this window light its
-// keycaps instead of starting a dictation (the backend checks window focus, so
-// the shortcut keeps working in every other app).
+// Only the one-time shortcut prompt intercepts recording gestures for its
+// tester. Settings just saves the shortcut; onboarding practices real dictation.
 let hotkeyProbeOn = false;
 function syncHotkeyProbe() {
-  const settingsShown = !onboardingVisible() && !!document.getElementById("settings-page")?.classList.contains("active");
-  const wanted = (onboardingVisible() && obCurrent === "shortcut") || settingsShown || shortcutIntroVisible();
+  const wanted = !onboardingVisible() && shortcutIntroVisible();
   if (wanted === hotkeyProbeOn) return;
   hotkeyProbeOn = wanted;
   void Promise.resolve(ipc.invoke("set-hotkey-probe", wanted)).catch((error) => {
@@ -1427,6 +1428,7 @@ function renderObShortcut() {
     obShortcutPicker = window.TypeAloudShortcuts.createPicker({
       os: cachedSettings?.os,
       translate: t,
+      showTester: false,
       onSelect: async (value) => {
         const saved = await ipc.invoke("set-record-shortcut", value);
         if (cachedSettings) cachedSettings.shortcut = saved;
@@ -1438,12 +1440,6 @@ function renderObShortcut() {
     host.appendChild(obShortcutPicker.element);
   }
   obShortcutPicker.setValue(cachedSettings?.shortcut || "Ctrl+Shift");
-  // Without Accessibility the macOS listener isn't running: nothing to hear.
-  const axMissing = obSteps().includes("accessibility") && !obAxGranted;
-  obShortcutPicker.setUnavailable(axMissing ? "shortcut.test.axNeeded" : "");
-  // Each visit starts a fresh test, so the "nothing detected" hint times from now.
-  if (obCurrent === "shortcut" && obRenderedStep !== "shortcut") obShortcutPicker.restartTest();
-  obRenderedStep = obCurrent;
 }
 
 // The one-time prompt for an install still on one of the two original
@@ -1813,10 +1809,10 @@ function obEngineState() {
 }
 
 function obStepSatisfied(step) {
-  if (step === "microphone") return obMicState === "granted" || obMicState === "unknown";
+  if (step === "microphone") return obMicTest.outcome === "ok";
   if (step === "accessibility") return obAxGranted;
   if (step === "engine") return obEngineState().selected;
-  if (step === "shortcut") return !!obShortcutPicker?.passed;
+  if (step === "practice") return obPracticePassed;
   return true;
 }
 
@@ -1851,17 +1847,19 @@ function renderObDownloadFooter() {
 function renderObFooter() {
   if (!onboardingVisible()) return;
   const satisfied = obStepSatisfied(obCurrent);
-  const gated = ["engine", "microphone", "accessibility", "shortcut"].includes(obCurrent);
   const back = document.getElementById("obBackBtn");
   if (back) back.style.visibility = obCurrent === "welcome" ? "hidden" : "visible";
   const skip = document.getElementById("obSkipBtn");
   if (skip) skip.hidden = !["welcome", "privacy"].includes(obCurrent);
   const stepSkip = document.getElementById("obStepSkipBtn");
-  if (stepSkip) stepSkip.hidden = !gated || satisfied;
+  if (stepSkip) {
+    stepSkip.hidden = satisfied;
+    stepSkip.textContent = t(obCurrent === "practice" ? "onboarding.try.skip" : "onboarding.skipStep");
+  }
   const next = document.getElementById("obNextBtn");
   if (next) {
     next.textContent = t(obCurrent === "welcome" ? "onboarding.start" : obCurrent === "practice" ? "onboarding.finish" : "onboarding.next");
-    next.disabled = gated && !satisfied;
+    next.disabled = !satisfied;
   }
   renderObDownloadFooter();
 }
@@ -1869,11 +1867,15 @@ function renderObFooter() {
 function renderObFinal() {
   if (!onboardingVisible() || obCurrent !== "practice") {
     obTryFocused = false;
+    obPracticeAttempt = null;
+    if (obCurrent !== "practice") obPracticePassed = false;
     return;
   }
   const steps = [
     { step: "engine", icon: "graphic_eq", label: t("readiness.engine"), ok: obEngineState().ready },
-    { step: "microphone", icon: "mic", label: t("readiness.microphone"), ok: obStepSatisfied("microphone") },
+    // Skipping the microphone test is not a verdict on capture. If permission
+    // has not been checked, still let real dictation try to open the mic.
+    { step: "microphone", icon: "mic", label: t("readiness.microphone"), ok: ["granted", "unknown"].includes(obMicState) },
     ...(obSteps().includes("accessibility") ? [{ step: "accessibility", icon: "accessibility_new", label: t("readiness.accessibility"), ok: obAxGranted }] : []),
   ];
   const ready = steps.every(({ ok }) => ok);
@@ -1886,6 +1888,8 @@ function renderObFinal() {
   if (icon) icon.textContent = ready ? "celebration" : "playlist_add_check";
   const tryBox = document.getElementById("obTryBox");
   if (tryBox) tryBox.hidden = !ready;
+  const feedbackSlot = document.getElementById("obTryFeedbackSlot");
+  if (feedbackSlot) feedbackSlot.hidden = !ready;
   const checklist = document.getElementById("obChecklist");
   if (!checklist) return;
   const historyHint = document.getElementById("obHistoryHint");
@@ -1902,6 +1906,8 @@ function renderObFinal() {
     return;
   }
   obTryFocused = false;
+  obPracticeAttempt = null;
+  renderObPracticeFeedback();
   checklist.replaceChildren(...steps.map(({ step, icon: rowIcon, label, ok }) => {
     const local = step === "engine" && cachedSettings?.provider === "local";
     const actionable = !ok || local;
@@ -1950,14 +1956,66 @@ function renderObReadySummary(steps, ready) {
   });
 }
 
-function renderObPracticeFeedback() {
+function focusedObPracticeInput() {
+  if (!onboardingVisible() || obCurrent !== "practice" || document.getElementById("obTryBox")?.hidden) return null;
   const input = document.getElementById("obTryInput");
+  return input && document.activeElement === input && document.hasFocus() ? input : null;
+}
+
+function noteObPracticeKeyDown(event) {
+  if (cachedSettings?.os !== "windows" || !focusedObPracticeInput() ||
+    !event.isTrusted || event.repeat || !/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(event.code)) return;
+  // Do not forward arbitrary keys or claim a DOM event proves a chord. Rust
+  // checks the foreground HWND and the physical state against the saved key.
+  void ipc.invoke("practice-key-down").catch(error => console.error("Could not check the practice shortcut:", error));
+}
+
+function beginObPractice(payload) {
+  const input = focusedObPracticeInput();
+  const start = payload?.dispatchedAtUnixMs;
+  if (!input || !Number.isSafeInteger(start) || start <= 0) return;
+  obPracticeAttempt = { start, initialValue: input.value, edited: false, inserted: null, phase: "holding" };
+  renderObPracticeFeedback();
+}
+
+function noteObPracticeAction(phase) {
+  if (!obPracticeAttempt?.start || !focusedObPracticeInput()) return;
+  if (phase === "tap" || phase === "cancelled") obPracticeAttempt.start = null;
+  obPracticeAttempt.phase = phase;
+  renderObPracticeFeedback();
+}
+
+function noteObPracticeEdit(event) {
+  const input = focusedObPracticeInput();
+  if (!event.isTrusted || !input || !obPracticeAttempt?.start) return;
+  obPracticeAttempt.edited = !!input.value.trim() && input.value !== obPracticeAttempt.initialValue;
+  updateObPracticeResult();
+}
+
+function noteObPracticeInsertion(payload) {
+  if (!obPracticeAttempt?.start || payload?.dispatchedAtUnixMs !== obPracticeAttempt.start || !focusedObPracticeInput()) return;
+  obPracticeAttempt.inserted = payload.inserted === true;
+  updateObPracticeResult();
+}
+
+function updateObPracticeResult() {
+  // Native dispatch and the webview's input event can arrive in either order.
+  if (obPracticeAttempt?.inserted === true && obPracticeAttempt.edited) {
+    obPracticePassed = true;
+    obPracticeAttempt = null;
+    renderObFooter();
+  }
+  renderObPracticeFeedback();
+}
+
+function renderObPracticeFeedback() {
   const feedback = document.getElementById("obTryFeedback");
   if (!feedback) return;
-  const success = !!input?.value.trim();
-  feedback.hidden = !success && !obPracticeActivity;
-  feedback.classList.toggle("ok", success);
-  feedback.textContent = t(success ? "onboarding.try.success" : "onboarding.try.historyFallback");
+  const message = (obPracticeAttempt?.inserted === false ? "historyFallback" : obPracticeAttempt?.phase) ||
+    (obPracticePassed ? "success" : null);
+  feedback.hidden = !message;
+  feedback.classList.toggle("ok", message === "success");
+  feedback.textContent = message ? t(`onboarding.try.${message}`) : "";
 }
 
 // Fill an element from an i18n template containing a {keys} placeholder,
@@ -2020,7 +2078,6 @@ function obActionButton(label, onClick) {
 
 async function obRefreshMicState() {
   const version = ++obMicRefreshVersion;
-  const previous = obMicState;
   try {
     const result = await ipc.invoke("check-microphone-permission");
     if (version !== obMicRefreshVersion) return;
@@ -2034,29 +2091,24 @@ async function obRefreshMicState() {
   renderObMic();
   renderObFooter();
   renderObFinal();
-  if (previous !== "granted" && obMicState === "granted") obScheduleAdvance("microphone");
 }
 
 async function obEnableMic() {
-  if (obMicBusy) {
-    return;
-  }
-  obMicBusy = true;
+  const test = obMicTest;
+  if (test.busy || test.outcome === "ok") return;
+  test.busy = true;
   renderObMic();
   try {
-    if (cachedSettings?.os === "windows") {
-      await window.TypeAloudMicrophone.probe(ipc, "windows");
-    } else {
-      // A momentary capture purely to trigger the macOS microphone prompt now,
-      // instead of surprising the user mid-first-dictation.
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop());
-    }
+    test.outcome = await window.TypeAloudMicrophone.probe(ipc, cachedSettings?.os);
   } catch (error) {
-    console.error("Microphone request was blocked or denied:", error);
+    test.outcome = "error";
+    console.error("Failed to test the microphone:", error);
   } finally {
-    obMicBusy = false;
+    test.busy = false;
   }
+  if (test !== obMicTest) return;
+  renderObMic();
+  renderObFooter();
   await obRefreshMicState();
 }
 
@@ -2066,46 +2118,31 @@ function renderObMic() {
     return;
   }
   container.replaceChildren();
-  container.classList.toggle("ob-mic-observation", cachedSettings?.os === "windows");
-  if (cachedSettings?.os === "windows" && obMicState !== "granted") {
-    container.appendChild(obActionHint(t(`microphoneAccess.${obMicBusy ? "checking" : obMicState}`)));
-    if (obMicState === "denied") {
-      container.appendChild(obActionHint(t("microphoneAccess.deniedHint")));
-      container.appendChild(obActionButton(t("onboarding.mic.openSettings"), async () => {
-        try { await ipc.invoke("open-microphone-settings"); await obRefreshMicState(); }
-        catch { showNotification(t("microphoneAccess.settingsFailed"), "error"); }
-      }));
-    }
-    const button = obActionButton(t("microphoneAccess.check"), () => void obEnableMic());
-    button.disabled = obMicBusy;
-    container.appendChild(button);
-    return;
-  }
-  if (obMicState === "granted") {
+  const os = cachedSettings?.os;
+  container.classList.toggle("ob-mic-observation", os === "windows");
+  const { busy, outcome } = obMicTest;
+  if (outcome === "ok") {
     container.appendChild(obStatusPill(t("onboarding.mic.granted")));
     return;
   }
-  if (obMicState === "unknown") {
-    container.appendChild(obActionHint(t("onboarding.mic.unknown")));
-    return;
+  const status = outcome === "no-device" ? "unavailable" : outcome || obMicState;
+  const hint = busy ? "microphoneAccess.checking" :
+    status === "prompt" ? "onboarding.mic.enableHint" :
+    status === "granted" ? "microphoneAccess.unknown" : `microphoneAccess.${status}`;
+  container.appendChild(obActionHint(t(hint)));
+  if (!busy && status === "denied" && (os === "windows" || os === "macos")) {
+    container.appendChild(obActionHint(t(os === "windows" ? "microphoneAccess.deniedHint" : "onboarding.mic.denied")));
+    container.appendChild(obActionButton(t("onboarding.mic.openSettings"), async () => {
+      try { await ipc.invoke("open-microphone-settings"); await obRefreshMicState(); }
+      catch (error) {
+        console.error("Failed to open microphone settings:", error);
+        if (os === "windows") showNotification(t("microphoneAccess.settingsFailed"), "error");
+      }
+    }));
   }
-  if (obMicState === "denied") {
-    container.appendChild(
-      obActionButton(t("onboarding.mic.openSettings"), () => {
-        ipc.invoke("open-microphone-settings").catch((error) => {
-          console.error("Failed to open microphone settings:", error);
-        });
-      })
-    );
-    container.appendChild(obActionHint(t("onboarding.mic.denied")));
-    return;
-  }
-  container.appendChild(
-    obActionButton(t("onboarding.mic.enable"), () => {
-      void obEnableMic();
-    })
-  );
-  container.appendChild(obActionHint(t("onboarding.mic.enableHint")));
+  const button = obActionButton(t("microphoneAccess.check"), () => void obEnableMic());
+  button.disabled = busy;
+  container.appendChild(button);
 }
 
 /* --- page 4: accessibility (shares state + flow with the readiness card) --- */

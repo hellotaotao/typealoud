@@ -35,7 +35,7 @@ function harness(toggle, enabled) {
     } },
     initI18n() {}, applyTheme() {}, setSelectValue() {}, applyNemotronAvailability() {},
     toggleProviderFields() {}, renderPolishFields() {}, renderPolishStats: async () => {}, renderSettingChoices() {}, renderEngineCards() {}, showSaveStatus() {},
-    renderShortcutPicker() {}, resetKeyEditorStatuses() {},
+    renderRecordShortcut() {}, resetKeyEditorStatuses() {},
     refreshLocalModelStatus: async () => {}, refreshGpuRuntimeStatus: async () => {},
     checkMicrophonePermissionStatus: async () => {}, checkAccessibilityStatus: async () => {},
     normalizeThemePref: value => value || "elegant", translate: key => key,
