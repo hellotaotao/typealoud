@@ -1,7 +1,8 @@
 //! Anonymous usage statistics (PRIVACY.md is the public description).
 //!
 //! Counts are kept per local calendar day in `usage-stats.json` and sent to
-//! PostHog as one `daily_usage` event per finished day, plus a handful of
+//! PostHog as one `daily_usage` event per finished day, one `app_active`
+//! event on each day the app runs (sent that day), plus a handful of
 //! one-off onboarding events. Only counts and fixed labels ever enter this
 //! file: never transcript text, audio, dictionary entries, paths or API keys.
 //!
@@ -59,6 +60,9 @@ struct UsageStore {
   /// The version whose `first_success` was queued; one per install and version.
   #[serde(default)]
   first_success_version: String,
+  /// The local date whose `app_active` was queued; one per install and day.
+  #[serde(default)]
+  active_event_date: String,
   #[serde(default)]
   onboarding_steps: Vec<String>,
   /// Keyed by local date, `YYYY-MM-DD`.
@@ -197,9 +201,19 @@ fn queue_event(store: &mut UsageStore, event: &str, properties: Value) {
 
 /// The app ran today, whether or not anything was dictated.
 pub fn record_active_day() {
-  update(|store, config| {
-    day_entry(store, today(), config);
-  });
+  update(|store, config| apply_active_day(store, config, today()));
+}
+
+/// Besides the day's counts, queue one `app_active` per day. It goes out on
+/// this tick, so a day is counted as active without waiting for its
+/// `daily_usage` row, which is only sent once the app runs on a later day.
+fn apply_active_day(store: &mut UsageStore, config: &AppConfig, date: NaiveDate) {
+  day_entry(store, date, config);
+  let date_text = date.to_string();
+  if store.active_event_date != date_text {
+    store.active_event_date = date_text.clone();
+    queue_event(store, "app_active", json!({ "date": date_text }));
+  }
 }
 
 /// One finished hotkey session: the recording reached a final result or failed.
@@ -647,6 +661,30 @@ mod tests {
     assert_eq!(preview.iter().filter(|row| row["event"] == "daily_usage").count(), 2);
     // Today shows in the preview but is never marked as sent.
     assert_eq!(sent_with_today, vec!["2026-09-28".to_string()]);
+  }
+
+  #[test]
+  fn each_active_day_is_reported_the_same_day_once() {
+    let config = config();
+    let mut store = UsageStore { install_id: "id".into(), ..Default::default() };
+    apply_active_day(&mut store, &config, date("2026-09-28"));
+    apply_active_day(&mut store, &config, date("2026-09-28"));
+    apply_active_day(&mut store, &config, date("2026-09-29"));
+    let active: Vec<_> = store.events.iter().filter(|event| event.event == "app_active").collect();
+    assert_eq!(active.len(), 2);
+    assert_eq!(active[0].properties["date"], "2026-09-28");
+    assert_eq!(active[1].properties["date"], "2026-09-29");
+
+    // Unlike `daily_usage`, today's `app_active` is in the next upload.
+    let (batch, _, _) = build_batch(&store, date("2026-09-29"), false);
+    let rows: Vec<_> = batch.iter().filter(|row| row["event"] == "app_active").collect();
+    assert_eq!(rows.len(), 2);
+    let mut keys: Vec<_> = rows[1]["properties"].as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(
+      keys,
+      ["$geoip_disable", "$process_person_profile", "app_version", "arch", "date", "os", "os_version"]
+    );
   }
 
   #[test]

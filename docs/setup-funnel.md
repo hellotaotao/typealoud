@@ -13,6 +13,7 @@ download event on an older version says nothing about whether the install was ne
 | `first_success` | First dictation that works on a version | `engine` |
 | `first_dictation` | The very first dictation of the install, whatever its result | `result`, `engine` |
 | `daily_usage` | Each finished day | `dictations`, `failures`, ... (`app_version` is the version that ran that day) |
+| `app_active` | Each day the app runs, sent that day | `date` |
 
 Every event's `app_version` is the version that recorded it, not the one that uploaded it. An install
 with no `setup_baseline` for a version had statistics off at that version's first launch (or ran it
@@ -76,3 +77,5 @@ How to read it:
 - **Unknown starting point**: `unknown` and `no_baseline` rows, kept apart.
 - `installs_dictating` comes from `daily_usage`, which is sent the day after, so the current day is
   missing from it.
+- To count installs that ran on a day, including the current day and an install's last day, count
+  distinct `distinct_id` of `app_active` by `properties.date` (versions after 1.26.1).

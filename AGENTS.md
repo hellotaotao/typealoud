@@ -233,7 +233,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   days in `debug-dictations/` for offline chunking and decoding tests. It needs the hand-set
   config.json key `"debugSaveAudio": true` and is ignored in official builds.
 - `usage.rs` — anonymous usage statistics: per-day counts in `usage-stats.json`, sent to PostHog
-  (EU) as one `daily_usage` row per finished day plus a few one-off onboarding events. `PRIVACY.md`
+  (EU) as one `daily_usage` row per finished day (sent once the app runs on a later day), one
+  `app_active` event on each day the app runs (sent that day, so active days don't depend on a later
+  launch), plus a few one-off onboarding events. `PRIVACY.md`
   is the public promise, so a change to what is recorded or sent must update it in the same commit.
   Only counts and fixed labels, never text, audio, paths, device names or keys. Sends only from
   official builds with `TYPEALOUD_POSTHOG_KEY` compiled in, and only after the onboarding privacy page
