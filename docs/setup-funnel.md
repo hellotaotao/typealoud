@@ -54,7 +54,7 @@ FROM (
     minIf(timestamp, event = 'first_success') AS success_at,
     sumIf(toInt(properties.dictations), event = 'daily_usage') AS dictations
   FROM events
-  WHERE properties.app_version = '1.27.0'
+  WHERE properties.app_version = '1.26.1'
     AND event IN ('setup_baseline', 'model_download_started', 'model_download', 'first_success', 'daily_usage')
     AND timestamp > now() - INTERVAL 60 DAY
   GROUP BY distinct_id
