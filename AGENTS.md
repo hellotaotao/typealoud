@@ -202,7 +202,10 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   stage, error kind, HTTP status or OS error code, source) for the local log and the anonymous
   `model_download` event. The event carries only these fixed labels and numbers, never error text,
   URLs or paths. Each attempt records exactly one result, and a mirror that succeeds after a failed
-  source is still `ok`.
+  source is still `ok`. The same event carries `source_attempts` (every source tried per file, the
+  cache included: who answered after redirects as origin/cdn/other/unknown, Range asked and honoured,
+  outcome), `duration_ms` and `trigger` (`user_retry` only when an earlier attempt is provable,
+  otherwise `unknown`). A mirror switch inside one attempt is never a new attempt.
 - `http.rs` — the only place HTTP clients are built (`client_builder`, `client`; a test fails on
   any other `reqwest::Client::builder()`/`new()`). reqwest 0.13, the one version in the app and the
   updater's too, verifies certificates through the operating system, so an antivirus or company

@@ -19,7 +19,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Source, Stage};
+use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Outcome, Source, Stage, WireNote};
 
 pub const LOCAL_PROVIDER: &str = "local";
 pub const QWEN_MODEL_ID: &str = "qwen3-asr-0.6b-q8_0";
@@ -2656,6 +2656,7 @@ async fn download_asset(
     let cached = offset == asset.size;
     let source = if cached { Source::Cache } else { Source::of(url) };
     trace.progress(done_bytes + offset);
+    let mut wire = WireNote::default();
     let stream_result = if cached {
       Ok(())
     } else {
@@ -2663,13 +2664,23 @@ async fn download_asset(
         trace.switched_source();
       }
       requested = true;
-      stream_to_part(on_progress, client, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace).await
+      stream_to_part(on_progress, client, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace, &mut wire)
+        .await
+    };
+    // This source's turn, for the per-source summary; failures that end the
+    // attempt are recorded where they leave.
+    let ended = |outcome: Outcome| trace.source_attempt(kind, source, wire, outcome);
+    let ended_with = |failure: Failure| {
+      let failure = failure.asset(kind).source(source);
+      ended(Outcome::failed(&failure));
+      DownloadError::from(failure)
     };
     // Moves on to the next source unless the failed check was the cache's.
     let next = |index: usize| if cached { index } else { index + 1 };
     let failed_here = |failure: Failure| {
       let failure = failure.asset(kind).source(source);
       trace.source_failed(&failure);
+      ended(Outcome::failed(&failure));
       // Progress events are coarse; record what this source left on disk.
       trace.progress(done_bytes + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
       log::warn!(
@@ -2704,7 +2715,7 @@ async fn download_asset(
         .await
         .map_err(|e| Failure::new(Stage::Verify, ErrorKind::Internal, e.to_string()))
         .and_then(|hash| hash)
-        .map_err(|failure| DownloadError::from(failure.asset(kind).source(source)))?;
+        .map_err(ended_with)?;
         trace.progress(done_bytes + asset.size);
         if hash != asset.sha256 {
           let origin = if cached { "cached download" } else { crate::download_diag::host_of(url) };
@@ -2714,14 +2725,16 @@ async fn download_asset(
           index = next(index);
           continue;
         }
-        crate::settings::rename_replacing(&part_path, &dir.join(asset.rel_path)).map_err(|e| {
-          let failure = Failure::io(Stage::Finalize, "could not move the downloaded file into place", &e);
-          DownloadError::from(failure.asset(kind).source(source))
-        })?;
+        crate::settings::rename_replacing(&part_path, &dir.join(asset.rel_path))
+          .map_err(|e| ended_with(Failure::io(Stage::Finalize, "could not move the downloaded file into place", &e)))?;
         trace.progress(done_bytes + asset.size);
+        ended(Outcome::Ok);
         return Ok(());
       }
-      Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
+      Err(DownloadError::Cancelled) => {
+        ended(Outcome::Cancelled);
+        return Err(DownloadError::Cancelled);
+      }
       Err(DownloadError::Failed(failure)) => {
         // Keep the .part -- the next source (byte-identical) resumes it.
         let mut failure = *failure;
@@ -2756,14 +2769,17 @@ async fn stream_to_part(
   done_bytes: u64,
   has_fallback: bool,
   trace: &DownloadTrace,
+  wire: &mut WireNote,
 ) -> Result<(), DownloadError> {
   use std::io::Write;
 
   let mut request = client.get(url);
   if offset > 0 {
     request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+    wire.range = true;
   }
   let response = crate::download_diag::send(request, cancel, DOWNLOAD_STALL_TIMEOUT).await?;
+  wire.endpoint = Some(crate::download_diag::Endpoint::classify(url, response.url()));
   let status = response.status();
   if !status.is_success() {
     return Err(Failure::status(status).into());
@@ -2771,6 +2787,7 @@ async fn stream_to_part(
   let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
   if append {
     trace.resumed();
+    wire.resumed = true;
   }
   let write_failed = |context: &str, e: std::io::Error| DownloadError::from(Failure::io(Stage::Write, context, &e));
   let mut out = fs::OpenOptions::new()
@@ -2847,6 +2864,19 @@ pub async fn download_model_for(
   match normalize_local_model_id(model) {
     NEMOTRON_MODEL_ID => crate::nemotron_asr::download_model(app, cancel, trace).await,
     _ => download_qwen_model(model, app, cancel, trace).await,
+  }
+}
+
+/// Whether an earlier download left any of this model's own files behind
+/// (whole or partial). The bundled runtime does not count: it is installed
+/// with the app, not downloaded.
+pub fn earlier_download_on_disk(model: &str) -> bool {
+  match normalize_local_model_id(model) {
+    NEMOTRON_MODEL_ID => crate::nemotron_asr::earlier_download_on_disk(),
+    _ => local_asr_dir().is_ok_and(|dir| {
+      qwen_files_present(&dir, model).contains(&true)
+        || qwen_assets(model).iter().any(|asset| fs::metadata(asset.part_path(&dir)).is_ok_and(|m| m.len() > 0))
+    }),
   }
 }
 

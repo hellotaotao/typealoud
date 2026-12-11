@@ -79,7 +79,13 @@ error (for example timeout, certificate not trusted, file locked by another prog
 mismatch), the download host by name (Hugging Face, ModelScope, GitHub or TypeAloud's own mirror),
 and the HTTP status or system error number. Each download source that failed along the way is listed
 the same way (source name, error kind, status or error number), also when a later source then
-succeeded. Never the error text, a web address or a file path.
+succeeded. The event also says how long the download took, whether it was started again after an
+earlier try (or "unknown" when the app can't tell), and, for each file, every source it tried in
+order: the source name or "already on disk", what kind of server answered (the source's own site,
+its download CDN, another server, or unknown when nothing answered), whether it asked to continue a
+partial file and whether the server did, and how that try ended (finished, cancelled, or the same
+error label as above). Never the error text, a web address, a server or host name, an IP address,
+response headers or a file path.
 
 Nothing is sent before you have passed the onboarding privacy page.
 
@@ -165,7 +171,7 @@ App 运行过的每一天对应一条，第二天发出：
 - `distinct_id` 是在这台电脑上随机生成的 ID，不来自硬件、账号、姓名或任何其他信息，除了这些统计行之外不和任何东西关联。
 - `dictations`、`failures` 是完成和失败的录音次数，`inserted_chars` 只是一个字数。
 - 另外还有几条首次使用时的一次性事件，每个安装最多发一次：引导走到了哪一步（`onboarding_step`）、完成引导（`onboarding_completed`）、第一次听写是否成功（`first_dictation`）。
-- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub 或 TypeAloud 自己的镜像）、HTTP 状态码或系统错误号。中途失败过的每个下载源也按同样方式列出（下载源名字、错误类型、状态码或错误号），即使后面换的源下载成功了也会列。绝不包含报错原文、网址或文件路径。
+- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub 或 TypeAloud 自己的镜像）、HTTP 状态码或系统错误号。中途失败过的每个下载源也按同样方式列出（下载源名字、错误类型、状态码或错误号），即使后面换的源下载成功了也会列。另外还会带上：这次下载用了多久；是不是之前试过之后再次开始（判断不了就记"未知"）；每个文件依次试过哪些源，每一次记下源的名字（或"本机已有文件"）、最后是哪类服务器应答的（下载源自己的网站、它的下载 CDN、其他服务器，没收到应答就记未知）、有没有请求接着已下载的部分续传以及服务器是否照办，以及这次的结果（完成、取消，或上面那种错误标签）。绝不包含报错原文、网址、服务器或主机名、IP 地址、响应头或文件路径。
 
 在你看过引导里的隐私页之前，什么都不会发送。
 

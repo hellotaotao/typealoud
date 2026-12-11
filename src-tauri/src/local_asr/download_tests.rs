@@ -18,20 +18,37 @@ enum Reply {
   Silent,
   /// Answers a TLS ClientHello with plain text.
   NotTls,
+  /// 302 to this URL.
+  Redirect(String),
+  /// Serves the whole body with 200 even when a Range was asked for.
+  IgnoreRange(Arc<Vec<u8>>),
 }
 
 fn serve(reply: Reply) -> String {
-  let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-  let addr = listener.local_addr().unwrap();
+  let port = serve_port(reply.clone());
   let scheme = if matches!(reply, Reply::NotTls) { "https" } else { "http" };
+  format!("{scheme}://127.0.0.1:{port}/asset.gguf")
+}
+
+/// The `Range` header of every request a server saw (`None` when absent).
+type Seen = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+
+fn serve_port(reply: Reply) -> u16 {
+  serve_port_seen(reply, Seen::default())
+}
+
+fn serve_port_seen(reply: Reply, seen: Seen) -> u16 {
+  let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  let port = listener.local_addr().unwrap().port();
   std::thread::spawn(move || {
     for stream in listener.incoming() {
       let Ok(stream) = stream else { break };
       let reply = reply.clone();
-      std::thread::spawn(move || answer(stream, reply));
+      let seen = seen.clone();
+      std::thread::spawn(move || answer(stream, reply, seen));
     }
   });
-  format!("{scheme}://{addr}/asset.gguf")
+  port
 }
 
 fn read_head(stream: &mut TcpStream) -> String {
@@ -46,7 +63,7 @@ fn read_head(stream: &mut TcpStream) -> String {
   String::from_utf8_lossy(&head).into_owned()
 }
 
-fn answer(mut stream: TcpStream, reply: Reply) {
+fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
   if matches!(reply, Reply::NotTls) {
     let mut hello = [0u8; 512];
     let _ = stream.read(&mut hello);
@@ -58,6 +75,7 @@ fn answer(mut stream: TcpStream, reply: Reply) {
     .lines()
     .find_map(|line| line.strip_prefix("range: bytes=").map(|rest| rest.trim().trim_end_matches('-').to_owned()))
     .and_then(|start| start.parse::<usize>().ok());
+  seen.lock().unwrap().push(range.map(|start| format!("bytes={start}-")));
   match reply {
     Reply::Status(code) => {
       let _ = write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -76,6 +94,13 @@ fn answer(mut stream: TcpStream, reply: Reply) {
     }
     Reply::Silent => std::thread::sleep(Duration::from_secs(5)),
     Reply::NotTls => unreachable!(),
+    Reply::Redirect(location) => {
+      let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+    Reply::IgnoreRange(bytes) => {
+      let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+      let _ = stream.write_all(&bytes);
+    }
   }
 }
 
@@ -438,4 +463,168 @@ async fn a_held_damaged_cache_ends_the_attempt() {
   let failure = failure(&result);
   assert_eq!((failure.stage, failure.kind, failure.os_error), (Stage::Verify, ErrorKind::FileLocked, Some(32)));
   assert_eq!(failure.source, Some(crate::download_diag::Source::Cache));
+}
+
+// --- Per-source summary: which sources were tried, who answered, and which one finished ---
+
+/// The app's client, with the real download hosts pointed at local servers so
+/// redirects and origin/CDN classification run on real host names.
+fn client_resolving(hosts: &[&str]) -> reqwest::Client {
+  let local: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+  hosts
+    .iter()
+    .fold(crate::http::client_builder().no_proxy(), |builder, host| builder.resolve(host, local))
+    .build()
+    .unwrap()
+}
+
+fn seed_part(dir: &Path, asset: &Asset, bytes: &[u8]) {
+  let part = asset.part_path(dir);
+  fs::create_dir_all(part.parent().unwrap()).unwrap();
+  fs::write(part, bytes).unwrap();
+}
+
+/// Runs the attempt's one terminal event through the usage queue, as
+/// `download_local_model` does, and returns what would be sent.
+fn queued(dir: &Path, result: &Result<(), DownloadError>, trace: &DownloadTrace) -> Vec<serde_json::Value> {
+  crate::usage::queue_download_for_test(&dir.join("usage-test.json"), true, "qwen3-asr-0.6b-q8_0", result, trace)
+}
+
+#[tokio::test]
+async fn a_cdn_403_then_a_resumed_fallback_is_one_event_naming_both_sources() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let half = body.len() / 2;
+  let cdn = serve_port(Reply::Status(403));
+  let modelscope = serve_port(Reply::Redirect(format!("http://cdn-lfs-cn-1.modelscope.cn:{cdn}/asset.gguf?Signature=secret")));
+  let hf_seen = Seen::default();
+  let hf = serve_port_seen(Reply::Body(body.clone()), hf_seen.clone());
+  let asset = asset_for(
+    vec![format!("http://modelscope.cn:{modelscope}/asset.gguf"), format!("http://huggingface.co:{hf}/asset.gguf")],
+    &body,
+  );
+  // An earlier attempt left half the file.
+  seed_part(temp.path(), &asset, &body[..half]);
+  let client = client_resolving(&["modelscope.cn", "cdn-lfs-cn-1.modelscope.cn", "huggingface.co"]);
+  let (result, trace) = fetch(temp.path(), &asset, &client, &CancellationToken::new()).await;
+  result.as_ref().unwrap();
+  assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+  assert_eq!(*hf_seen.lock().unwrap(), vec![Some(format!("bytes={half}-"))]);
+
+  let events = queued(temp.path(), &result, &trace);
+  assert_eq!(events.len(), 1, "one terminal event per attempt: {events:?}");
+  let properties = &events[0]["properties"];
+  assert_eq!(events[0]["event"], "model_download");
+  assert_eq!(properties["result"], "ok");
+  assert_eq!(properties["source_trail"], "modelscope:http_403");
+  assert_eq!(properties["mirror_switched"], true);
+  assert_eq!(properties["resumed"], true);
+  assert!(properties["duration_ms"].is_u64());
+  assert_eq!(
+    properties["source_attempts"],
+    serde_json::json!([
+      { "asset_kind": "model", "source": "modelscope", "endpoint": "cdn", "range": true, "resumed": false, "outcome": "http_403" },
+      { "asset_kind": "model", "source": "huggingface", "endpoint": "origin", "range": true, "resumed": true, "outcome": "ok" },
+    ])
+  );
+  let text = serde_json::to_string(&events).unwrap();
+  for secret in ["127.0.0.1", "modelscope.cn", "huggingface.co", "Signature", "secret", "asset.gguf", "download-test"] {
+    assert!(!text.contains(secret), "{secret} must not be sent: {text}");
+  }
+  assert!(!text.contains(&*temp.path().to_string_lossy()), "no local path: {text}");
+}
+
+#[tokio::test]
+async fn a_range_answered_with_200_restarts_and_says_it_did_not_resume() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let hf = serve_port(Reply::IgnoreRange(body.clone()));
+  let asset = asset_for(vec![format!("http://huggingface.co:{hf}/asset.gguf")], &body);
+  seed_part(temp.path(), &asset, &body[..1000]);
+  let (result, trace) = fetch(temp.path(), &asset, &client_resolving(&["huggingface.co"]), &CancellationToken::new()).await;
+  result.as_ref().unwrap();
+  assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body, "the 200 body replaced the old part");
+  let events = queued(temp.path(), &result, &trace);
+  assert_eq!(events.len(), 1);
+  let properties = &events[0]["properties"];
+  assert_eq!(properties["resumed"], false);
+  assert_eq!(
+    properties["source_attempts"],
+    serde_json::json!([
+      { "asset_kind": "model", "source": "huggingface", "endpoint": "origin", "range": true, "resumed": false, "outcome": "ok" },
+    ])
+  );
+}
+
+#[tokio::test]
+async fn a_cancel_while_waiting_records_the_source_as_cancelled_with_no_responder() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let asset = asset_for(vec![serve(Reply::Silent)], &body);
+  let cancel = CancellationToken::new();
+  let canceller = cancel.clone();
+  tokio::spawn(async move {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    canceller.cancel();
+  });
+  let (result, trace) = fetch(temp.path(), &asset, &client(), &cancel).await;
+  assert!(matches!(result, Err(DownloadError::Cancelled)));
+  let events = queued(temp.path(), &result, &trace);
+  assert_eq!(events.len(), 1);
+  let properties = &events[0]["properties"];
+  assert_eq!(properties["result"], "cancelled");
+  assert_eq!(
+    properties["source_attempts"],
+    serde_json::json!([
+      { "asset_kind": "model", "source": "other", "endpoint": "unknown", "range": false, "resumed": false, "outcome": "cancelled" },
+    ])
+  );
+}
+
+#[tokio::test]
+async fn no_response_at_all_leaves_the_responder_unknown() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+  let asset = asset_for(vec![format!("http://huggingface.co:{closed}/asset.gguf")], &body);
+  let (result, trace) = fetch(temp.path(), &asset, &client_resolving(&["huggingface.co"]), &CancellationToken::new()).await;
+  let failure = failure(&result);
+  assert_eq!(failure.kind, ErrorKind::Connect);
+  let events = queued(temp.path(), &result, &trace);
+  assert_eq!(events.len(), 1);
+  let attempts = &events[0]["properties"]["source_attempts"];
+  assert_eq!(attempts.as_array().unwrap().len(), 1);
+  assert_eq!(attempts[0]["source"], "huggingface");
+  assert_eq!(attempts[0]["endpoint"], "unknown");
+  assert_eq!(attempts[0]["outcome"], failure.outcome_label());
+  assert!(attempts[0]["outcome"].as_str().unwrap().starts_with("connect"));
+}
+
+#[tokio::test]
+async fn a_finished_part_on_disk_is_reported_as_the_cache_not_a_source() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let asset = asset_for(vec!["https://unused.invalid/asset.gguf".into()], &body);
+  seed_part(temp.path(), &asset, &body);
+  let (result, trace) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
+  result.as_ref().unwrap();
+  let events = queued(temp.path(), &result, &trace);
+  assert_eq!(
+    events[0]["properties"]["source_attempts"],
+    serde_json::json!([{ "asset_kind": "model", "source": "cache", "outcome": "ok" }])
+  );
+  assert_eq!(events[0]["properties"]["mirror_switched"], false);
+}
+
+#[tokio::test]
+async fn nothing_is_queued_with_statistics_off() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let asset = asset_for(vec![serve(Reply::Body(body.clone()))], &body);
+  let (result, trace) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
+  result.as_ref().unwrap();
+  let path = temp.path().join("usage-off.json");
+  let events = crate::usage::queue_download_for_test(&path, false, "qwen3-asr-0.6b-q8_0", &result, &trace);
+  assert!(events.is_empty());
+  assert!(!path.exists());
 }

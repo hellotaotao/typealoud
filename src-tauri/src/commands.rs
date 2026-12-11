@@ -2098,7 +2098,8 @@ pub async fn download_local_model(
     });
   }
 
-  let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model));
+  let trigger = crate::download_diag::user_trigger(model, crate::local_asr::earlier_download_on_disk(model));
+  let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model)).with_trigger(trigger);
   let result = crate::local_asr::download_model_for(model, app.clone(), cancel, &trace).await;
   *state.local_model_download.lock().unwrap() = None;
 

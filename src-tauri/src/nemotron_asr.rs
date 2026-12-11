@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
-use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Source, Stage};
+use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Outcome, Source, Stage, WireNote};
 use crate::local_asr::{Asset, ModelStatus, NEMOTRON_MODEL_ID};
 
 const MODEL_FILE: &str = "models/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf";
@@ -278,6 +278,11 @@ fn downloaded_bytes_at(base: &Path) -> u64 {
   model_downloaded_bytes_at(base) + runtime_downloaded_bytes_at(base)
 }
 
+/// Whether an earlier download left any of Nemotron's files behind.
+pub fn earlier_download_on_disk() -> bool {
+  base_dir().is_ok_and(|base| downloaded_bytes_at(&base) > 0)
+}
+
 pub fn model_status(downloading: bool) -> ModelStatus {
   if !supported() {
     return ModelStatus {
@@ -399,6 +404,7 @@ async fn download_asset(
       }
       requested = true;
     }
+    let mut wire = WireNote::default();
     let stream_result: Result<(), DownloadError> = async {
       if cached {
         return Ok(());
@@ -406,15 +412,18 @@ async fn download_asset(
       let mut request = client.get(url);
       if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        wire.range = true;
       }
       let stall = crate::local_asr::DOWNLOAD_STALL_TIMEOUT;
       let mut response = crate::download_diag::send(request, cancel, stall).await?;
+      wire.endpoint = Some(crate::download_diag::Endpoint::classify(url, response.url()));
       if !response.status().is_success() {
         return Err(Failure::status(response.status()).into());
       }
       let append = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
       if append {
         trace.resumed();
+        wire.resumed = true;
       }
       let write_failed =
         |error: std::io::Error| DownloadError::from(Failure::io(Stage::Write, "could not write the partial download", &error));
@@ -443,11 +452,20 @@ async fn download_asset(
     }
     .await;
 
+    // This source's turn, for the per-source summary; failures that end the
+    // attempt are recorded where they leave.
+    let ended = |outcome: Outcome| trace.source_attempt(kind, source, wire, outcome);
+    let ended_with = |failure: Failure| {
+      let failure = failure.asset(kind).source(source);
+      ended(Outcome::failed(&failure));
+      DownloadError::from(failure)
+    };
     // Moves on to the next source unless the failed check was the cache's.
     let next = |index: usize| if cached { index } else { index + 1 };
     let failed_here = |failure: Failure| {
       let failure = failure.asset(kind).source(source);
       trace.source_failed(&failure);
+      ended(Outcome::failed(&failure));
       // Progress events are coarse; record what this source left on disk.
       trace.progress(already + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
       log::warn!(
@@ -477,7 +495,7 @@ async fn download_asset(
           .await
           .map_err(|error| Failure::new(Stage::Verify, ErrorKind::Internal, error.to_string()))
           .and_then(|hash| hash)
-          .map_err(|failure| DownloadError::from(failure.asset(kind).source(source)))?;
+          .map_err(ended_with)?;
         trace.progress(already + asset.size);
         if hash != asset.sha256 {
           trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, format!("{host}: sha256 mismatch"))));
@@ -485,15 +503,17 @@ async fn download_asset(
           index = next(index);
           continue;
         }
-        crate::settings::rename_replacing(&part_path, &final_path).map_err(|error| {
-          let failure = Failure::io(Stage::Finalize, "could not move the downloaded file into place", &error);
-          DownloadError::from(failure.asset(kind).source(source))
-        })?;
+        crate::settings::rename_replacing(&part_path, &final_path)
+          .map_err(|error| ended_with(Failure::io(Stage::Finalize, "could not move the downloaded file into place", &error)))?;
         emit_progress(app, "downloading", already + asset.size, None);
         trace.progress(already + asset.size);
+        ended(Outcome::Ok);
         return Ok(());
       }
-      Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
+      Err(DownloadError::Cancelled) => {
+        ended(Outcome::Cancelled);
+        return Err(DownloadError::Cancelled);
+      }
       Err(DownloadError::Failed(failure)) => {
         let mut failure = *failure;
         failure.detail = format!("{host}: {}", failure.detail);

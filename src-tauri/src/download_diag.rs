@@ -12,7 +12,7 @@ use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -184,6 +184,163 @@ pub fn host_of(url: &str) -> &str {
   url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or(url)
 }
 
+/// Which kind of server gave the final response for a source, after any
+/// redirects: the source's own site, its file CDN, something else, or unknown
+/// when no response arrived. Only these labels leave the computer, never a
+/// host name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+  Origin,
+  Cdn,
+  Other,
+  Unknown,
+}
+
+impl Endpoint {
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::Origin => "origin",
+      Self::Cdn => "cdn",
+      Self::Other => "other",
+      Self::Unknown => "unknown",
+    }
+  }
+
+  /// Classify the host that answered `configured` (a source URL) after
+  /// redirects. CDN hosts are listed per source from where each one actually
+  /// redirects its files (checked 2026-12-11): Hugging Face to `*.cdn.hf.co`
+  /// (formerly `cdn-lfs*`, Xet storage under `xethub.hf.co`), ModelScope to
+  /// `cdn-*.modelscope.cn` or Alibaba Cloud storage, GitHub releases to
+  /// `*.githubusercontent.com`.
+  pub fn classify(configured: &str, final_url: &reqwest::Url) -> Self {
+    let Some(host) = final_url.host_str() else { return Self::Unknown };
+    let host = host.to_ascii_lowercase();
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    let (cdn, origin) = match Source::of(configured) {
+      Source::HuggingFace => (
+        under("cdn.hf.co") || under("xethub.hf.co")
+          || (host.starts_with("cdn-lfs") && (under("huggingface.co") || under("hf.co"))),
+        under("huggingface.co") || under("hf.co"),
+      ),
+      Source::ModelScope => (
+        (host.starts_with("cdn-") && under("modelscope.cn")) || under("aliyuncs.com"),
+        under("modelscope.cn"),
+      ),
+      Source::GitHub => (under("githubusercontent.com"), under("github.com")),
+      Source::TypeAloud => (under("vercel-storage.com"), under("typealoud.app")),
+      Source::Other | Source::Cache => {
+        let configured_host = reqwest::Url::parse(configured).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+        (false, configured_host.as_deref() == Some(host.as_str()))
+      }
+    };
+    if cdn {
+      Self::Cdn
+    } else if origin {
+      Self::Origin
+    } else {
+      Self::Other
+    }
+  }
+}
+
+/// What started a download attempt, as far as the app can prove it. Every
+/// current caller is a click (Settings or onboarding); nothing retries a
+/// download on its own. A first attempt cannot be told apart from one after an
+/// earlier run that left nothing on disk, so that case stays unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+  /// The user started it again after an earlier attempt for the same model:
+  /// one in this run of the app, or one that left files on disk.
+  UserRetry,
+  Unknown,
+}
+
+impl Trigger {
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::UserRetry => "user_retry",
+      Self::Unknown => "unknown",
+    }
+  }
+}
+
+static ATTEMPTED_THIS_RUN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Classify a user-started attempt for `model` and remember it for the rest of
+/// this run. `files_on_disk`: an earlier attempt left part of this model's
+/// own downloads behind (not the bundled runtime).
+pub fn user_trigger(model: &str, files_on_disk: bool) -> Trigger {
+  let mut attempted = ATTEMPTED_THIS_RUN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+  let earlier_this_run = attempted.iter().any(|seen| seen == model);
+  if !earlier_this_run {
+    attempted.push(model.to_owned());
+  }
+  if earlier_this_run || files_on_disk {
+    Trigger::UserRetry
+  } else {
+    Trigger::Unknown
+  }
+}
+
+/// What one request to one source did on the wire, filled in as it goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WireNote {
+  /// Set once a response arrived; `None` means none did.
+  pub endpoint: Option<Endpoint>,
+  /// The request asked for `Range: bytes=N-` to continue a `.part`.
+  pub range: bool,
+  /// The server answered 206 and the `.part` was continued.
+  pub resumed: bool,
+}
+
+/// How one source's turn ended, in fixed labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+  Ok,
+  Cancelled,
+  /// `"http_403"`, `"connect_10061"`, `"hash_mismatch"`: see `Failure::outcome_label`.
+  Failed(String),
+}
+
+impl Outcome {
+  pub fn failed(failure: &Failure) -> Self {
+    Self::Failed(failure.outcome_label())
+  }
+
+  fn label(&self) -> &str {
+    match self {
+      Self::Ok => "ok",
+      Self::Cancelled => "cancelled",
+      Self::Failed(label) => label,
+    }
+  }
+}
+
+/// One source's turn at one file: a network request, or the check of a
+/// complete `.part` already on disk (`source` = cache, no request).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceAttempt {
+  pub asset: AssetKind,
+  pub source: Source,
+  pub wire: WireNote,
+  pub outcome: Outcome,
+}
+
+impl SourceAttempt {
+  fn to_json(&self) -> Value {
+    let mut entry = Map::new();
+    entry.insert("asset_kind".into(), json!(self.asset.label()));
+    entry.insert("source".into(), json!(self.source.label()));
+    if self.source != Source::Cache {
+      entry.insert("endpoint".into(), json!(self.wire.endpoint.unwrap_or(Endpoint::Unknown).label()));
+      entry.insert("range".into(), json!(self.wire.range));
+      entry.insert("resumed".into(), json!(self.wire.resumed));
+    }
+    entry.insert("outcome".into(), json!(self.outcome.label()));
+    Value::Object(entry)
+  }
+}
+
 #[derive(Clone, Debug)]
 pub struct Failure {
   pub asset: Option<AssetKind>,
@@ -259,11 +416,15 @@ impl Failure {
   /// One source's outcome as fixed labels: `"huggingface:http_403"`,
   /// `"modelscope:connect_10060"`, `"cache:hash_mismatch"`.
   pub fn source_label(&self) -> String {
-    let source = self.source.map_or("unknown", Source::label);
+    format!("{}:{}", self.source.map_or("unknown", Source::label), self.outcome_label())
+  }
+
+  /// `"http_403"`, `"connect_10060"`, `"hash_mismatch"`.
+  pub fn outcome_label(&self) -> String {
     match (self.http_status, self.os_error) {
-      (Some(code), _) => format!("{source}:http_{code}"),
-      (None, Some(code)) => format!("{source}:{}_{code}", self.kind.label()),
-      (None, None) => format!("{source}:{}", self.kind.label()),
+      (Some(code), _) => format!("http_{code}"),
+      (None, Some(code)) => format!("{}_{code}", self.kind.label()),
+      (None, None) => self.kind.label().to_owned(),
     }
   }
 
@@ -299,24 +460,54 @@ impl DownloadError {
   }
 }
 
-/// What happened during one download attempt (one press of "Download"),
-/// across all of its assets. Shared by reference with the download code.
 /// Enough for every source of every file in one attempt, with a retry each.
 const MAX_SOURCE_FAILURES: usize = 12;
+/// Every source turn of every file in one attempt: up to three files with two
+/// sources each, plus cache checks and a retry of each.
+const MAX_SOURCE_ATTEMPTS: usize = 16;
 
+/// What happened during one download attempt (one press of "Download"),
+/// across all of its assets. Shared by reference with the download code.
 #[derive(Debug, Default)]
 pub struct DownloadTrace {
   total: u64,
+  started: Option<Instant>,
+  trigger: Option<Trigger>,
   progress: AtomicU64,
   mirror_switched: AtomicBool,
   resumed: AtomicBool,
   /// Every source failure of the attempt, across all its files, in order.
   source_failures: Mutex<Vec<String>>,
+  /// Every source turn of the attempt, successes and cache checks included.
+  source_attempts: Mutex<Vec<SourceAttempt>>,
 }
 
 impl DownloadTrace {
   pub fn new(total: u64) -> Self {
-    Self { total, ..Self::default() }
+    Self { total, started: Some(Instant::now()), ..Self::default() }
+  }
+
+  pub fn with_trigger(mut self, trigger: Trigger) -> Self {
+    self.trigger = Some(trigger);
+    self
+  }
+
+  /// Record how one source's turn at one file ended. Switching to a mirror
+  /// inside the attempt adds a turn; it never starts a new attempt.
+  pub fn source_attempt(&self, asset: AssetKind, source: Source, wire: WireNote, outcome: Outcome) {
+    let mut attempts = self.source_attempts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if attempts.len() < MAX_SOURCE_ATTEMPTS {
+      attempts.push(SourceAttempt { asset, source, wire, outcome });
+    }
+  }
+
+  pub fn source_attempts(&self) -> Vec<SourceAttempt> {
+    self.source_attempts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+  }
+
+  /// Milliseconds since the attempt started.
+  pub fn elapsed_ms(&self) -> Option<u64> {
+    self.started.map(|started| started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
   }
 
   /// Aggregate bytes on disk so far (already present assets included).
@@ -448,6 +639,16 @@ pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrac
   // Also on success: which sources failed before one worked.
   if let Some(trail) = trace.source_trail() {
     properties.insert("source_trail".into(), json!(trail));
+  }
+  let attempts = trace.source_attempts();
+  if !attempts.is_empty() {
+    properties.insert("source_attempts".into(), Value::Array(attempts.iter().map(SourceAttempt::to_json).collect()));
+  }
+  if let Some(ms) = trace.elapsed_ms() {
+    properties.insert("duration_ms".into(), json!(ms));
+  }
+  if let Some(trigger) = trace.trigger {
+    properties.insert("trigger".into(), json!(trigger.label()));
   }
   let Err(error) = result else {
     return properties;
@@ -586,6 +787,49 @@ mod tests {
   use super::*;
 
   #[test]
+  fn responders_are_classified_against_their_source() {
+    let classify = |configured: &str, answered: &str| Endpoint::classify(configured, &reqwest::Url::parse(answered).unwrap());
+    let hf = "https://huggingface.co/org/repo/resolve/abc/model.gguf";
+    assert_eq!(classify(hf, hf), Endpoint::Origin);
+    assert_eq!(classify(hf, "https://us.aws.cdn.hf.co/x?X-Amz-Signature=s"), Endpoint::Cdn);
+    assert_eq!(classify(hf, "https://cas-bridge.xethub.hf.co/x"), Endpoint::Cdn);
+    assert_eq!(classify(hf, "https://cdn-lfs-us-1.hf.co/x"), Endpoint::Cdn);
+    assert_eq!(classify(hf, "https://proxy.example.com/x"), Endpoint::Other);
+    let ms = "https://modelscope.cn/models/org/repo/resolve/abc/model.gguf";
+    assert_eq!(classify(ms, ms), Endpoint::Origin);
+    assert_eq!(classify(ms, "https://www.modelscope.cn/x"), Endpoint::Origin);
+    assert_eq!(classify(ms, "https://cdn-lfs-cn-1.modelscope.cn/x"), Endpoint::Cdn);
+    assert_eq!(classify(ms, "https://bucket.oss-cn-hangzhou.aliyuncs.com/x"), Endpoint::Cdn);
+    assert_eq!(classify(ms, "https://us.aws.cdn.hf.co/x"), Endpoint::Other, "another source's CDN is not this one's");
+    let gh = "https://github.com/org/repo/releases/download/v1/a.zip";
+    assert_eq!(classify(gh, "https://release-assets.githubusercontent.com/x"), Endpoint::Cdn);
+    assert_eq!(classify("https://typealoud.app/download/a.zip", "https://typealoud.app/download/a.zip"), Endpoint::Origin);
+    assert_eq!(classify("http://127.0.0.1:9/a", "http://127.0.0.1:10/b"), Endpoint::Origin);
+    assert_eq!(classify("http://127.0.0.1:9/a", "http://localhost:10/b"), Endpoint::Other);
+  }
+
+  #[test]
+  fn a_retry_is_only_claimed_when_an_earlier_attempt_is_known() {
+    assert_eq!(user_trigger("trigger-test-a", false), Trigger::Unknown, "could be a first try or a retry after a run that left nothing");
+    assert_eq!(user_trigger("trigger-test-a", false), Trigger::UserRetry, "the same model again in this run");
+    assert_eq!(user_trigger("trigger-test-b", true), Trigger::UserRetry, "an earlier attempt left files");
+    let trace = DownloadTrace::new(10).with_trigger(Trigger::UserRetry);
+    let properties = event_properties(&Ok(()), &trace);
+    assert_eq!(properties["trigger"], "user_retry");
+    assert!(properties["duration_ms"].is_u64());
+    assert!(!properties.contains_key("source_attempts"), "no source was tried");
+  }
+
+  #[test]
+  fn the_source_summary_is_capped() {
+    let trace = DownloadTrace::new(10);
+    for _ in 0..40 {
+      trace.source_attempt(AssetKind::Model, Source::HuggingFace, WireNote::default(), Outcome::Ok);
+    }
+    assert_eq!(trace.source_attempts().len(), MAX_SOURCE_ATTEMPTS);
+  }
+
+  #[test]
   fn windows_codes_separate_locked_denied_and_full() {
     use io::ErrorKind as K;
     assert_eq!(io_kind(K::PermissionDenied, Some(32), true), ErrorKind::FileLocked);
@@ -651,21 +895,39 @@ mod tests {
     let mut primary = first.clone();
     primary.detail = "failed to download models/x.gguf: see the log".into();
     let error = DownloadError::from(primary.asset(AssetKind::AudioProjector));
-    let trace = DownloadTrace::new(100);
+    let trace = DownloadTrace::new(100).with_trigger(Trigger::Unknown);
     trace.source_failed(&first);
+    trace.source_attempt(AssetKind::AudioProjector, Source::HuggingFace, WireNote::default(), Outcome::failed(&first));
     trace.source_failed(&second);
+    let wire = WireNote { endpoint: Some(Endpoint::Cdn), range: true, resumed: true };
+    trace.source_attempt(AssetKind::AudioProjector, Source::ModelScope, wire, Outcome::failed(&second));
     trace.progress(30);
     trace.switched_source();
     let properties = event_properties(&Err(error), &trace);
     let allowed = [
       "result", "mirror_switched", "resumed", "progress_bucket", "asset_kind", "stage",
-      "error_kind", "http_status", "os_error_code", "source", "source_trail",
+      "error_kind", "http_status", "os_error_code", "source", "source_trail", "source_attempts",
+      "duration_ms", "trigger",
     ];
+    let allowed_in_attempt = ["asset_kind", "source", "endpoint", "range", "resumed", "outcome"];
     for (key, value) in &properties {
       assert!(allowed.contains(&key.as_str()), "unexpected key {key}");
       let text = value.to_string();
       assert!(!text.contains('/') && !text.contains('\\') && !text.contains("Alice"), "{key}={text}");
     }
+    for attempt in properties["source_attempts"].as_array().unwrap() {
+      for key in attempt.as_object().unwrap().keys() {
+        assert!(allowed_in_attempt.contains(&key.as_str()), "unexpected attempt key {key}");
+      }
+    }
+    assert_eq!(
+      properties["source_attempts"],
+      json!([
+        { "asset_kind": "audio_projector", "source": "huggingface", "endpoint": "unknown", "range": false, "resumed": false, "outcome": "http_403" },
+        { "asset_kind": "audio_projector", "source": "modelscope", "endpoint": "cdn", "range": true, "resumed": true, "outcome": format!("disk_full_{disk_full}") },
+      ])
+    );
+    assert_eq!(properties["trigger"], "unknown");
     assert_eq!(properties["result"], "error");
     assert_eq!(properties["asset_kind"], "audio_projector");
     assert_eq!(properties["stage"], "request");

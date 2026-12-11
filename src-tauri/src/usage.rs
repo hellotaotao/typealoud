@@ -440,6 +440,24 @@ pub fn spawn_periodic_sends() {
   });
 }
 
+/// Queues one attempt's event in a usage file at `path`, as the app does, and
+/// returns everything that would be sent next.
+#[cfg(test)]
+pub(crate) fn queue_download_for_test(
+  path: &Path,
+  usage_stats: bool,
+  model: &str,
+  result: &Result<(), DownloadError>,
+  trace: &DownloadTrace,
+) -> Vec<Value> {
+  let config = AppConfig { usage_stats, ..AppConfig::default() };
+  update_if_enabled(path, &config, |store, _| apply_model_download(store, model, result, trace)).unwrap();
+  if !path.exists() {
+    return Vec::new();
+  }
+  build_batch(&read_store(path), today(), false).0
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
