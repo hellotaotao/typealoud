@@ -149,6 +149,8 @@ pub fn run() {
       }
     })
     .setup(|app| {
+      // Before anything below writes settings, History or model files.
+      let launch = usage::snapshot_launch();
       // Logging: dev → Info to stdout; release → Warn+ and count-only lifecycle
       // Info events to a size-capped rotating
       // file at ~/Library/Logs/com.tao.typealoud/TypeAloud.log, so a shipped build
@@ -194,6 +196,10 @@ pub fn run() {
         }
       }
       hardware::local_tier();
+      // Off the setup thread: the readiness check may unpack the bundled
+      // runtime, as Settings' own check does. Downloads only start from a
+      // click in a window that is still loading, so this lands first.
+      std::thread::spawn(move || usage::record_launch(launch));
       #[cfg(windows)]
       platform::log_startup_task_state();
 

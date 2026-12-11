@@ -2100,6 +2100,7 @@ pub async fn download_local_model(
 
   let trigger = crate::download_diag::user_trigger(model, crate::local_asr::earlier_download_on_disk(model));
   let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model)).with_trigger(trigger);
+  crate::usage::record_model_download_started(model, trigger);
   let result = crate::local_asr::download_model_for(model, app.clone(), cancel, &trace).await;
   *state.local_model_download.lock().unwrap() = None;
 

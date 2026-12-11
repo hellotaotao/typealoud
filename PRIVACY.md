@@ -70,6 +70,13 @@ the onboarding step reached (`onboarding_step`: welcome, privacy, engine, polish
 shortcut, practice), finishing onboarding (`onboarding_completed`), and whether the very first dictation
 worked (`first_dictation`).
 
+Once per app version, on its first launch, `setup_baseline` says whether this looks like a new
+install, an update (with the version it came from) or can't be told, and whether the selected engine
+was ready, still needed its model downloaded, or still needed an API key. The version number the
+app last ran is kept in a small local file for this, also when statistics are off. When a dictation
+first works on a version, `first_success` names the engine. Each event also carries the app version
+that recorded it.
+
 Each local model download sends one `model_download` event when it ends: the model name, whether it
 finished, failed or was cancelled, whether it switched to a backup download source or resumed an
 interrupted file, and, unless it finished, roughly how far it got (0, under 25%, 25–50%, 50–75%, over
@@ -85,7 +92,9 @@ order: the source name or "already on disk", what kind of server answered (the s
 its download CDN, another server, or unknown when nothing answered), whether it asked to continue a
 partial file and whether the server did, and how that try ended (finished, cancelled, or the same
 error label as above). Never the error text, a web address, a server or host name, an IP address,
-response headers or a file path.
+response headers or a file path. When you start a download, `model_download_started` sends the model
+name and the same "started again" label, so a download that never reported back can be told apart
+from one that never started.
 
 Nothing is sent before you have passed the onboarding privacy page.
 
@@ -171,7 +180,8 @@ App 运行过的每一天对应一条，第二天发出：
 - `distinct_id` 是在这台电脑上随机生成的 ID，不来自硬件、账号、姓名或任何其他信息，除了这些统计行之外不和任何东西关联。
 - `dictations`、`failures` 是完成和失败的录音次数，`inserted_chars` 只是一个字数。
 - 另外还有几条首次使用时的一次性事件，每个安装最多发一次：引导走到了哪一步（`onboarding_step`）、完成引导（`onboarding_completed`）、第一次听写是否成功（`first_dictation`）。
-- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub 或 TypeAloud 自己的镜像）、HTTP 状态码或系统错误号。中途失败过的每个下载源也按同样方式列出（下载源名字、错误类型、状态码或错误号），即使后面换的源下载成功了也会列。另外还会带上：这次下载用了多久；是不是之前试过之后再次开始（判断不了就记"未知"）；每个文件依次试过哪些源，每一次记下源的名字（或"本机已有文件"）、最后是哪类服务器应答的（下载源自己的网站、它的下载 CDN、其他服务器，没收到应答就记未知）、有没有请求接着已下载的部分续传以及服务器是否照办，以及这次的结果（完成、取消，或上面那种错误标签）。绝不包含报错原文、网址、服务器或主机名、IP 地址、响应头或文件路径。
+- 每个版本第一次启动时发一条 `setup_baseline`：看起来是新装、升级（附上之前的版本号）还是判断不了，以及当前选的引擎是可以直接用、还要下载模型，还是还缺 API key。为此应用会在本机一个小文件里记下上次运行的版本号，统计关闭时也会记。每个版本第一次听写成功时发一条 `first_success`，带上引擎名。这些事件都带着记录它的应用版本号。
+- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub 或 TypeAloud 自己的镜像）、HTTP 状态码或系统错误号。中途失败过的每个下载源也按同样方式列出（下载源名字、错误类型、状态码或错误号），即使后面换的源下载成功了也会列。另外还会带上：这次下载用了多久；是不是之前试过之后再次开始（判断不了就记"未知"）；每个文件依次试过哪些源，每一次记下源的名字（或"本机已有文件"）、最后是哪类服务器应答的（下载源自己的网站、它的下载 CDN、其他服务器，没收到应答就记未知）、有没有请求接着已下载的部分续传以及服务器是否照办，以及这次的结果（完成、取消，或上面那种错误标签）。绝不包含报错原文、网址、服务器或主机名、IP 地址、响应头或文件路径。开始下载时发一条 `model_download_started`：模型名和同样的"是否再次开始"标签，用来区分"开始了但没有结果"和"根本没开始"。
 
 在你看过引导里的隐私页之前，什么都不会发送。
 

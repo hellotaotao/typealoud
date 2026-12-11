@@ -53,6 +53,12 @@ struct UsageStore {
   disclosure_seen: bool,
   #[serde(default)]
   first_dictation_recorded: bool,
+  /// The version whose `setup_baseline` was queued; one per install and version.
+  #[serde(default)]
+  baseline_version: String,
+  /// The version whose `first_success` was queued; one per install and version.
+  #[serde(default)]
+  first_success_version: String,
   #[serde(default)]
   onboarding_steps: Vec<String>,
   /// Keyed by local date, `YYYY-MM-DD`.
@@ -178,6 +184,10 @@ fn queue_event(store: &mut UsageStore, event: &str, properties: Value) {
     Value::Object(map) => map,
     _ => Map::new(),
   };
+  // The version that queued it: an event can wait for the next upload, which
+  // may come from a newer version.
+  let mut properties = properties;
+  properties.entry("app_version").or_insert_with(|| json!(app_version()));
   store.events.push(QueuedEvent {
     event: event.into(),
     timestamp: Utc::now().to_rfc3339(),
@@ -204,10 +214,17 @@ fn apply_dictation(store: &mut UsageStore, config: &AppConfig, date: NaiveDate, 
   } else {
     day.failures += 1;
   }
+  // The very first session, whatever its result (kept as it was).
   if !store.first_dictation_recorded {
     store.first_dictation_recorded = true;
     let result = if succeeded { "ok" } else { "error" };
     queue_event(store, "first_dictation", json!({ "result": result, "engine": engine_label(config) }));
+  }
+  // The first session that worked on this version, so a setup whose first try
+  // failed still shows when it started working.
+  if succeeded && store.first_success_version != app_version() {
+    store.first_success_version = app_version().into();
+    queue_event(store, "first_success", json!({ "engine": engine_label(config) }));
   }
 }
 
@@ -245,6 +262,142 @@ fn apply_onboarding_step(store: &mut UsageStore, step: &str) {
 
 pub fn record_onboarding_completed() {
   update(|store, _| queue_event(store, "onboarding_completed", json!({})));
+}
+
+/// Records the version that last ran, kept whether or not statistics are on:
+/// it is how a later launch tells an upgrade from a fresh install.
+const LAST_RUN_VERSION_FILE: &str = "last-run-version";
+
+/// How the app came to be running this version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallContext {
+  /// Nothing of an earlier install was on disk.
+  Fresh,
+  /// An earlier version ran here. `from` is unknown for installs that last ran
+  /// a version from before the version record existed.
+  Upgrade { from: Option<String> },
+  /// No version record and no settings, but other data was left behind
+  /// (partly cleared app data, say): neither fresh nor upgrade can be claimed.
+  Unknown,
+}
+
+impl InstallContext {
+  fn label(&self) -> &'static str {
+    match self {
+      Self::Fresh => "fresh",
+      Self::Upgrade { .. } => "upgrade",
+      Self::Unknown => "unknown",
+    }
+  }
+}
+
+/// What was on disk before this launch wrote anything.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchSnapshot {
+  previous_version: Option<String>,
+  config_existed: bool,
+  other_data_existed: bool,
+}
+
+/// Take this at the very start of setup, before anything creates settings,
+/// History or model files.
+pub fn snapshot_launch() -> Option<LaunchSnapshot> {
+  let dir = match settings::app_data_dir() {
+    Ok(dir) => dir,
+    Err(error) => {
+      eprintln!("usage: no data directory for the launch snapshot: {error:#}");
+      return None;
+    }
+  };
+  let previous_version = std::fs::read_to_string(dir.join(LAST_RUN_VERSION_FILE))
+    .ok()
+    .map(|text| text.trim().to_owned())
+    .filter(|text| is_version(text));
+  let models = [
+    crate::local_asr::QWEN_MODEL_ID,
+    crate::local_asr::QWEN_LARGE_MODEL_ID,
+    crate::local_asr::NEMOTRON_MODEL_ID,
+  ];
+  let other_data_existed = dir.join(settings::HISTORY_FILE_NAME).exists()
+    || dir.join(USAGE_FILE_NAME).exists()
+    || models.iter().any(|model| crate::local_asr::earlier_download_on_disk(model));
+  Some(LaunchSnapshot {
+    previous_version,
+    config_existed: dir.join(settings::CONFIG_FILE_NAME).exists(),
+    other_data_existed,
+  })
+}
+
+/// Only a plain version number is ever reported back from the record file.
+fn is_version(text: &str) -> bool {
+  !text.is_empty() && text.len() <= 20 && text.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
+}
+
+/// `None` when this version already ran here: only its first launch has a
+/// baseline, so restarts and late opt-ins never make one up.
+fn launch_context(snapshot: &LaunchSnapshot, current: &str) -> Option<InstallContext> {
+  match snapshot.previous_version.as_deref() {
+    Some(previous) if previous == current => None,
+    Some(previous) => Some(InstallContext::Upgrade { from: Some(previous.to_owned()) }),
+    None if snapshot.config_existed => Some(InstallContext::Upgrade { from: None }),
+    None if snapshot.other_data_existed => Some(InstallContext::Unknown),
+    None => Some(InstallContext::Fresh),
+  }
+}
+
+/// Whether the selected engine can dictate right now, by the same check that
+/// drives Settings and Home (`engineBlocker`).
+fn model_state(engine_blocker: &str) -> &'static str {
+  match engine_blocker {
+    "" => "ready",
+    "local-model-missing" => "needs_download",
+    "api-key-missing" => "needs_key",
+    _ => "unknown",
+  }
+}
+
+/// Once per version, at startup and before any download can start: record the
+/// version for the next launch and, with statistics on, queue `setup_baseline`.
+pub fn record_launch(snapshot: Option<LaunchSnapshot>) {
+  let Some(snapshot) = snapshot else { return };
+  let current = app_version();
+  let context = launch_context(&snapshot, current);
+  let marker = settings::app_data_dir().and_then(|dir| settings::atomic_write(&dir.join(LAST_RUN_VERSION_FILE), current));
+  if let Err(error) = marker {
+    log::warn!("usage: could not record the running version: {error:#}");
+  }
+  let Some(context) = context else { return };
+  update(|store, config| {
+    let blocker = settings::SettingsPayload::from_config(config).engine_blocker;
+    apply_setup_baseline(store, config, &context, model_state(blocker));
+  });
+}
+
+fn apply_setup_baseline(store: &mut UsageStore, config: &AppConfig, context: &InstallContext, model_state: &str) {
+  if store.baseline_version == app_version() {
+    return;
+  }
+  store.baseline_version = app_version().into();
+  let mut properties = json!({
+    "install_context": context.label(),
+    "model_state": model_state,
+    "engine": engine_label(config),
+  });
+  if let InstallContext::Upgrade { from: Some(previous) } = context {
+    properties["previous_version"] = json!(previous);
+  }
+  queue_event(store, "setup_baseline", properties);
+}
+
+/// A user-started download begins. Paired with the terminal `model_download`,
+/// it shows attempts that never reported a result (the app quit or crashed
+/// mid-download). A mirror switch inside the attempt is not a new start.
+pub fn record_model_download_started(model: &str, trigger: download_diag::Trigger) {
+  update(|store, _| apply_model_download_started(store, model, trigger));
+}
+
+fn apply_model_download_started(store: &mut UsageStore, model: &str, trigger: download_diag::Trigger) {
+  queue_event(store, "model_download_started", json!({ "model": model, "trigger": trigger.label() }));
 }
 
 /// One event per download attempt, whatever its outcome. The diagnostic
@@ -591,6 +744,196 @@ mod tests {
     })
     .unwrap();
     assert!(!path.exists());
+  }
+
+  fn snapshot(previous: Option<&str>, config_existed: bool, other_data_existed: bool) -> LaunchSnapshot {
+    LaunchSnapshot { previous_version: previous.map(str::to_owned), config_existed, other_data_existed }
+  }
+
+  /// What `record_launch` queues, against a usage file at `path`.
+  fn launch(path: &Path, config: &AppConfig, snapshot: &LaunchSnapshot, model_state: &str) {
+    if let Some(context) = launch_context(snapshot, app_version()) {
+      update_if_enabled(path, config, |store, config| apply_setup_baseline(store, config, &context, model_state)).unwrap();
+    }
+  }
+
+  fn dictate(path: &Path, config: &AppConfig, succeeded: bool) {
+    update_if_enabled(path, config, |store, config| apply_dictation(store, config, date("2026-12-11"), succeeded)).unwrap();
+  }
+
+  fn download(path: &Path, config: &AppConfig, result: Result<(), DownloadError>) {
+    let trace = DownloadTrace::new(100);
+    update_if_enabled(path, config, |store, _| {
+      apply_model_download_started(store, "qwen3-asr-0.6b-q8_0", download_diag::Trigger::Unknown);
+      apply_model_download(store, "qwen3-asr-0.6b-q8_0", &result, &trace);
+    })
+    .unwrap();
+  }
+
+  fn queued(path: &Path) -> Vec<(String, Map<String, Value>)> {
+    read_store(path).events.into_iter().map(|event| (event.event, event.properties)).collect()
+  }
+
+  fn names(events: &[(String, Map<String, Value>)]) -> Vec<&str> {
+    events.iter().map(|(name, _)| name.as_str()).collect()
+  }
+
+  #[test]
+  fn a_fresh_install_without_a_model_shows_the_whole_setup_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    launch(&path, &config, &snapshot(None, false, false), "needs_download");
+    download(&path, &config, Ok(()));
+    dictate(&path, &config, true);
+    let events = queued(&path);
+    assert_eq!(
+      names(&events),
+      ["setup_baseline", "model_download_started", "model_download", "first_dictation", "first_success"]
+    );
+    let baseline = &events[0].1;
+    assert_eq!(baseline["install_context"], "fresh");
+    assert_eq!(baseline["model_state"], "needs_download");
+    assert_eq!(baseline["engine"], "local/qwen3-asr-0.6b-q8_0");
+    assert!(baseline.get("previous_version").is_none());
+    assert_eq!(events[1].1["trigger"], "unknown");
+    for (name, properties) in &events {
+      assert_eq!(properties["app_version"], app_version(), "{name} carries the version that queued it");
+    }
+  }
+
+  #[test]
+  fn an_upgrade_that_kept_its_model_dictates_without_entering_the_download_funnel() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    launch(&path, &config, &snapshot(Some("1.0.0"), true, true), "ready");
+    for _ in 0..3 {
+      dictate(&path, &config, true);
+    }
+    let events = queued(&path);
+    assert_eq!(names(&events), ["setup_baseline", "first_dictation", "first_success"]);
+    assert_eq!(events[0].1["install_context"], "upgrade");
+    assert_eq!(events[0].1["previous_version"], "1.0.0");
+    assert_eq!(events[0].1["model_state"], "ready");
+  }
+
+  #[test]
+  fn an_upgrade_that_still_needs_a_model_is_counted_apart_from_new_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    launch(&path, &config, &snapshot(Some("1.0.0"), true, false), "needs_download");
+    download(&path, &config, Err(DownloadError::Cancelled));
+    let events = queued(&path);
+    assert_eq!(names(&events), ["setup_baseline", "model_download_started", "model_download"]);
+    assert_eq!(events[0].1["install_context"], "upgrade");
+    assert_eq!(events[0].1["model_state"], "needs_download");
+    assert_eq!(events[2].1["result"], "cancelled");
+  }
+
+  #[test]
+  fn a_first_dictation_that_fails_still_reports_the_first_success_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    dictate(&path, &config, false);
+    dictate(&path, &config, true);
+    dictate(&path, &config, true);
+    let events = queued(&path);
+    assert_eq!(names(&events), ["first_dictation", "first_success"]);
+    assert_eq!(events[0].1["result"], "error");
+  }
+
+  #[test]
+  fn the_install_context_is_only_claimed_on_evidence() {
+    let current = app_version();
+    assert_eq!(launch_context(&snapshot(None, false, false), current), Some(InstallContext::Fresh));
+    assert_eq!(
+      launch_context(&snapshot(None, true, true), current),
+      Some(InstallContext::Upgrade { from: None }),
+      "settings from a version that predates the version record"
+    );
+    assert_eq!(
+      launch_context(&snapshot(None, false, true), current),
+      Some(InstallContext::Unknown),
+      "settings gone but History or models left: partly cleared, not new"
+    );
+    assert_eq!(
+      launch_context(&snapshot(Some("1.0.0"), false, false), current),
+      Some(InstallContext::Upgrade { from: Some("1.0.0".into()) })
+    );
+    assert_eq!(launch_context(&snapshot(Some(current), true, true), current), None, "not this version's first launch");
+    assert!(is_version("1.0.0"));
+    assert!(!is_version("C:\\Users\\x") && !is_version("") && !is_version("1.2.3-beta"));
+    assert_eq!(model_state(""), "ready");
+    assert_eq!(model_state("local-model-missing"), "needs_download");
+    assert_eq!(model_state("api-key-missing"), "needs_key");
+    assert_eq!(model_state("provider-invalid"), "unknown");
+  }
+
+  #[test]
+  fn an_unknown_first_launch_is_reported_as_unknown_and_never_as_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    launch(&path, &config(), &snapshot(None, false, true), "needs_download");
+    let events = queued(&path);
+    assert_eq!(events[0].1["install_context"], "unknown");
+  }
+
+  #[test]
+  fn statistics_turned_on_after_the_first_launch_make_up_no_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let mut config = config();
+    // First launch of this version with statistics off: nothing is kept.
+    config.usage_stats = false;
+    launch(&path, &config, &snapshot(None, false, false), "needs_download");
+    dictate(&path, &config, true);
+    assert!(!path.exists());
+    // Turned on later; the next launch finds this version already recorded.
+    config.usage_stats = true;
+    launch(&path, &config, &snapshot(Some(app_version()), true, true), "ready");
+    download(&path, &config, Ok(()));
+    let events = queued(&path);
+    assert_eq!(names(&events), ["model_download_started", "model_download"], "no invented baseline");
+  }
+
+  #[test]
+  fn restarts_do_not_repeat_the_baseline_or_the_first_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    // A launch whose version record could not be written looks like a first
+    // launch again; the usage file's own marker still holds it to one.
+    launch(&path, &config, &snapshot(Some("1.0.0"), true, true), "ready");
+    launch(&path, &config, &snapshot(Some("1.0.0"), true, true), "ready");
+    launch(&path, &config, &snapshot(Some(app_version()), true, true), "ready");
+    dictate(&path, &config, true);
+    dictate(&path, &config, true);
+    let events = queued(&path);
+    assert_eq!(names(&events), ["setup_baseline", "first_dictation", "first_success"]);
+  }
+
+  #[test]
+  fn setup_events_carry_only_fixed_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(USAGE_FILE_NAME);
+    let config = config();
+    launch(&path, &config, &snapshot(Some("1.0.0"), true, true), "needs_download");
+    download(&path, &config, Ok(()));
+    dictate(&path, &config, true);
+    let allowed: &[(&str, &[&str])] = &[
+      ("setup_baseline", &["app_version", "engine", "install_context", "model_state", "previous_version"]),
+      ("model_download_started", &["app_version", "model", "trigger"]),
+      ("first_success", &["app_version", "engine"]),
+    ];
+    for (name, properties) in queued(&path) {
+      let Some((_, keys)) = allowed.iter().find(|(event, _)| *event == name) else { continue };
+      let mut found: Vec<_> = properties.keys().map(String::as_str).collect();
+      found.sort();
+      assert_eq!(found, *keys, "{name}");
+    }
   }
 
   #[test]

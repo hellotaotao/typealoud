@@ -238,6 +238,13 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   Only counts and fixed labels, never text, audio, paths, device names or keys. Sends only from
   official builds with `TYPEALOUD_POSTHOG_KEY` compiled in, and only after the onboarding privacy page
   was passed or onboarding completed. Turning `usage_stats` off deletes the file, ID included.
+  Setup funnel (queries in `docs/setup-funnel.md`): `setup_baseline` once per install and version
+  on its first launch, judged from a snapshot taken before setup writes anything. `fresh` needs no
+  settings, History, usage file or model files on disk; settings without the `last-run-version`
+  record count as an update from an unknown version; anything else is `unknown`. A version that
+  already ran (statistics turned on late, a restart) gets no baseline, never an invented one.
+  `model_download_started` pairs with the terminal `model_download`; `first_success` is once per
+  install and version, since `first_dictation` stays the very first try whatever its result.
 - `scrub.rs` — strips known ASR boilerplate and prompt leaks and always corrects a short built-in
   list of misheard names ("cloud code" → "Claude Code"). `finalize_transcription` then removes
   hesitation fillers (`filler.rs`, when `remove_filler_words` is enabled) and merges space-separated
