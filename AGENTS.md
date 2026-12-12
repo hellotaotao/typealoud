@@ -73,7 +73,8 @@ global hotkey. Local builds are not notarized.
 
 ## Releasing
 
-Push a `vX.Y.Z` tag. `.github/workflows/release.yml` builds macOS (universal; signed and notarized
+Push a `vX.Y.Z` tag, or press **Actions → Release → Run workflow** on `main`, which tags the
+version already on main (and refuses one whose tag exists). `.github/workflows/release.yml` builds macOS (universal; signed and notarized
 when the Apple secrets are set, otherwise it warns and builds unsigned), Windows and Linux, emits
 minisign-signed updater artifacts plus `latest.json` into a draft, and **publishes it automatically
 once all three legs have uploaded** (the `publish` job). Publishing is the auto-update rollout:

@@ -1,6 +1,7 @@
 name: Release
 
-# Runs on a tag like v1.0.90: a three-platform matrix (macOS universal DMG, signed and
+# Runs on a tag like v1.0.90, or by hand from the Actions tab ("Run workflow" on main), which
+# tags the version already committed on main and releases it. Then: a three-platform matrix (macOS universal DMG, signed and
 # notarized; Windows NSIS/MSI; Linux AppImage/deb/rpm) that uploads minisign-signed updater
 # artifacts and a merged latest.json into a draft Release. Once every leg has uploaded and the
 # notes are written, the publish job turns the draft into the latest Release, which is what makes
@@ -10,24 +11,65 @@ on:
   push:
     tags:
       - "v*"
+  # The release button: Actions → Release → Run workflow, branch main. It reads the version from
+  # package.json on main, creates the tag vX.Y.Z on that commit and releases it. Bump and push the
+  # version first (npm run version:tauri:patch). It refuses a version whose tag already exists.
+  workflow_dispatch:
 
 jobs:
   create-release:
     # One draft up front, so the matrix legs never race to create duplicates. tauri-action
     # finds a draft by listing releases, because a draft can't be fetched by tag.
+    # By hand, this job also creates the tag. A tag pushed with GITHUB_TOKEN starts no
+    # workflow, so it doesn't release twice; every later job takes the tag from here.
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - name: Create draft release
+      - name: Checkout
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+
+      - name: Resolve and create the tag
+        id: tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release ${GITHUB_REF_NAME} already exists; reusing it."
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run the release from main, not ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          version=$(node -p 'require("./package.json").version')
+          conf_version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          if [ "$version" != "$conf_version" ]; then
+            echo "::error::package.json says ${version} but tauri.conf.json says ${conf_version}. Run scripts/bump-tauri-version.js."
+            exit 1
+          fi
+          tag="v${version}"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "::error::Tag ${tag} already exists, so ${version} was already released. Bump the version on main first (npm run version:tauri:patch)."
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/tags/${tag}" -f "sha=${GITHUB_SHA}" >/dev/null
+          echo "Tagged ${GITHUB_SHA} as ${tag}."
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; reusing it."
           else
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-              --title "TypeAloud ${GITHUB_REF_NAME}" --notes "下载对应平台的安装包。"
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "TypeAloud ${RELEASE_TAG}" --notes "下载对应平台的安装包。"
           fi
 
   release:
@@ -56,6 +98,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -145,8 +189,8 @@ jobs:
           # The version comes from Cargo.toml / tauri.conf.json in the tagged commit
           args: ${{ matrix.build-args }}
           # Use the triggering tag as the Release tag and title
-          tagName: ${{ github.ref_name }}
-          releaseName: "TypeAloud ${{ github.ref_name }}"
+          tagName: ${{ needs.create-release.outputs.tag }}
+          releaseName: "TypeAloud ${{ needs.create-release.outputs.tag }}"
           releaseBody: "下载对应平台的安装包。"
           # Upload into the draft; the publish job below releases it (see RELEASING.md).
           releaseDraft: true
@@ -161,14 +205,17 @@ jobs:
     # the release itself never breaks. Runs once, after all matrix legs and
     # while the release is still a draft, so the notes are in place when
     # clients first see the version.
-    needs: release
+    needs: [create-release, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.create-release.outputs.tag }}
           # Full history + tags: release-notes generation diffs against the previous tag
           fetch-depth: 0
 
@@ -186,9 +233,9 @@ jobs:
             echo "::warning::No ANTHROPIC_API_KEY secret — release keeps the default body."
             exit 0
           fi
-          if node scripts/generate-release-notes.mjs "${GITHUB_REF_NAME}" > notes.md; then
-            gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
-            echo "Release notes updated for ${GITHUB_REF_NAME}."
+          if node scripts/generate-release-notes.mjs "${RELEASE_TAG}" > notes.md; then
+            gh release edit "${RELEASE_TAG}" --notes-file notes.md
+            echo "Release notes updated for ${RELEASE_TAG}."
           else
             echo "::warning::Release-notes generation failed — release keeps the default body."
           fi
@@ -197,7 +244,7 @@ jobs:
     # Publishing is the auto-update rollout. It waits for every matrix leg, so a
     # failed leg leaves the draft unpublished: re-run the failed jobs and this job
     # publishes once they pass. A failed notes job doesn't block it.
-    needs: [release, release-notes]
+    needs: [create-release, release, release-notes]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -206,7 +253,8 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   mirror:
     # Copies the published macOS and Windows packages, plus a latest.json that
@@ -215,7 +263,7 @@ jobs:
     # so the mirror never announces a version GitHub doesn't have. A failure here
     # leaves the release itself fine and the mirror on the previous version:
     # re-run this job.
-    needs: publish
+    needs: [create-release, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -223,6 +271,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.create-release.outputs.tag }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -234,19 +284,20 @@ jobs:
           BLOB_READ_WRITE_TOKEN: ${{ secrets.SAYTYPE_DOWNLOADS_BLOB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
         run: |
           if [ -z "$BLOB_READ_WRITE_TOKEN" ]; then
             echo "::warning::No SAYTYPE_DOWNLOADS_BLOB_TOKEN secret — the mainland-China mirror was not updated."
             exit 0
           fi
-          node scripts/mirror-release.mjs "$GITHUB_REF_NAME"
+          node scripts/mirror-release.mjs "$RELEASE_TAG"
 
   website:
     # Asks the website repository (hellotaotao/typealoud-web) to sync this release's
     # notes into typealoud.app/changelog now instead of at its next daily check. It
     # runs after publish because the website skips draft releases. A failure here
     # only delays the changelog until that daily check.
-    needs: publish
+    needs: [create-release, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -254,6 +305,7 @@ jobs:
       - name: Notify website to sync release notes
         env:
           GH_TOKEN: ${{ secrets.TYPEALOUD_WEB_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::warning::No TYPEALOUD_WEB_DISPATCH_TOKEN secret — the website changelog syncs at its next daily check."
@@ -261,4 +313,4 @@ jobs:
           fi
           gh api repos/hellotaotao/typealoud-web/dispatches \
             -f event_type=typealoud-release-notes-ready \
-            -f "client_payload[tag]=$GITHUB_REF_NAME"
+            -f "client_payload[tag]=$RELEASE_TAG"

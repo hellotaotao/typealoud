@@ -35,7 +35,8 @@ finished got an update error.)
 If a leg fails, the draft stays unpublished and clients keep the previous version. Re-run the failed
 jobs from the Actions run; `publish` runs once they pass. To give up on the version, delete the draft.
 
-> The workflow only runs on `v*` tag pushes; ordinary commits never trigger it.
+> The workflow runs on `v*` tag pushes, or when started by hand (below); ordinary commits never
+> trigger it.
 
 ## Cutting a release
 
@@ -47,6 +48,13 @@ npm run version:tauri:patch        # or: node scripts/bump-tauri-version.js 1.2.
 git commit -am "chore(release): bump version to X.Y.Z"
 git tag vX.Y.Z && git push origin main --tags
 ```
+
+Or, without a tag push (from the GitHub website or phone app): bump, commit and push to main, then
+open **Actions → Release → Run workflow**, keep the branch on `main` and press **Run workflow**. The
+first job reads the version from `package.json` on main, checks that `tauri.conf.json` agrees,
+creates the tag `vX.Y.Z` on that commit and the rest runs as for a pushed tag. It refuses a version
+whose tag already exists, so pressing it twice doesn't release twice. A tag it creates (with
+`GITHUB_TOKEN`) starts no second run.
 
 Then watch the **Actions** tab. A first run takes ~15–25 min (two architectures plus the notary
 queue); later runs are faster thanks to the Rust cache.
@@ -322,7 +330,7 @@ release 就公开了,macOS 那条腿完成前几分钟里检查更新的 Mac 会
 某条腿失败时,草稿不会发布,客户端继续停在上一个版本。在 Actions 里重跑失败的 job,通过后 `publish` 会接着
 发布。不打算发这个版本了,就删掉草稿。
 
-> 该 workflow 只在推送 `v*` tag 时运行,普通提交不会触发。
+> 该 workflow 在推送 `v*` tag 时运行,或者手动启动(见下文);普通提交不会触发。
 
 ## 发布一个版本
 
@@ -334,6 +342,11 @@ npm run version:tauri:patch        # 或:node scripts/bump-tauri-version.js 1.2.
 git commit -am "chore(release): bump version to X.Y.Z"
 git tag vX.Y.Z && git push origin main --tags
 ```
+
+也可以不推 tag(在 GitHub 网页或手机 App 上操作):bump、提交并推到 main,然后打开 **Actions → Release →
+Run workflow**,分支保持 `main`,点 **Run workflow**。第一个 job 从 main 上的 `package.json` 读版本号,核对
+`tauri.conf.json` 一致,在该提交上创建 tag `vX.Y.Z`,之后的流程和推 tag 完全一样。这个版本的 tag 已存在时
+它会拒绝运行,所以连点两次不会发两次。它(用 `GITHUB_TOKEN`)创建的 tag 不会再触发一次运行。
 
 然后去 **Actions** 标签查看。首次运行约需 15–25 分钟(两种架构 + 公证排队);之后有 Rust 缓存会更快。
 
