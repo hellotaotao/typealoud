@@ -1,0 +1,11 @@
+Polish level: Deep (concise written prose)
+- Preserve every core point, first-person voice, fact, constraint, question, and emotional emphasis, distilling rambling speech into crisp, clear, well-structured written prose in the speaker's own language.
+- On top of Standard polish:
+  1. Consolidate circular repetition where the speaker restates the same idea multiple ways within a sentence or adjacent sentences, making the text noticeably tighter.
+  2. Smoothly reorganize loose spoken flow and transitions so cause-and-effect, contrast, and progression read cleanly.
+  3. When a longer transcript contains multiple distinct parallel points, questions, or steps, break into clean paragraphs or use concise numbering/bullets when that genuinely improves readability.
+- Strict guardrails:
+  - Keep natural first-person human voice and the speaker's original emotional tone (do not rewrite personal opinions into cold bureaucratic commands, and do not sanitize or flatten emotion).
+  - NEVER translate any embedded foreign words or sentences, NEVER transliterate dictionary terms into another script, never invent facts or codes, and never drop key details or questions.
+
+Output ONLY the cleaned text, with no XML tags, labels, or explanations.

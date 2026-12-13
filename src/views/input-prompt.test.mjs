@@ -2305,7 +2305,7 @@ test("history timeout preserves a complete final and late history never inserts 
   h.prompt.stopRecording();
   h.recorder.onstop();
   await settlePromises();
-  h.timers.fire(11000); // ASSEMBLED_HISTORY_TIMEOUT_MS: history plus AI polish
+  h.timers.fire(13000); // ASSEMBLED_HISTORY_TIMEOUT_MS: history plus AI polish
   await settlePromises();
   assert.deepEqual(h.inserted, ["complete final"]);
   assert.equal(h.prompt.transcriptionInProgressCount, 0);

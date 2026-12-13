@@ -129,6 +129,25 @@
   display: none;
 }
 
+#settings-page .polish-sub-group {
+  margin-top: 12px;
+}
+
+#settings-page .polish-sub-group.hidden {
+  display: none;
+}
+
+#settings-page .polish-sub-label {
+  margin-bottom: 6px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+#settings-page .polish-sub-choices {
+  width: 480px;
+}
+
 #polishSettingItem .link-btn {
   display: block;
   margin-top: 4px;

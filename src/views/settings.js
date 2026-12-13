@@ -1045,11 +1045,30 @@ function normalizePolishMode(value) {
   if (value === "openai" || value === "own") return "openai";
   return value === "openrouter" ? "openrouter" : "typealoud";
 }
+function normalizePolishStyle(value) {
+  if (value === "light" || value === "deep") return value;
+  return "standard";
+}
+function normalizePolishModel(value) {
+  return value === "terra" || value === "gpt-6.1-terra" ? "terra" : "luna";
+}
 let polishMode = "typealoud";
+let polishStyle = "standard";
+let polishModel = "luna";
 let polishChoicesOpen = false;
 
 function setPolishMode(mode) {
   polishMode = normalizePolishMode(mode);
+  renderPolishFields();
+}
+
+function setPolishStyle(style) {
+  polishStyle = normalizePolishStyle(style);
+  renderPolishFields();
+}
+
+function setPolishModel(model) {
+  polishModel = normalizePolishModel(model);
   renderPolishFields();
 }
 
@@ -1078,6 +1097,33 @@ function renderPolishFields() {
       : "settings.polish.privacyTypeAloud");
   }
   document.getElementById("polishUseOwnBtn")?.classList.toggle("hidden", !on || showChoices);
+
+  const showOwnOptions = on && !!provider;
+  const styleGroup = document.getElementById("polishStyleGroup");
+  styleGroup?.classList.toggle("hidden", !showOwnOptions);
+  document.getElementById("polishStyleChoices")?.querySelectorAll("[data-polish-style]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.polishStyle === polishStyle));
+  });
+  const styleNote = document.getElementById("polishStyleNote");
+  if (styleNote) {
+    styleNote.textContent = translate(
+      polishStyle === "light" ? "settings.polish.styleLightDesc"
+        : polishStyle === "deep" ? "settings.polish.styleDeepDesc"
+        : "settings.polish.styleStandardDesc"
+    );
+  }
+
+  const modelGroup = document.getElementById("polishModelGroup");
+  modelGroup?.classList.toggle("hidden", !showOwnOptions);
+  document.getElementById("polishModelChoices")?.querySelectorAll("[data-polish-model]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.polishModel === polishModel));
+  });
+  const modelNote = document.getElementById("polishModelNote");
+  if (modelNote) {
+    modelNote.textContent = translate(
+      polishModel === "terra" ? "settings.polish.modelTerraDesc" : "settings.polish.modelLunaDesc"
+    );
+  }
   const name = KEY_PROVIDER_NAMES[provider];
   let message = "";
   let problem = true;
@@ -2158,6 +2204,18 @@ function bindEventHandlers() {
     setPolishMode(button.dataset.polishMode);
     commitNow();
   });
+  document.getElementById("polishStyleChoices")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-polish-style]");
+    if (!button || normalizePolishStyle(button.dataset.polishStyle) === polishStyle) return;
+    setPolishStyle(button.dataset.polishStyle);
+    commitNow();
+  });
+  document.getElementById("polishModelChoices")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-polish-model]");
+    if (!button || normalizePolishModel(button.dataset.polishModel) === polishModel) return;
+    setPolishModel(button.dataset.polishModel);
+    commitNow();
+  });
   document.getElementById("polishCheck")?.addEventListener("change", () => {
     renderPolishFields();
     void renderPolishStats();
@@ -2692,6 +2750,8 @@ async function loadSettings() {
       polishCheck.checked = currentSettings.polishEnabled === true;
     }
     polishMode = normalizePolishMode(currentSettings.polishMode);
+    polishStyle = normalizePolishStyle(currentSettings.polishStyle);
+    polishModel = normalizePolishModel(currentSettings.polishModel);
     renderPolishFields();
     void renderPolishStats();
     const usageStatsCheck = document.getElementById("usageStatsCheck");
@@ -2925,6 +2985,10 @@ async function persistSettings(intent = null) {
         ?? currentSettings.polishEnabled === true,
       polishMode: document.getElementById("polishModeChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishMode
         ?? currentSettings.polishMode ?? "typealoud",
+      polishStyle: document.getElementById("polishStyleChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishStyle
+        ?? currentSettings.polishStyle ?? "standard",
+      polishModel: document.getElementById("polishModelChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishModel
+        ?? currentSettings.polishModel ?? "luna",
       usageStats: document.getElementById("usageStatsCheck")?.checked
         ?? currentSettings.usageStats !== false,
       provider: target.provider,

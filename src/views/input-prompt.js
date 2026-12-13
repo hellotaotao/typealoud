@@ -42,8 +42,8 @@ const REMAINDER_VAD_TIMEOUT_MS = 1500;
 const TRANSCRIPTION_STAGE_TIMEOUT_MS = 450000;
 const HISTORY_STAGE_TIMEOUT_MS = 5000;
 // Recording the assembled dictation includes AI polish, which may wait up to
-// 6 s for the model (polish::timeout_for) before falling back.
-const ASSEMBLED_HISTORY_TIMEOUT_MS = HISTORY_STAGE_TIMEOUT_MS + 6000;
+// 8 s for the model (polish::timeout_for) before falling back.
+const ASSEMBLED_HISTORY_TIMEOUT_MS = HISTORY_STAGE_TIMEOUT_MS + 8000;
 // A hold recording this long shows the double-tap tip, a few times at most and
 // never again once the user has locked a recording.
 const LOCK_TIP_AFTER_MS = 30000;

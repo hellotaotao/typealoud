@@ -670,6 +670,23 @@
                   <button type="button" class="setting-choice" data-polish-mode="openai" aria-pressed="false" data-i18n="settings.polish.modeOpenAI">My OpenAI key</button>
                   <button type="button" class="setting-choice" data-polish-mode="openrouter" aria-pressed="false" data-i18n="settings.polish.modeOpenRouter">My OpenRouter key</button>
                 </div>
+                <div class="polish-sub-group hidden" id="polishStyleGroup">
+                  <div class="polish-sub-label" id="polishStyleLabel" data-i18n="settings.polish.styleLabel">Polish level</div>
+                  <div class="segmented-choices polish-sub-choices" id="polishStyleChoices" role="group" aria-labelledby="polishStyleLabel">
+                    <button type="button" class="setting-choice" data-polish-style="light" aria-pressed="false" data-i18n="settings.polish.styleLight">Light</button>
+                    <button type="button" class="setting-choice" data-polish-style="standard" aria-pressed="true" data-i18n="settings.polish.styleStandard">Standard</button>
+                    <button type="button" class="setting-choice" data-polish-style="deep" aria-pressed="false" data-i18n="settings.polish.styleDeep">Deep</button>
+                  </div>
+                  <p class="setting-note" id="polishStyleNote"></p>
+                </div>
+                <div class="polish-sub-group hidden" id="polishModelGroup">
+                  <div class="polish-sub-label" id="polishModelLabel" data-i18n="settings.polish.modelLabel">Polish model</div>
+                  <div class="segmented-choices polish-sub-choices" id="polishModelChoices" role="group" aria-labelledby="polishModelLabel">
+                    <button type="button" class="setting-choice" data-polish-model="luna" aria-pressed="true" data-i18n="settings.polish.modelLuna">GPT-6 Luna</button>
+                    <button type="button" class="setting-choice" data-polish-model="terra" aria-pressed="false" data-i18n="settings.polish.modelTerra">GPT-6.1 Terra</button>
+                  </div>
+                  <p class="setting-note" id="polishModelNote"></p>
+                </div>
                 <p class="setting-note" id="polishPrivacyNote"></p>
                 <button type="button" class="link-btn hidden" id="polishUseOwnBtn" data-i18n="settings.polish.useOwn">Rather not go through TypeAloud? Use your own API key</button>
                 <p class="setting-note hidden" id="polishKeyStatus" aria-live="polite"></p>

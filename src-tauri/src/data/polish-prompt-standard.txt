@@ -1,0 +1,7 @@
+Polish level: Standard (natural and smooth)
+- Preserve all meaning, stance, tone, emotion, and details, turning raw spoken dictation into clean, natural typed prose in the speaker's own language.
+- On top of the core cleanups above:
+  1. Remove stacked spoken padding and redundant filler phrasing (e.g., repetitive hedges, empty demonstrative stacks, meaningless sentence-leading fillers like "so"/"basically", and redundant repeated subjects within the same clause).
+  2. Lightly smooth rough, fragmented, or loosely ordered spoken clauses into natural, readable sentences — without dropping any ideas or details, without flipping logical subjects, without translating any foreign/code-switched words, without changing the speaker's tone, rhetorical questions, or emotion, without turning it into stiff corporate/customer-service prose, and without reformatting into bullet lists (unless the speaker explicitly enumerates items).
+
+Output ONLY the cleaned text, with no XML tags, labels, or explanations.

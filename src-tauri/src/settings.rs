@@ -101,6 +101,41 @@ pub fn normalize_polish_mode(value: &str) -> &'static str {
   }
 }
 
+/// How strongly AI polish edits the transcript: minimal cleanup ("light"),
+/// natural readability ("standard", the default), or concise phrasing ("deep").
+pub const POLISH_STYLE_LIGHT: &str = "light";
+pub const POLISH_STYLE_STANDARD: &str = "standard";
+pub const POLISH_STYLE_DEEP: &str = "deep";
+
+pub fn normalize_polish_style(value: &str) -> &'static str {
+  match value {
+    POLISH_STYLE_LIGHT => POLISH_STYLE_LIGHT,
+    POLISH_STYLE_DEEP => POLISH_STYLE_DEEP,
+    _ => POLISH_STYLE_STANDARD,
+  }
+}
+
+fn default_polish_style() -> String {
+  POLISH_STYLE_STANDARD.into()
+}
+
+/// Which OpenAI model handles AI polish on the user's own key: fast/economical
+/// `gpt-6-luna` ("luna", the default) or higher-quality `gpt-6.1-terra` with
+/// low reasoning effort ("terra").
+pub const POLISH_MODEL_LUNA: &str = "luna";
+pub const POLISH_MODEL_TERRA: &str = "terra";
+
+pub fn normalize_polish_model(value: &str) -> &'static str {
+  match value {
+    POLISH_MODEL_TERRA | "gpt-6.1-terra" => POLISH_MODEL_TERRA,
+    _ => POLISH_MODEL_LUNA,
+  }
+}
+
+fn default_polish_model() -> String {
+  POLISH_MODEL_LUNA.into()
+}
+
 /// Whether TypeAloud's free polish relay is offered. Only in `tauri dev`
 /// builds until the relay is live (it still answers 503): packaged builds hide
 /// the "TypeAloud (free)" choice and the onboarding polish page
@@ -157,6 +192,12 @@ pub struct AppConfig {
   /// user's own key); see `normalize_polish_mode` and polish::route.
   #[serde(default)]
   pub polish_mode: String,
+  /// "light" | "standard" | "deep"; see `normalize_polish_style`.
+  #[serde(default = "default_polish_style")]
+  pub polish_style: String,
+  /// "luna" | "terra" (own-key routes only); see `normalize_polish_model`.
+  #[serde(default = "default_polish_model")]
+  pub polish_model: String,
   /// Random ID the relay counts its free daily quota against. Made on the
   /// first relay request; not tied to the usage statistics ID.
   #[serde(default)]
@@ -227,6 +268,8 @@ impl Default for AppConfig {
       remove_filler_words: default_remove_filler_words(),
       polish_enabled: false,
       polish_mode: String::new(),
+      polish_style: default_polish_style(),
+      polish_model: default_polish_model(),
       polish_install_id: String::new(),
       ui_language: default_ui_language(),
       ui_theme: default_ui_theme(),
@@ -292,6 +335,8 @@ pub struct SettingsPayload {
   pub remove_filler_words: bool,
   pub polish_enabled: bool,
   pub polish_mode: String,
+  pub polish_style: String,
+  pub polish_model: String,
   /// Whether the "TypeAloud (free)" polish choice is offered (`POLISH_RELAY_ENABLED`).
   pub polish_relay_enabled: bool,
   pub ui_language: String,
@@ -363,6 +408,8 @@ impl SettingsPayload {
       remove_filler_words: config.remove_filler_words,
       polish_enabled: config.polish_enabled,
       polish_mode: effective_polish_mode(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter).into(),
+      polish_style: normalize_polish_style(&config.polish_style).into(),
+      polish_model: normalize_polish_model(&config.polish_model).into(),
       polish_relay_enabled: POLISH_RELAY_ENABLED,
       ui_language: config.ui_language.clone(),
       ui_theme: config.ui_theme.clone(),
@@ -722,6 +769,31 @@ mod tests {
     assert_eq!(normalize_polish_mode("own"), POLISH_MODE_OPENAI);
     // A mode the user saved is never overridden.
     assert_eq!(mode(r#"{"polishEnabled":true,"apiKeyOpenAI":"sk-a","polishMode":"typealoud","provider":"local"}"#), POLISH_MODE_TYPEALOUD);
+  }
+
+  #[test]
+  fn polish_style_and_model_normalize_and_default_cleanly() {
+    assert_eq!(normalize_polish_style(""), POLISH_STYLE_STANDARD);
+    assert_eq!(normalize_polish_style("bogus"), POLISH_STYLE_STANDARD);
+    assert_eq!(normalize_polish_style("light"), POLISH_STYLE_LIGHT);
+    assert_eq!(normalize_polish_style("standard"), POLISH_STYLE_STANDARD);
+    assert_eq!(normalize_polish_style("deep"), POLISH_STYLE_DEEP);
+
+    assert_eq!(normalize_polish_model(""), POLISH_MODEL_LUNA);
+    assert_eq!(normalize_polish_model("bogus"), POLISH_MODEL_LUNA);
+    assert_eq!(normalize_polish_model("luna"), POLISH_MODEL_LUNA);
+    assert_eq!(normalize_polish_model("terra"), POLISH_MODEL_TERRA);
+    assert_eq!(normalize_polish_model("gpt-6.1-terra"), POLISH_MODEL_TERRA);
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join(CONFIG_FILE_NAME);
+    fs::write(&path, r#"{"polishEnabled":true,"provider":"local"}"#).unwrap();
+    let loaded = read_config_from_path(&path).unwrap();
+    assert_eq!(loaded.polish_style, POLISH_STYLE_STANDARD);
+    assert_eq!(loaded.polish_model, POLISH_MODEL_LUNA);
+    let payload = SettingsPayload::from_config_with(&loaded, false);
+    assert_eq!(payload.polish_style, POLISH_STYLE_STANDARD);
+    assert_eq!(payload.polish_model, POLISH_MODEL_LUNA);
   }
 
   use super::*;

@@ -1,0 +1,5 @@
+Polish level: Light (faithful to original wording)
+- Stay as close as possible to the speaker's exact words, phrasing, colloquial habits, and sentence structure; perform ONLY the core cleanups above.
+- Beyond fixing self-corrections, fillers, stutters, punctuation, numbers, and dictionary spellings, do not trim normal spoken phrasing, do not merge or condense sentences, do not reorder clauses, and do not convert prose into lists. If the transcript is already clean, return it unchanged.
+
+Output ONLY the cleaned text, with no XML tags, labels, or explanations.

@@ -260,7 +260,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   single letters (when `merge_spelled_letters` is enabled); both default on. Run it only on
   complete results before History/insertion, never on individual chunks or live partials.
 - `polish.rs` — optional AI polish (`polish_enabled`, off by default; onboarding asks once): each
-  finished transcript is sent as text to OpenAI's `gpt-6-luna` (reasoning off), by default through
+  finished transcript is sent as text to OpenAI's `gpt-6-luna` (default, reasoning off) or —
+  for own-key users who choose it — `gpt-6.1-terra` (`reasoning_effort: "low"`, `polish_model`),
+  with three intensity tiers (`polish_style`: `light` / `standard` default / `deep`), by default through
   TypeAloud's free relay (below; no key, a random `polish_install_id` for its daily allowance). The
   user can pick their own key instead: `polish_mode` "openai" goes straight to OpenAI, "openrouter"
   goes through OpenRouter pinned to OpenAI (`provider.only`) (`polish::route`). A chosen key that is
@@ -273,12 +275,14 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   for "Claude App"), and the dictionary's rules and terms run again on the answer. "TypeAloud" always
   rides along (`polish::ALWAYS_TERMS`); the built-in term list does not: sent whole, its 150 names
   made the model miss terms it caught from a short list (History replays, 2026-12-04). **Invariants:** polish never fails a dictation (skip, error,
-  timeout or a rejected answer all keep the unpolished text, silently); `accept` rejects answers
-  that add more than 10% new letters, grow over 20%, drop over 60% of a long text, or refuse;
-  History keeps the replaced text as `original`; logs carry counts, never text. The prompt
-  (`data/polish-prompt.txt`) started as a copy of the website relay's `relay/prompt.js` and adds
-  the dictionary rule; the relay must use the same prompt, so change both together and check edits
-  with that repository's `scripts/polish-eval/`.
+  timeout or a rejected answer all keep the unpolished text, silently); `accept` enforces per-style
+  thresholds (`light`: 12%/40%, `standard`: 25%/40%, `deep`: 55%/25% novelty/retention, 20% growth
+  cap) while exempting up to two substitutions of each newly introduced dictionary term, and rejects
+  refusals; History keeps the replaced text as `original`; logs carry counts and labels, never text.
+  The global multilingual prompt (`data/polish-prompt.txt` + `polish-prompt-{light,standard,deep}.txt`)
+  handles all non-Chinese languages, while Chinese/CJK-English (`looks_chinese`) uses the dedicated
+  `data/polish-prompt-zh.txt` + `polish-prompt-zh-{light,standard,deep}.txt`; keep the website
+  relay's `relay/prompt.js` synced when shipping relay changes.
 - `polish_stats.rs` — local per-day tally of polish (sent, changed, skipped, failed, timed out) and
   of each answer's cost (OpenRouter's `usage.cost`, the amount charged; for OpenAI direct, token
   counts at list price; nothing for the relay), in

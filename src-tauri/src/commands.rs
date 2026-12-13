@@ -625,6 +625,8 @@ pub fn save_settings(
     config.api_key_openrouter = existing.api_key_openrouter.clone();
     config.api_key_openai = existing.api_key_openai.clone();
     config.polish_mode = settings::normalize_polish_mode(&config.polish_mode).into();
+    config.polish_style = settings::normalize_polish_style(&config.polish_style).into();
+    config.polish_model = settings::normalize_polish_model(&config.polish_model).into();
     // Not a form field; made by the first relay request.
     config.polish_install_id = existing.polish_install_id.clone();
     if config.provider == crate::local_asr::LOCAL_PROVIDER {
@@ -1246,6 +1248,16 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     tally(Outcome::Skipped, None);
     return (text, None);
   }
+  let style = if route == crate::polish::Route::TypeAloud {
+    crate::polish::Style::Standard
+  } else {
+    crate::polish::Style::parse(&config.polish_style)
+  };
+  let model = if route == crate::polish::Route::TypeAloud {
+    crate::polish::Model::Luna
+  } else {
+    crate::polish::Model::parse(&config.polish_model)
+  };
   let credential = match route {
     crate::polish::Route::TypeAloud => match relay_install_id(&config) {
       Some(id) => id,
@@ -1255,8 +1267,8 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   };
   let _ = app.emit("transcription-polishing", ());
   let started = std::time::Instant::now();
-  let limit = crate::polish::timeout_for(&text);
-  let answer = match tokio::time::timeout(limit, crate::polish::request(client, route, &credential, &text, &terms)).await {
+  let limit = crate::polish::timeout_for(&text, model);
+  let answer = match tokio::time::timeout(limit, crate::polish::request(client, route, model, style, &credential, &text, &terms)).await {
     Ok(Ok(answer)) => answer,
     Ok(Err(error)) => {
       // A bad key fails every dictation the same way; tell Settings so the
@@ -1264,20 +1276,38 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
       if let Some(rejected) = error.downcast_ref::<crate::polish::KeyRejected>() {
         let _ = app.emit("polish-key-rejected", rejected.0.label());
       }
-      log::warn!("polish: failed route={} chars={chars} ms={} error={error:#}", route.label(), started.elapsed().as_millis());
+      log::warn!(
+        "polish: failed route={} model={} style={} chars={chars} ms={} error={error:#}",
+        route.label(),
+        model.label(),
+        style.label(),
+        started.elapsed().as_millis(),
+      );
       tally(Outcome::Failed, None);
       return (text, None);
     }
     Err(_) => {
-      log::warn!("polish: timed out chars={chars} limit_ms={}", limit.as_millis());
+      log::warn!(
+        "polish: timed out route={} model={} style={} chars={chars} limit_ms={}",
+        route.label(),
+        model.label(),
+        style.label(),
+        limit.as_millis(),
+      );
       tally(Outcome::TimedOut, None);
       return (text, None);
     }
   };
-  let polished = match crate::polish::accept(&text, &answer.text) {
+  let polished = match crate::polish::accept(&text, &answer.text, style, &terms) {
     Ok(polished) => polished,
     Err(reason) => {
-      log::warn!("polish: rejected reason={reason} chars={chars} answer_chars={}", answer.text.chars().count());
+      log::warn!(
+        "polish: rejected reason={reason} route={} model={} style={} chars={chars} answer_chars={}",
+        route.label(),
+        model.label(),
+        style.label(),
+        answer.text.chars().count(),
+      );
       tally(Outcome::Rejected, answer.cost);
       return (text, None);
     }
@@ -1289,8 +1319,10 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   );
   log::info!(
     target: "typealoud_lifecycle",
-    "polish done route={} tier={} chars={chars} out_chars={} ms={} changed={} cost={:?}",
+    "polish done route={} model={} style={} tier={} chars={chars} out_chars={} ms={} changed={} cost={:?}",
     route.label(),
+    model.label(),
+    style.label(),
     answer.tier.as_deref().unwrap_or("-"),
     polished.chars().count(),
     started.elapsed().as_millis(),
