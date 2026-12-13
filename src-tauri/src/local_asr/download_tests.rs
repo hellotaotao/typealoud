@@ -5,6 +5,7 @@ use super::*;
 use crate::download_diag::{event_properties, DownloadError, DownloadTrace, ErrorKind, Stage};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -24,6 +25,13 @@ enum Reply {
   IgnoreRange(Arc<Vec<u8>>),
   /// 403 with this storage error body.
   Forbidden(&'static str),
+  /// The first `n` requests (counted across connections) get the inner reply,
+  /// later ones get the body.
+  Flaky(Arc<AtomicUsize>, usize, Box<Reply>, Arc<Vec<u8>>),
+}
+
+fn flaky(n: usize, fail: Reply, body: &Arc<Vec<u8>>) -> Reply {
+  Reply::Flaky(Arc::new(AtomicUsize::new(0)), n, Box::new(fail), body.clone())
 }
 
 fn serve(reply: Reply) -> String {
@@ -66,6 +74,12 @@ fn read_head(stream: &mut TcpStream) -> String {
 }
 
 fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
+  let reply = match reply {
+    Reply::Flaky(count, n, fail, body) => {
+      if count.fetch_add(1, Ordering::SeqCst) < n { *fail } else { Reply::Body(body) }
+    }
+    reply => reply,
+  };
   if matches!(reply, Reply::NotTls) {
     let mut hello = [0u8; 512];
     let _ = stream.read(&mut hello);
@@ -95,7 +109,7 @@ fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
       let _ = stream.flush();
     }
     Reply::Silent => std::thread::sleep(Duration::from_secs(5)),
-    Reply::NotTls => unreachable!(),
+    Reply::NotTls | Reply::Flaky(..) => unreachable!(),
     Reply::Redirect(location) => {
       let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     }
@@ -716,4 +730,97 @@ async fn a_logged_network_error_keeps_the_host_but_not_the_signed_link() {
   let message = result.as_ref().unwrap_err().to_string();
   assert!(message.contains("127.0.0.1"), "{message}");
   assert!(!message.contains("secret") && !message.contains("asset.gguf"), "{message}");
+}
+
+fn mirror_tries(properties: &serde_json::Map<String, serde_json::Value>) -> usize {
+  properties["source_attempts"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|attempt| attempt["source"] == "typealoud")
+    .count()
+}
+
+fn mirror_asset(mirror_reply: Reply, body: &Arc<Vec<u8>>) -> (Asset, reqwest::Client) {
+  let refused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+  let mirror = serve_port(mirror_reply);
+  let asset = asset_for(
+    vec![
+      format!("http://huggingface.co:{refused}/asset.gguf"),
+      format!("http://typealoud.app:{mirror}/download/models/asset.gguf"),
+    ],
+    body,
+  );
+  (asset, client_resolving(&["huggingface.co", "typealoud.app"]))
+}
+
+#[tokio::test]
+async fn the_mirror_gets_two_more_tries_after_a_server_error() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let (asset, client) = mirror_asset(flaky(2, Reply::Status(503), &body), &body);
+  let trace = DownloadTrace::new(asset.size);
+  let result = download_asset(&|_| {}, &client, temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  result.as_ref().unwrap();
+  assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+  let properties = event_properties(&result, &trace);
+  assert_eq!(properties["result"], "ok");
+  assert_eq!(mirror_tries(&properties), 3, "{properties:?}");
+}
+
+#[tokio::test]
+async fn a_mirror_retry_resumes_what_the_broken_try_left() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let seen = Seen::default();
+  let refused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+  let mirror = serve_port_seen(flaky(1, Reply::Truncated(body.clone(), 20_000), &body), seen.clone());
+  let asset = asset_for(
+    vec![
+      format!("http://huggingface.co:{refused}/asset.gguf"),
+      format!("http://typealoud.app:{mirror}/download/models/asset.gguf"),
+    ],
+    &body,
+  );
+  let client = client_resolving(&["huggingface.co", "typealoud.app"]);
+  let trace = DownloadTrace::new(asset.size);
+  let result = download_asset(&|_| {}, &client, temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  result.as_ref().unwrap();
+  assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+  assert_eq!(seen.lock().unwrap().last().cloned().flatten().as_deref(), Some("bytes=20000-"));
+}
+
+#[tokio::test]
+async fn the_mirror_stops_after_three_tries() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let (asset, client) = mirror_asset(flaky(usize::MAX, Reply::Status(503), &body), &body);
+  let trace = DownloadTrace::new(asset.size);
+  let result = download_asset(&|_| {}, &client, temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  assert!(result.is_err());
+  let properties = event_properties(&result, &trace);
+  assert_eq!(mirror_tries(&properties), 3, "{properties:?}");
+  assert_eq!(properties["source_attempts"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_missing_file_on_the_mirror_is_not_retried() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let (asset, client) = mirror_asset(Reply::Status(404), &body);
+  let trace = DownloadTrace::new(asset.size);
+  let result = download_asset(&|_| {}, &client, temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  assert!(result.is_err());
+  assert_eq!(mirror_tries(&event_properties(&result, &trace)), 1);
+}
+
+#[tokio::test]
+async fn other_sources_stay_single_try() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let asset = asset_for(vec![serve(flaky(1, Reply::Status(503), &body))], &body);
+  let trace = DownloadTrace::new(asset.size);
+  let result = download_asset(&|_| {}, &client(), temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  assert!(result.is_err(), "a single 503 from a source that is not the mirror ends the download");
+  assert_eq!(event_properties(&result, &trace)["source_attempts"].as_array().unwrap().len(), 1);
 }

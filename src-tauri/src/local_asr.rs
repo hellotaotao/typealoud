@@ -2335,6 +2335,36 @@ const QWEN_06B_MIRROR: &str = "https://typealoud.app/download/models/qwen3-asr-0
 const QWEN_06B_MMPROJ_MIRROR: &str =
   "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf";
 
+/// Extra tries of TypeAloud's mirror, when it is the last source, after a failure that may be passing (a
+/// dropped connection, a timeout, a stall, a 5xx, a damaged file). It is the
+/// last source, so a passing network fault there would otherwise end the
+/// download. The public sources stay single-try: a 403 or a refused
+/// connection there comes back the same at once, and the next source is waiting.
+const MIRROR_RETRY_DELAYS: [Duration; 2] = if cfg!(test) {
+  [Duration::from_millis(10), Duration::from_millis(20)]
+} else {
+  [Duration::from_secs(2), Duration::from_secs(5)]
+};
+
+/// A mirror failure worth another try: network trouble, a server error or a
+/// file that arrived damaged. Never a 4xx (the file is missing or refused) or
+/// a local disk problem.
+fn mirror_failure_may_pass(failure: &Failure) -> bool {
+  match failure.kind {
+    ErrorKind::Timeout
+    | ErrorKind::Stalled
+    | ErrorKind::TooSlow
+    | ErrorKind::Connect
+    | ErrorKind::Tls
+    | ErrorKind::Body
+    | ErrorKind::Request
+    | ErrorKind::SizeMismatch
+    | ErrorKind::HashMismatch => true,
+    ErrorKind::HttpStatus => failure.http_status.is_some_and(|status| status >= 500),
+    _ => false,
+  }
+}
+
 fn last_resort_urls(asset: &Asset) -> &'static [&'static str] {
   match asset.rel_path {
     "models/Qwen3-ASR-0.6B-Q8_0.gguf" => &[QWEN_06B_MIRROR],
@@ -2661,6 +2691,7 @@ async fn download_asset(
   // report: a fallback's own error must not hide why the first source failed.
   let mut trail: Vec<Failure> = Vec::new();
   let urls = ordered_urls(asset);
+  let mut mirror_retries = 0usize;
   let mut index = 0;
   let mut requested = false;
   while let Some(url) = urls.get(index).copied() {
@@ -2716,13 +2747,28 @@ async fn download_asset(
       );
       failure
     };
+    // TypeAloud's mirror, when it is the last source, gets up to two more tries
+    // after a failure that may pass; every other failure moves on (or ends the
+    // download).
+    let retry_mirror = |failure: &Failure, retries: usize| {
+      !has_fallback
+        && source == Source::TypeAloud
+        && retries < MIRROR_RETRY_DELAYS.len()
+        && mirror_failure_may_pass(failure)
+    };
     match stream_result {
       Ok(()) => {
         let got = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
         if got != asset.size {
           let detail = format!("{}: size mismatch {got} != {}", crate::download_diag::host_of(url), asset.size);
-          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail)));
+          let failure = failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail));
           crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
+          if retry_mirror(&failure, mirror_retries) {
+            trail.push(failure);
+            wait_before_mirror_retry(&mut mirror_retries, asset, cancel).await?;
+            continue;
+          }
+          trail.push(failure);
           index = next(index);
           continue;
         }
@@ -2743,8 +2789,14 @@ async fn download_asset(
         if hash != asset.sha256 {
           let origin = if cached { "cached download" } else { crate::download_diag::host_of(url) };
           let detail = format!("{origin}: sha256 mismatch");
-          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, detail)));
+          let failure = failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, detail));
           crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
+          if retry_mirror(&failure, mirror_retries) {
+            trail.push(failure);
+            wait_before_mirror_retry(&mut mirror_retries, asset, cancel).await?;
+            continue;
+          }
+          trail.push(failure);
           index = next(index);
           continue;
         }
@@ -2762,8 +2814,14 @@ async fn download_asset(
         // Keep the .part -- the next source (byte-identical) resumes it.
         let mut failure = *failure;
         failure.detail = format!("{}: {}", crate::download_diag::host_of(url), failure.detail);
-        trail.push(failed_here(failure));
-        index += 1;
+        let failure = failed_here(failure);
+        let retry = retry_mirror(&failure, mirror_retries);
+        trail.push(failure);
+        if retry {
+          wait_before_mirror_retry(&mut mirror_retries, asset, cancel).await?;
+        } else {
+          index += 1;
+        }
       }
     }
   }
@@ -2778,6 +2836,18 @@ async fn download_asset(
     trail.iter().map(|failure| failure.detail.as_str()).collect::<Vec<_>>().join("; ")
   );
   Err(headline.into())
+}
+
+/// Waits before the mirror's next try, counting it. Each try shows up as its
+/// own entry in the download's source attempts, so the event counts them.
+async fn wait_before_mirror_retry(retries: &mut usize, asset: &Asset, cancel: &CancellationToken) -> Result<(), DownloadError> {
+  let delay = MIRROR_RETRY_DELAYS[*retries];
+  *retries += 1;
+  log::info!("asset download retrying mirror: {} try {} in {} ms", asset.rel_path, *retries + 1, delay.as_millis());
+  tokio::select! {
+    _ = cancel.cancelled() => Err(DownloadError::Cancelled),
+    _ = tokio::time::sleep(delay) => Ok(()),
+  }
 }
 
 #[allow(clippy::too_many_arguments)]

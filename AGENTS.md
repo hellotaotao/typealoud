@@ -136,7 +136,7 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Drain stdout and stderr concurrently. Partial text is visible progress, not streaming ASR.
   - Trust an extracted runtime only when its `.typealoud-runtime-sha256` stamp matches.
   - The default 0.6B pair has a third, last-resort source on TypeAloud's mirror
-    (`last_resort_urls`), appended after the time-zone ordering so it stays last everywhere. When a
+    (`last_resort_urls`), appended after the time-zone ordering so it stays last everywhere. It is the only source tried more than once: up to two more tries, a few seconds apart, after a failure that may pass (network, stall, 5xx, damaged file), never after a 4xx. When a
     download keeps failing, Settings and onboarding offer "Install from files"
     (`install_model_files`), which takes a picked file only if its size and sha256 match.
   - Qwen gets neither the language setting nor the dictionary prompt (term matching and replacement
