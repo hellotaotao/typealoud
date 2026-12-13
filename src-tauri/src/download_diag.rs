@@ -135,6 +135,47 @@ impl ErrorKind {
   }
 }
 
+/// Why a server refused a file with 403, read from the start of its error
+/// body (the XML that S3-style storage behind Hugging Face's and ModelScope's
+/// CDNs returns). Only these labels leave the computer, never the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+  /// The signed link had expired (a slow or paused download, or a wrong clock).
+  SignatureExpired,
+  /// The signature did not match the request (often a proxy that rewrote it).
+  SignatureMismatch,
+  /// The storage refused access without saying more.
+  AccessDenied,
+  /// No recognisable reason in the body.
+  Unknown,
+}
+
+impl Denied {
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::SignatureExpired => "signature_expired",
+      Self::SignatureMismatch => "signature_mismatch",
+      Self::AccessDenied => "access_denied",
+      Self::Unknown => "unknown",
+    }
+  }
+
+  /// Classify a 403 body. Expiry is checked first: S3 and Alibaba OSS report
+  /// an expired link as `<Code>AccessDenied</Code>` with "Request has expired".
+  pub fn of_body(body: &str) -> Self {
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("request has expired") || lower.contains("requestexpired") || lower.contains("expiredtoken") {
+      Self::SignatureExpired
+    } else if lower.contains("signaturedoesnotmatch") {
+      Self::SignatureMismatch
+    } else if lower.contains("<code>accessdenied</code>") {
+      Self::AccessDenied
+    } else {
+      Self::Unknown
+    }
+  }
+}
+
 /// Which download host an asset came from. Only the configured URL's host is
 /// classified, never a redirect target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,20 +339,21 @@ pub struct WireNote {
 pub enum Outcome {
   Ok,
   Cancelled,
-  /// `"http_403"`, `"connect_10061"`, `"hash_mismatch"`: see `Failure::outcome_label`.
-  Failed(String),
+  /// `"http_403"`, `"connect_10061"`, `"hash_mismatch"`: see `Failure::outcome_label`;
+  /// with the reason a 403 gave, when it gave one.
+  Failed(String, Option<Denied>),
 }
 
 impl Outcome {
   pub fn failed(failure: &Failure) -> Self {
-    Self::Failed(failure.outcome_label())
+    Self::Failed(failure.outcome_label(), failure.denied)
   }
 
   fn label(&self) -> &str {
     match self {
       Self::Ok => "ok",
       Self::Cancelled => "cancelled",
-      Self::Failed(label) => label,
+      Self::Failed(label, _) => label,
     }
   }
 }
@@ -337,6 +379,9 @@ impl SourceAttempt {
       entry.insert("resumed".into(), json!(self.wire.resumed));
     }
     entry.insert("outcome".into(), json!(self.outcome.label()));
+    if let Outcome::Failed(_, Some(denied)) = self.outcome {
+      entry.insert("denied".into(), json!(denied.label()));
+    }
     Value::Object(entry)
   }
 }
@@ -349,6 +394,8 @@ pub struct Failure {
   pub http_status: Option<u16>,
   pub os_error: Option<i32>,
   pub source: Option<Source>,
+  /// For a 403: why the server refused, from its error body.
+  pub denied: Option<Denied>,
   /// Readable, local only (Settings message and log).
   pub detail: String,
 }
@@ -368,6 +415,7 @@ impl Failure {
       http_status: None,
       os_error: None,
       source: None,
+      denied: None,
       detail: detail.into(),
     }
   }
@@ -480,6 +528,10 @@ pub struct DownloadTrace {
   source_failures: Mutex<Vec<String>>,
   /// Every source turn of the attempt, successes and cache checks included.
   source_attempts: Mutex<Vec<SourceAttempt>>,
+  /// Whether mainland-China sources were put first (the time-zone rule).
+  prefer_cn: Option<bool>,
+  /// Windows only: the kind of system proxy set, never its address.
+  system_proxy: Option<&'static str>,
 }
 
 impl DownloadTrace {
@@ -489,6 +541,15 @@ impl DownloadTrace {
 
   pub fn with_trigger(mut self, trigger: Trigger) -> Self {
     self.trigger = Some(trigger);
+    self
+  }
+
+  /// The machine's network context for this attempt: the source-order flag
+  /// and, on Windows, which kind of system proxy is set (`none`, `manual`,
+  /// `auto_config`).
+  pub fn with_network(mut self, prefer_cn: bool, system_proxy: Option<&'static str>) -> Self {
+    self.prefer_cn = Some(prefer_cn);
+    self.system_proxy = system_proxy;
     self
   }
 
@@ -624,6 +685,35 @@ pub async fn next_chunk(
   }
 }
 
+/// Most of a 403 body worth reading: storage error XML is a few hundred bytes.
+const DENIAL_BODY_LIMIT: usize = 4096;
+const DENIAL_BODY_WAIT: Duration = Duration::from_secs(5);
+
+/// The failure for a response that is not a success. For a 403, reads at most
+/// the first few KB of the body, briefly, to tell why access was refused; the
+/// body itself is dropped and never logged or sent.
+pub async fn rejected(mut response: reqwest::Response) -> Failure {
+  let status = response.status();
+  let mut failure = Failure::status(status);
+  if status != reqwest::StatusCode::FORBIDDEN {
+    return failure;
+  }
+  let mut body = Vec::new();
+  let read = async {
+    while body.len() < DENIAL_BODY_LIMIT {
+      match response.chunk().await {
+        Ok(Some(chunk)) => body.extend_from_slice(&chunk[..chunk.len().min(DENIAL_BODY_LIMIT - body.len())]),
+        _ => break,
+      }
+    }
+  };
+  let _ = tokio::time::timeout(DENIAL_BODY_WAIT, read).await;
+  let denied = Denied::of_body(&String::from_utf8_lossy(&body));
+  failure.detail = format!("{} ({})", failure.detail, denied.label());
+  failure.denied = Some(denied);
+  failure
+}
+
 /// `model_download` event properties for one finished attempt: fixed labels,
 /// booleans and numbers only, never `detail`, URLs or paths.
 pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrace) -> Map<String, Value> {
@@ -650,6 +740,14 @@ pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrac
   if let Some(trigger) = trace.trigger {
     properties.insert("trigger".into(), json!(trigger.label()));
   }
+  if let Some(prefer_cn) = trace.prefer_cn {
+    properties.insert("prefer_cn".into(), json!(prefer_cn));
+  }
+  if let Some(proxy) = trace.system_proxy {
+    properties.insert("system_proxy".into(), json!(proxy));
+  }
+  // Finished after at least one source failed: a fallback rescued it.
+  properties.insert("recovered".into(), json!(result.is_ok() && trace.source_trail().is_some()));
   let Err(error) = result else {
     return properties;
   };
@@ -670,6 +768,9 @@ pub fn event_properties(result: &Result<(), DownloadError>, trace: &DownloadTrac
   }
   if let Some(source) = failure.source {
     properties.insert("source".into(), json!(source.label()));
+  }
+  if let Some(denied) = failure.denied {
+    properties.insert("denied".into(), json!(denied.label()));
   }
   properties
 }
@@ -766,10 +867,20 @@ fn scan_chain<R>(
   None
 }
 
+/// `https://host/…`: enough to tell sources apart, without path or query.
+fn url_host_only(url: &reqwest::Url) -> String {
+  format!("{}://{}/…", url.scheme(), url.host_str().unwrap_or("?"))
+}
+
 /// reqwest's own message is often just "error sending request"; the cause
 /// says what actually happened. Local message only.
 fn error_with_causes(error: &reqwest::Error) -> String {
   let mut text = error.to_string();
+  // reqwest names the full URL, which for a CDN redirect carries a signed
+  // query. Keep the host only, even in the local log.
+  if let Some(url) = error.url() {
+    text = text.replace(url.as_str(), &url_host_only(url));
+  }
   let mut cause = std::error::Error::source(error);
   while let Some(next) = cause {
     let part = next.to_string();
@@ -907,9 +1018,9 @@ mod tests {
     let allowed = [
       "result", "mirror_switched", "resumed", "progress_bucket", "asset_kind", "stage",
       "error_kind", "http_status", "os_error_code", "source", "source_trail", "source_attempts",
-      "duration_ms", "trigger",
+      "duration_ms", "trigger", "prefer_cn", "system_proxy", "recovered", "denied",
     ];
-    let allowed_in_attempt = ["asset_kind", "source", "endpoint", "range", "resumed", "outcome"];
+    let allowed_in_attempt = ["asset_kind", "source", "endpoint", "range", "resumed", "outcome", "denied"];
     for (key, value) in &properties {
       assert!(allowed.contains(&key.as_str()), "unexpected key {key}");
       let text = value.to_string();
@@ -938,6 +1049,29 @@ mod tests {
     assert_eq!(properties["source_trail"], disk_full_label.as_str());
     assert_eq!(properties["progress_bucket"], "25-50");
     assert_eq!(properties["mirror_switched"], true);
+  }
+
+  #[test]
+  fn a_403_reason_comes_only_from_known_storage_codes() {
+    let expired = "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>";
+    assert_eq!(Denied::of_body(expired), Denied::SignatureExpired, "S3 and OSS report expiry as AccessDenied");
+    assert_eq!(Denied::of_body("<Code>SignatureDoesNotMatch</Code>"), Denied::SignatureMismatch);
+    assert_eq!(Denied::of_body("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"), Denied::AccessDenied);
+    assert_eq!(Denied::of_body(""), Denied::Unknown);
+    assert_eq!(Denied::of_body("<html>Forbidden by your company's proxy</html>"), Denied::Unknown);
+    assert_eq!(Denied::of_body("access denied"), Denied::Unknown, "plain prose is not a storage code");
+  }
+
+  #[test]
+  fn network_context_is_sent_as_flags_only() {
+    let trace = DownloadTrace::new(10).with_network(true, Some("auto_config"));
+    let properties = event_properties(&Ok(()), &trace);
+    assert_eq!(properties["prefer_cn"], true);
+    assert_eq!(properties["system_proxy"], "auto_config");
+    assert_eq!(properties["recovered"], false, "no source failed, so nothing was rescued");
+    let failed = Failure::status(reqwest::StatusCode::FORBIDDEN).source(Source::ModelScope);
+    trace.source_failed(&failed);
+    assert_eq!(event_properties(&Ok(()), &trace)["recovered"], true);
   }
 
   #[test]

@@ -2099,7 +2099,9 @@ pub async fn download_local_model(
   }
 
   let trigger = crate::download_diag::user_trigger(model, crate::local_asr::earlier_download_on_disk(model));
-  let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model)).with_trigger(trigger);
+  let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model))
+    .with_trigger(trigger)
+    .with_network(crate::local_asr::prefers_cn_mirrors(), platform::system_proxy_kind());
   crate::usage::record_model_download_started(model, trigger);
   let result = crate::local_asr::download_model_for(model, app.clone(), cancel, &trace).await;
   *state.local_model_download.lock().unwrap() = None;
@@ -2147,6 +2149,59 @@ pub async fn download_local_model(
       Err(err)
     }
   }
+}
+
+/// After a download failed: let the user pick model files they got some other
+/// way and install the ones that pass the download's own size and sha256
+/// checks. Returns `None` when the picker was closed.
+#[tauri::command]
+pub async fn install_local_model_files(
+  app: AppHandle,
+  state: State<'_, AppState>,
+  model: Option<String>,
+) -> Result<Option<crate::local_asr::ManualInstall>, String> {
+  use tauri_plugin_dialog::DialogExt;
+  let model = crate::local_asr::normalize_local_model_id(model.as_deref().unwrap_or(""));
+  if crate::local_asr::manual_install_file_names(model).is_none() {
+    return Err("Manual install is not available for this model".into());
+  }
+  if state.local_model_download.lock().unwrap().is_some() {
+    return Err("Model download already in progress".into());
+  }
+  let (sender, receiver) = tokio::sync::oneshot::channel();
+  let mut dialog = app.dialog().file().add_filter("GGUF", &["gguf"]);
+  if let Some(window) = app.get_webview_window("main") {
+    dialog = dialog.set_parent(&window);
+  }
+  dialog.pick_files(move |files| {
+    let _ = sender.send(files);
+  });
+  let Some(files) = receiver.await.ok().flatten() else {
+    return Ok(None);
+  };
+  let paths: Vec<std::path::PathBuf> = files.into_iter().filter_map(|file| file.into_path().ok()).collect();
+  let owned = model.to_owned();
+  // Hashing about a gigabyte takes seconds; keep it off the async runtime.
+  let result = tokio::task::spawn_blocking(move || crate::local_asr::install_model_files(&owned, &paths))
+    .await
+    .map_err(|e| e.to_string())??;
+  let status = crate::local_asr::model_status_for(model, false);
+  let _ = app.emit(
+    "local-model-download-progress",
+    json!({ "model": model, "state": status.state, "manual": true, "downloadedBytes": status.downloaded_bytes, "totalBytes": status.total_bytes }),
+  );
+  Ok(Some(result))
+}
+
+/// The file names a manual install asks for, for the hint beside its button.
+#[tauri::command]
+pub fn get_manual_install_files(model: Option<String>) -> Vec<String> {
+  let model = crate::local_asr::normalize_local_model_id(model.as_deref().unwrap_or(""));
+  crate::local_asr::manual_install_file_names(model)
+    .unwrap_or_default()
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 fn engine_unchanged_since_request(

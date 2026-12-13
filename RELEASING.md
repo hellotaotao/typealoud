@@ -207,6 +207,12 @@ rewrite in the `typealoud-web` repo's `vercel.json` to the Vercel Blob store `sa
 - `runtime/…`: the llama.cpp and nemo-speech archives, uploaded by hand when a pinned runtime version
   changes (`vercel blob put <file> --access public --pathname runtime/llama.cpp/<build>/<file>`, then
   add the URL beside the GitHub one in `local_asr.rs` / `nemotron_asr.rs`).
+- `models/qwen3-asr-0.6b-q8_0/…`: byte-identical copies of the default model's two files (plus
+  `LICENSE` and `NOTICE`), the last source `local_asr.rs` tries after Hugging Face and ModelScope have
+  both failed, in every time zone. Written by the **Mirror model** workflow
+  (`.github/workflows/mirror-model.yml`, run by hand), which fetches the pinned files from Hugging
+  Face, checks size and sha256, uploads them and reads them back. Run it again only when the pinned
+  revision changes.
 - `latest.json` and `releases/<tag>/…`: written by the `mirror` job of `release.yml`
   (`scripts/mirror-release.mjs`) after the GitHub release is published. It copies the macOS and Windows
   updater packages and the DMG, checks each one reads back with the same sha256, writes a `latest.json`

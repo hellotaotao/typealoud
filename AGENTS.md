@@ -135,6 +135,10 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Chunks stay ≤ 75 s so every chunk maps to ctx 2048 and one worker serves the whole session.
   - Drain stdout and stderr concurrently. Partial text is visible progress, not streaming ASR.
   - Trust an extracted runtime only when its `.typealoud-runtime-sha256` stamp matches.
+  - The default 0.6B pair has a third, last-resort source on TypeAloud's mirror
+    (`last_resort_urls`), appended after the time-zone ordering so it stays last everywhere. When a
+    download keeps failing, Settings and onboarding offer "Install from files"
+    (`install_model_files`), which takes a picked file only if its size and sha256 match.
   - Qwen gets neither the language setting nor the dictionary prompt (term matching and replacement
     rules still
     apply to its final text).
@@ -202,7 +206,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 - `download_diag.rs` — classifies model and runtime download failures where they happen (asset,
   stage, error kind, HTTP status or OS error code, source) for the local log and the anonymous
   `model_download` event. The event carries only these fixed labels and numbers, never error text,
-  URLs or paths. Each attempt records exactly one result, and a mirror that succeeds after a failed
+  URLs or paths. A 403 adds `denied` (signature_expired / signature_mismatch / access_denied /
+  unknown), read from at most 4 KB of the error body, which is then dropped. Local error text keeps
+  only the host of a failing URL, never its path or signed query. Each attempt records exactly one result, and a mirror that succeeds after a failed
   source is still `ok`. The same event carries `source_attempts` (every source tried per file, the
   cache included: who answered after redirects as origin/cdn/other/unknown, Range asked and honoured,
   outcome), `duration_ms` and `trigger` (`user_retry` only when an earlier attempt is provable,

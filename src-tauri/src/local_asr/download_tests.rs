@@ -22,6 +22,8 @@ enum Reply {
   Redirect(String),
   /// Serves the whole body with 200 even when a Range was asked for.
   IgnoreRange(Arc<Vec<u8>>),
+  /// 403 with this storage error body.
+  Forbidden(&'static str),
 }
 
 fn serve(reply: Reply) -> String {
@@ -96,6 +98,9 @@ fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
     Reply::NotTls => unreachable!(),
     Reply::Redirect(location) => {
       let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }
+    Reply::Forbidden(body) => {
+      let _ = write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     }
     Reply::IgnoreRange(bytes) => {
       let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
@@ -523,7 +528,7 @@ async fn a_cdn_403_then_a_resumed_fallback_is_one_event_naming_both_sources() {
   assert_eq!(
     properties["source_attempts"],
     serde_json::json!([
-      { "asset_kind": "model", "source": "modelscope", "endpoint": "cdn", "range": true, "resumed": false, "outcome": "http_403" },
+      { "asset_kind": "model", "source": "modelscope", "endpoint": "cdn", "range": true, "resumed": false, "outcome": "http_403", "denied": "unknown" },
       { "asset_kind": "model", "source": "huggingface", "endpoint": "origin", "range": true, "resumed": true, "outcome": "ok" },
     ])
   );
@@ -627,4 +632,88 @@ async fn nothing_is_queued_with_statistics_off() {
   let events = crate::usage::queue_download_for_test(&path, false, "qwen3-asr-0.6b-q8_0", &result, &trace);
   assert!(events.is_empty());
   assert!(!path.exists());
+}
+
+const EXPIRED: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>AccessDenied</Code><Message>Request has expired</Message><Expires>2026-12-12T04:31:00Z</Expires></Error>";
+
+#[tokio::test]
+async fn modelscope_403_and_huggingface_refused_are_rescued_by_the_typealoud_mirror() {
+  let temp = tempfile::tempdir().unwrap();
+  let body = payload();
+  let modelscope = serve_port(Reply::Forbidden(EXPIRED));
+  let refused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+  let mirror = serve_port(Reply::Body(body.clone()));
+  // The order a mainland time zone gives the 0.6B files: ModelScope, Hugging
+  // Face, then TypeAloud's own copy.
+  let asset = asset_for(
+    vec![
+      format!("http://modelscope.cn:{modelscope}/asset.gguf"),
+      format!("http://huggingface.co:{refused}/asset.gguf"),
+      format!("http://typealoud.app:{mirror}/download/models/asset.gguf"),
+    ],
+    &body,
+  );
+  let client = client_resolving(&["modelscope.cn", "huggingface.co", "typealoud.app"]);
+  let trace = DownloadTrace::new(asset.size).with_network(true, Some("none"));
+  let result = download_asset(&|_| {}, &client, temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  result.as_ref().unwrap();
+  assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+
+  let events = queued(temp.path(), &result, &trace);
+  let properties = &events[0]["properties"];
+  assert_eq!(properties["result"], "ok");
+  assert_eq!(properties["recovered"], true);
+  assert_eq!(properties["prefer_cn"], true);
+  assert_eq!(properties["system_proxy"], "none");
+  let attempts = properties["source_attempts"].as_array().unwrap();
+  let sources: Vec<_> = attempts.iter().map(|attempt| attempt["source"].as_str().unwrap()).collect();
+  assert_eq!(sources, ["modelscope", "huggingface", "typealoud"]);
+  assert_eq!(attempts[0]["outcome"], "http_403");
+  assert_eq!(attempts[0]["denied"], "signature_expired");
+  assert!(attempts[1]["outcome"].as_str().unwrap().starts_with("connect"), "{}", attempts[1]);
+  assert!(attempts[1].get("denied").is_none());
+  assert_eq!(attempts[2]["outcome"], "ok");
+  let text = serde_json::to_string(&events).unwrap();
+  for secret in ["Request has expired", "Expires", "127.0.0.1", "typealoud.app", "asset.gguf"] {
+    assert!(!text.contains(secret), "{secret} must not be sent: {text}");
+  }
+}
+
+#[tokio::test]
+async fn when_every_source_fails_the_error_names_each_and_nothing_recovered() {
+  let temp = tempfile::tempdir().unwrap();
+  let refused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+  let asset = asset_for(
+    vec![
+      serve(Reply::Forbidden("<Error><Code>SignatureDoesNotMatch</Code></Error>")),
+      format!("http://127.0.0.1:{refused}/asset.gguf"),
+      serve(Reply::Status(404)),
+    ],
+    &payload(),
+  );
+  let trace = DownloadTrace::new(asset.size).with_network(false, None);
+  let result = download_asset(&|_| {}, &client(), temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace).await;
+  let failure = failure(&result);
+  assert_eq!(failure.http_status, Some(403), "the first source's reason leads");
+  assert_eq!(failure.denied.map(|denied| denied.label()), Some("signature_mismatch"));
+  let message = result.as_ref().unwrap_err().to_string();
+  assert!(message.contains("signature_mismatch") && message.contains("404"), "{message}");
+  let properties = event_properties(&result, &trace);
+  assert_eq!(properties["result"], "error");
+  assert_eq!(properties["recovered"], false);
+  assert_eq!(properties["prefer_cn"], false);
+  assert_eq!(properties["denied"], "signature_mismatch");
+  assert!(!properties.contains_key("system_proxy"), "recorded on Windows only");
+  assert_eq!(properties["source_attempts"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_logged_network_error_keeps_the_host_but_not_the_signed_link() {
+  let temp = tempfile::tempdir().unwrap();
+  let refused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+  let asset = asset_for(vec![format!("http://127.0.0.1:{refused}/asset.gguf?X-Amz-Signature=secret")], &payload());
+  let (result, _) = fetch(temp.path(), &asset, &client(), &CancellationToken::new()).await;
+  let message = result.as_ref().unwrap_err().to_string();
+  assert!(message.contains("127.0.0.1"), "{message}");
+  assert!(!message.contains("secret") && !message.contains("asset.gguf"), "{message}");
 }

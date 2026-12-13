@@ -2317,7 +2317,30 @@ pub(crate) fn is_cn_mirror(url: &str) -> bool {
 /// nothing anywhere. Browser language would misplace Chinese speakers abroad.
 /// A wrong guess only costs one stall/slow check before the next source.
 fn ordered_urls(asset: &Asset) -> Vec<&'static str> {
-  ordered_urls_for(asset.urls, prefers_cn_mirrors())
+  ordered_urls_with_last_resort(asset, prefers_cn_mirrors())
+}
+
+fn ordered_urls_with_last_resort(asset: &Asset, prefer_cn: bool) -> Vec<&'static str> {
+  let mut urls = ordered_urls_for(asset.urls, prefer_cn);
+  urls.extend_from_slice(last_resort_urls(asset));
+  urls
+}
+
+/// TypeAloud's own copy of the default 0.6B pair, on the download mirror
+/// (`typealoud.app/download`, the Vercel Blob store `saytype-downloads` in Hong
+/// Kong). Byte-identical to the Hugging Face files (same size and sha256), and
+/// tried only after every source in `urls` failed, in every time zone: it is a
+/// paid store, and the two public hubs serve almost everyone.
+const QWEN_06B_MIRROR: &str = "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/Qwen3-ASR-0.6B-Q8_0.gguf";
+const QWEN_06B_MMPROJ_MIRROR: &str =
+  "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf";
+
+fn last_resort_urls(asset: &Asset) -> &'static [&'static str] {
+  match asset.rel_path {
+    "models/Qwen3-ASR-0.6B-Q8_0.gguf" => &[QWEN_06B_MIRROR],
+    "models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf" => &[QWEN_06B_MMPROJ_MIRROR],
+    _ => &[],
+  }
 }
 
 pub(crate) fn prefers_cn_mirrors() -> bool {
@@ -2782,7 +2805,7 @@ async fn stream_to_part(
   wire.endpoint = Some(crate::download_diag::Endpoint::classify(url, response.url()));
   let status = response.status();
   if !status.is_success() {
-    return Err(Failure::status(status).into());
+    return Err(crate::download_diag::rejected(response).await.into());
   }
   let append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
   if append {
@@ -2825,6 +2848,129 @@ async fn stream_to_part(
   }
   out.flush().map_err(|e| write_failed("could not write the partial download", e))?;
   Ok(())
+}
+
+/// What a manual install did with the files the user picked.
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualInstall {
+  /// Model files checked and moved into place now.
+  pub installed: usize,
+  /// Model files this model still lacks afterwards.
+  pub missing: usize,
+  /// Picked files that are none of this model's files, or failed the check.
+  pub rejected: usize,
+}
+
+/// The file names a manual install asks for, as published upstream.
+pub fn manual_install_file_names(model: &str) -> Option<Vec<&'static str>> {
+  if normalize_local_model_id(model) == NEMOTRON_MODEL_ID {
+    return None;
+  }
+  Some(qwen_assets(model).iter().map(|asset| asset.rel_path.trim_start_matches("models/")).collect())
+}
+
+/// Install Qwen model files the user downloaded some other way (another
+/// computer, a cloud drive). Each picked file is matched to a missing model
+/// file by its exact size, copied next to it while its sha256 is computed, and
+/// moved into place only when the hash matches: the same checks a download
+/// passes. The picked files themselves are left as they are.
+pub fn install_model_files(model: &str, picked: &[PathBuf]) -> Result<ManualInstall, String> {
+  if normalize_local_model_id(model) == NEMOTRON_MODEL_ID {
+    return Err("manual install is for Qwen models only".into());
+  }
+  let dir = local_asr_dir().map_err(|e| e.to_string())?;
+  let result = install_files_into(&dir, qwen_assets(model), &qwen_files_present(&dir, model), picked);
+  log::info!(
+    "local-asr manual install model={model} picked={} installed={} missing={} rejected={}",
+    picked.len(),
+    result.installed,
+    result.missing,
+    result.rejected
+  );
+  if result.installed > 0 {
+    // A bundled runtime is laid out once both model files are present.
+    if let Err(error) = ensure_bundled_runtime_at(&dir) {
+      log::warn!("local-asr manual install: bundled runtime not installed: {error}");
+    }
+  }
+  Ok(result)
+}
+
+fn install_files_into(dir: &Path, assets: &[Asset], present: &[bool], picked: &[PathBuf]) -> ManualInstall {
+  let mut result = ManualInstall::default();
+  let mut used = vec![false; picked.len()];
+  for (asset, present) in assets.iter().zip(present) {
+    if *present {
+      continue;
+    }
+    let mut placed = false;
+    for (index, path) in picked.iter().enumerate() {
+      if used[index] || fs::metadata(path).map(|m| m.len()).ok() != Some(asset.size) {
+        continue;
+      }
+      used[index] = true;
+      match copy_verified(path, dir, asset) {
+        Ok(()) => {
+          placed = true;
+          break;
+        }
+        Err(error) => {
+          log::warn!("local-asr manual install: {} rejected: {error}", asset.rel_path);
+          result.rejected += 1;
+        }
+      }
+    }
+    if placed {
+      result.installed += 1;
+    } else {
+      result.missing += 1;
+    }
+  }
+  result.rejected += used.iter().filter(|used| !**used).count();
+  result
+}
+
+/// Copy `source` to the asset's staging file, hashing as it goes, and move it
+/// into place only if the size and sha256 match.
+fn copy_verified(source: &Path, dir: &Path, asset: &Asset) -> Result<(), String> {
+  use std::io::{Read, Write};
+  let staging = dir.join(format!("{}.manual.part", asset.rel_path));
+  if let Some(parent) = staging.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  let copy = || -> Result<String, String> {
+    let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
+    let mut output = fs::File::create(&staging).map_err(|e| e.to_string())?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut copied = 0u64;
+    loop {
+      let read = input.read(&mut buffer).map_err(|e| e.to_string())?;
+      if read == 0 {
+        break;
+      }
+      hasher.update(&buffer[..read]);
+      output.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
+      copied += read as u64;
+    }
+    output.flush().map_err(|e| e.to_string())?;
+    if copied != asset.size {
+      return Err(format!("size mismatch {copied} != {}", asset.size));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+  };
+  let checked = copy().and_then(|hash| {
+    if hash == asset.sha256 { Ok(()) } else { Err("sha256 mismatch".into()) }
+  });
+  if let Err(error) = checked {
+    let _ = fs::remove_file(&staging);
+    return Err(error);
+  }
+  crate::settings::rename_replacing(&staging, &dir.join(asset.rel_path)).map_err(|e| {
+    let _ = fs::remove_file(&staging);
+    e.to_string()
+  })
 }
 
 /// Settings "delete model": stop the Qwen worker, then remove only Qwen files.
@@ -3346,6 +3492,75 @@ mod tests {
       assert!(a.urls[0].starts_with("https://github.com/"), "{}", a.rel_path);
       assert!(a.urls.iter().any(|url| is_cn_mirror(url)), "{}", a.rel_path);
     }
+  }
+
+  #[test]
+  fn the_typealoud_mirror_is_the_last_resort_for_the_default_model_only() {
+    for asset in MODEL_ASSETS {
+      for prefer_cn in [false, true] {
+        let urls = ordered_urls_with_last_resort(asset, prefer_cn);
+        assert_eq!(urls.len(), 3, "{}", asset.rel_path);
+        let first = if prefer_cn { "https://modelscope.cn/" } else { "https://huggingface.co/" };
+        assert!(urls[0].starts_with(first), "{}", asset.rel_path);
+        let last = urls[2];
+        assert!(last.starts_with("https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/"), "{last}");
+        assert!(last.ends_with(asset.rel_path.trim_start_matches("models/")), "{last}");
+      }
+    }
+    for asset in LARGE_MODEL_ASSETS {
+      assert!(ordered_urls_with_last_resort(asset, true).iter().all(|url| !url.contains("typealoud.app")));
+    }
+    assert!(last_resort_urls(llama_zip_asset()).is_empty());
+  }
+
+  fn small_asset(rel_path: &'static str, body: &[u8]) -> Asset {
+    Asset {
+      rel_path,
+      urls: &[],
+      bundled: None,
+      size: body.len() as u64,
+      sha256: Box::leak(format!("{:x}", sha2::Sha256::digest(body)).into_boxed_str()),
+    }
+  }
+
+  #[test]
+  fn a_manual_install_takes_only_files_that_pass_the_download_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("local-asr");
+    let picked_dir = temp.path().join("Downloads");
+    fs::create_dir_all(&picked_dir).unwrap();
+    let main = vec![7u8; 4096];
+    let projector = vec![9u8; 1024];
+    let assets = [small_asset("models/main.gguf", &main), small_asset("models/projector.gguf", &projector)];
+    // Right size, wrong bytes: must be refused, never installed.
+    let mut damaged = projector.clone();
+    damaged[10] ^= 1;
+    let write = |name: &str, bytes: &[u8]| {
+      let path = picked_dir.join(name);
+      fs::write(&path, bytes).unwrap();
+      path
+    };
+    let picked = vec![write("renamed-main.gguf", &main), write("projector.gguf", &damaged), write("notes.gguf", b"x")];
+    let result = install_files_into(&dir, &assets, &[false, false], &picked);
+    assert_eq!(result, ManualInstall { installed: 1, missing: 1, rejected: 2 });
+    assert_eq!(fs::read(dir.join("models/main.gguf")).unwrap(), main, "matched by size and hash, not by name");
+    assert!(!dir.join("models/projector.gguf").exists());
+    assert!(!dir.join("models/projector.gguf.manual.part").exists(), "a refused copy is cleaned up");
+    assert!(picked.iter().all(|path| path.exists()), "the user's own files are left alone");
+
+    let fixed = vec![write("mmproj.gguf", &projector)];
+    let result = install_files_into(&dir, &assets, &[true, false], &fixed);
+    assert_eq!(result, ManualInstall { installed: 1, missing: 0, rejected: 0 });
+    assert_eq!(fs::read(dir.join("models/projector.gguf")).unwrap(), projector);
+  }
+
+  #[test]
+  fn manual_install_names_the_files_to_look_for() {
+    assert_eq!(
+      manual_install_file_names(QWEN_MODEL_ID).unwrap(),
+      ["Qwen3-ASR-0.6B-Q8_0.gguf", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"]
+    );
+    assert!(manual_install_file_names(NEMOTRON_MODEL_ID).is_none());
   }
 
   #[test]

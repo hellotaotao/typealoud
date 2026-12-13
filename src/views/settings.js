@@ -1171,6 +1171,8 @@ let localModelState = "absent"; // absent | partial | downloading | ready
 let localModelDownloadStartedHere = "";
 let inspectedLocalModel = null;
 let localModelSyncBound = false;
+// Qwen models whose download failed in this run: they get "Install from files".
+const localModelDownloadFailed = new Set();
 let updatesPanelBound = false;
 let currentAppVersion = "";
 let diagnosticLogPanelBound = false;
@@ -1221,6 +1223,7 @@ function renderLocalModelPanel(status) {
     isPartial ? "settings.localModel.deletePartial" : "settings.localModel.delete"
   );
 
+  renderManualInstallEntry(status.state);
   if (status.state === "unsupported") {
     statusEl.textContent = translate("settings.localModel.statusUnsupported");
     actionBtn.classList.add("hidden");
@@ -1296,6 +1299,63 @@ async function handleLocalModelAction({ switchWhenReady = false } = {}) {
   }
 }
 
+// Offered once a download of a Qwen model has failed in this run, while the
+// model is still missing.
+function manualInstallOffered(model, state) {
+  return model !== NEMOTRON_LOCAL_MODEL && localModelDownloadFailed.has(model) &&
+    !["ready", "downloading", "unsupported"].includes(state);
+}
+
+function renderManualInstallEntry(state) {
+  const model = selectedLocalModel();
+  const offered = manualInstallOffered(model, state);
+  document.getElementById("localModelManualBtn")?.classList.toggle("hidden", !offered);
+  const hint = document.getElementById("localModelManualHint");
+  if (!hint) return;
+  hint.classList.toggle("hidden", !offered);
+  if (offered) void manualInstallHint(model).then((text) => { hint.textContent = text; });
+}
+
+async function manualInstallHint(model) {
+  const files = await ipc.invoke("get-manual-install-files", model).catch(() => []);
+  return translate("settings.localModel.manualHint", { files: (files || []).join(", ") });
+}
+
+// The message after a manual install, from the counts the backend returns.
+function manualInstallMessage(result, files) {
+  const lines = [];
+  if (result.installed) lines.push(translate("settings.localModel.manualInstalled", { count: result.installed }));
+  if (result.rejected) lines.push(translate("settings.localModel.manualRejected", { count: result.rejected }));
+  if (result.missing) lines.push(translate("settings.localModel.manualMissing", { files: files.join(", ") }));
+  if (!result.installed && !result.missing) lines.push(translate("settings.localModel.manualNothing"));
+  return lines.join("\n");
+}
+
+// Let the user pick model files they got another way. Returns true when the
+// model then has every model file; the caller finishes the rest (the runtime)
+// with a normal download, which skips files already in place.
+async function installLocalModelFiles(model) {
+  try {
+    const result = await ipc.invoke("install-local-model-files", model);
+    if (!result) return false;
+    const files = await ipc.invoke("get-manual-install-files", model).catch(() => []);
+    if (result.installed) localModelDownloadFailed.delete(model);
+    alert(manualInstallMessage(result, files || []));
+    void refreshLocalModelStatus();
+    return result.missing === 0;
+  } catch (error) {
+    alert(translate("settings.localModel.manualFailed", { reason: String(error?.message || error) }));
+    return false;
+  }
+}
+
+async function handleManualInstall() {
+  const model = selectedLocalModel();
+  if (!await installLocalModelFiles(model)) return;
+  const status = await ipc.invoke("get-local-model-status", model).catch(() => null);
+  if (status && status.state !== "ready") await handleLocalModelAction();
+}
+
 async function handleLocalModelDelete() {
   const confirmKey =
     localModelState === "partial"
@@ -1322,6 +1382,7 @@ function setupLocalModelSync() {
       return;
     }
     const model = payload.model || selectedLocalModel();
+    if (payload.state === "error" && model !== NEMOTRON_LOCAL_MODEL) localModelDownloadFailed.add(model);
     localModelStatusRequests.set(model, (localModelStatusRequests.get(model) || 0) + 1);
     if (payload.state === "downloading") {
       localModelStatuses.set(model, payload);
@@ -2068,6 +2129,9 @@ function bindEventHandlers() {
     ?.addEventListener("change", (event) => void handleGpuDeviceChange(event));
   document.getElementById("localModelDeleteBtn")?.addEventListener("click", () => {
     void handleLocalModelDelete();
+  });
+  document.getElementById("localModelManualBtn")?.addEventListener("click", () => {
+    void handleManualInstall();
   });
 
   // Only edits inside Settings commit. History search and the dictionary live

@@ -51,6 +51,9 @@ the user sets up the engine that needs it.
   and [1.7B GGUF conversion](https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/tree/3b2c29585c2180452ccb14d3b6b58127f352400d). The original models,
   [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) and
   [Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B), are Apache-2.0.
+  TypeAloud's download mirror (`typealoud.app/download/models/qwen3-asr-0.6b-q8_0/`) keeps
+  unmodified, byte-identical copies of the two 0.6B files as a last-resort source, next to a copy of
+  the Apache License 2.0 and this notice.
 
 ### Nemotron
 

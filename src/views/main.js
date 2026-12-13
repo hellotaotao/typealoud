@@ -156,6 +156,7 @@ function bindEvents() {
       void obSaveKey();
     }
   });
+  document.getElementById("obLocalManualBtn")?.addEventListener("click", () => void obManualInstall());
   document.getElementById("obMoreToggle")?.addEventListener("click", () => {
     obMoreExpanded = !obMoreExpanded;
     renderObLocal();
@@ -190,6 +191,7 @@ function bindEvents() {
       totalBytes: payload.totalBytes || 0,
     };
     obLocalErrors[model] = payload.state === "error" ? (payload.message || t("onboarding.key.downloadFailed")) : "";
+    if (payload.state === "error" && model !== NEMOTRON_LOCAL_MODEL) obLocalDownloadFailed.add(model);
     renderHomeLocalReadiness();
     renderObLocal();
     renderObFooter();
@@ -1268,6 +1270,9 @@ let obKeyError = "";
 let obAdvanceTimer = null;
 let obLocalStatuses = {};
 let obLocalErrors = {};
+// Qwen models whose download failed in this run: onboarding offers to install
+// their files by hand (the same entry Settings shows).
+const obLocalDownloadFailed = new Set();
 let obLocalVersions = {};
 let obMoreExpanded = false;
 let obPaused = false;
@@ -1643,6 +1648,7 @@ async function obStartLocalDownload(model) {
     await download;
   } catch (error) {
     obLocalErrors[model] = String(error?.message || error);
+    if (model !== NEMOTRON_LOCAL_MODEL) obLocalDownloadFailed.add(model);
     obLocalStatuses[model] = { ...obLocalStatuses[model], state: "error" };
     renderObLocal();
     renderObFooter();
@@ -1801,7 +1807,33 @@ function renderObLocal() {
     renderObLocalCard(card, model);
     if (downloadingOther && needsDownload) card.querySelector(".ob-provider-desc").textContent = t("onboarding.key.otherDownloading");
   });
+  renderObManualInstall();
   renderObKey();
+}
+
+function obManualInstallModel() {
+  return [...obLocalDownloadFailed].find((model) => !["ready", "downloading"].includes(obLocalStatuses[model]?.state)) || "";
+}
+
+function renderObManualInstall() {
+  const entry = document.getElementById("obLocalManual");
+  if (!entry) return;
+  const model = obManualInstallModel();
+  entry.hidden = !model;
+  if (!model || typeof manualInstallHint !== "function") return;
+  void manualInstallHint(model).then((text) => {
+    const hint = document.getElementById("obLocalManualHint");
+    if (hint && obManualInstallModel() === model) hint.textContent = text + " ";
+  });
+}
+
+async function obManualInstall() {
+  const model = obManualInstallModel();
+  if (!model || typeof installLocalModelFiles !== "function") return;
+  if (!await installLocalModelFiles(model)) return;
+  obLocalDownloadFailed.delete(model);
+  // Model files are in place; a normal download now only adds what is left.
+  void obStartLocalDownload(model);
 }
 
 function obEngineState() {

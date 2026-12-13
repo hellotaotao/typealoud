@@ -168,6 +168,71 @@ pub fn log_startup_task_state() {
   }
 }
 
+/// Which kind of proxy this user's downloads go through, as a fixed label for
+/// diagnostics: `env` (HTTPS_PROXY and friends, which win), `manual` (Internet
+/// Options' proxy server, which reqwest's system-proxy support follows),
+/// `auto_config` (a PAC script, which it does not evaluate) or `none`. Never
+/// the address itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn proxy_kind(env_set: bool, manual: bool, auto_config: bool) -> &'static str {
+  if env_set {
+    "env"
+  } else if manual {
+    "manual"
+  } else if auto_config {
+    "auto_config"
+  } else {
+    "none"
+  }
+}
+
+#[cfg(windows)]
+pub fn system_proxy_kind() -> &'static str {
+  use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+  use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+
+  const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+  let key = wide(SETTINGS);
+  let dword = |name: &str| -> u32 {
+    let name = wide(name);
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let code = unsafe {
+      RegGetValueW(
+        HKEY_CURRENT_USER,
+        key.as_ptr(),
+        name.as_ptr(),
+        RRF_RT_REG_DWORD,
+        std::ptr::null_mut(),
+        (&mut value as *mut u32).cast(),
+        &mut size,
+      )
+    };
+    if code == ERROR_SUCCESS { value } else { 0 }
+  };
+  // Only whether a string is there and not empty: its size, never its text.
+  let has_text = |name: &str| -> bool {
+    let name = wide(name);
+    let mut size: u32 = 0;
+    let code = unsafe {
+      RegGetValueW(
+        HKEY_CURRENT_USER,
+        key.as_ptr(),
+        name.as_ptr(),
+        RRF_RT_REG_SZ,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        &mut size,
+      )
+    };
+    code == ERROR_SUCCESS && size > 2
+  };
+  let env_set = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+  proxy_kind(env_set, dword("ProxyEnable") != 0 && has_text("ProxyServer"), has_text("AutoConfigURL"))
+}
+
 #[cfg(windows)]
 fn set_run_key(enabled: bool) -> anyhow::Result<()> {
   use anyhow::Context;
@@ -405,6 +470,14 @@ pub fn sync_main_window_theme(app: &tauri::AppHandle, ui_theme: &str) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn proxy_kind_follows_reqwests_own_precedence() {
+    assert_eq!(proxy_kind(true, true, true), "env");
+    assert_eq!(proxy_kind(false, true, true), "manual");
+    assert_eq!(proxy_kind(false, false, true), "auto_config");
+    assert_eq!(proxy_kind(false, false, false), "none");
+  }
 
   #[test]
   fn settings_launch_rejects_shell_failure_codes() {

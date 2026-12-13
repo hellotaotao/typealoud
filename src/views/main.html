@@ -71,6 +71,10 @@
           <h1 id="obKeyTitle" data-i18n="onboarding.key.titleLocalFirst">Choose your transcription engine</h1>
           <p class="ob-lead" id="obKeyLead"></p>
           <div class="ob-engine-grid" id="obEngineMain"></div>
+          <p class="ob-lead ob-manual-install" id="obLocalManual" hidden>
+            <span id="obLocalManualHint"></span>
+            <button type="button" class="link-btn" id="obLocalManualBtn" data-i18n="settings.localModel.manualInstall">Install from files…</button>
+          </p>
           <button type="button" class="link-btn ob-cloud-toggle" id="obMoreToggle" aria-expanded="false" aria-controls="obEngineMore"></button>
           <div class="ob-engine-grid" id="obEngineMore" hidden></div>
           <div id="obCloudSection" hidden>
@@ -494,10 +498,12 @@
               <div class="setting-info">
                 <div class="setting-title" data-i18n="settings.localModel.title">Local model</div>
                 <div class="setting-description" id="localModelStatus"></div>
+                <div class="setting-description hidden" id="localModelManualHint"></div>
               </div>
               <div class="setting-control">
                 <progress id="localModelProgress" class="hidden" max="1000" value="0"></progress>
                 <button class="btn btn-secondary" id="localModelActionBtn" type="button"></button>
+                <button class="btn btn-secondary hidden" id="localModelManualBtn" type="button" data-i18n="settings.localModel.manualInstall">Install from files…</button>
                 <button class="btn btn-secondary hidden" id="localModelDeleteBtn" type="button"></button>
               </div>
             </div>

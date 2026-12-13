@@ -345,6 +345,8 @@ pub fn run() {
       commands::set_local_model,
       commands::open_local_model_panel,
       commands::download_local_model,
+      commands::install_local_model_files,
+      commands::get_manual_install_files,
       commands::cancel_local_model_download,
       commands::get_local_model_status,
       commands::get_local_speed,

@@ -76,6 +76,16 @@ pub fn is_store_install() -> bool {
   false
 }
 
+/// Windows only: the kind of proxy downloads go through (`env`, `manual`,
+/// `auto_config`, `none`), for the anonymous download diagnostics. `None`
+/// elsewhere, where it is not recorded.
+pub fn system_proxy_kind() -> Option<&'static str> {
+  #[cfg(windows)]
+  return Some(windows::system_proxy_kind());
+  #[cfg(not(windows))]
+  None
+}
+
 /// Run when the OS reports the app was brought to the front. Stored in a
 /// `static` on the platform side (the macOS callback comes from ObjC and has
 /// nowhere to carry Rust state), hence `Send + Sync + 'static`.
