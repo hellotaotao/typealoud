@@ -2317,7 +2317,42 @@ pub(crate) fn is_cn_mirror(url: &str) -> bool {
 /// nothing anywhere. Browser language would misplace Chinese speakers abroad.
 /// A wrong guess only costs one stall/slow check before the next source.
 fn ordered_urls(asset: &Asset) -> Vec<&'static str> {
-  ordered_urls_with_last_resort(asset, prefers_cn_mirrors())
+  // Only the Qwen model pair has the HF/ModelScope ordering at issue. Leave
+  // Windows runtime archives and other callers of prefers_cn_mirrors alone.
+  #[cfg(target_os = "windows")]
+  let prefer_cn = if asset.rel_path.starts_with("models/") {
+    iana_time_zone::get_timezone()
+      .map(|tz| prefers_cn_qwen_mirrors_on_windows(&tz, windows_user_geo_id))
+      .unwrap_or(false)
+  } else {
+    prefers_cn_mirrors()
+  };
+  #[cfg(not(target_os = "windows"))]
+  let prefer_cn = prefers_cn_mirrors();
+  ordered_urls_with_last_resort(asset, prefer_cn)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn prefers_cn_qwen_mirrors_on_windows(tz: &str, read_geo_id: impl FnOnce() -> i32) -> bool {
+  // Windows' China Standard Time covers mainland China and Hong Kong; the
+  // IANA resolver can map it to Asia/Shanghai for both. Only an explicit HK
+  // user region overrides that ambiguous zone; all other zones keep their
+  // existing order without reading geography at all.
+  const HONG_KONG_GEO_ID: i32 = 104;
+  if matches!(tz, "Asia/Shanghai" | "China Standard Time") {
+    return read_geo_id() != HONG_KONG_GEO_ID;
+  }
+  is_mainland_china_time_zone(tz)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_user_geo_id() -> i32 {
+  use windows_sys::Win32::Globalization::{GetUserGeoID, GEOCLASS_NATION};
+
+  // SAFETY: this local OS setting read has no pointer arguments. The result is
+  // used only to choose source order; it is not stored, logged, or sent.
+  // GetUserGeoID also works before Windows 10 1709 (GetUserDefaultGeoName).
+  unsafe { GetUserGeoID(GEOCLASS_NATION) }
 }
 
 fn ordered_urls_with_last_resort(asset: &Asset, prefer_cn: bool) -> Vec<&'static str> {
@@ -3114,6 +3149,39 @@ pub fn delete_model_for(model: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn windows_ambiguous_china_zone_uses_only_explicit_hong_kong_override() {
+    for tz in ["Asia/Shanghai", "China Standard Time"] {
+      assert!(!prefers_cn_qwen_mirrors_on_windows(tz, || 104), "{tz}");
+      for geo_id in [45, -1, 12] {
+        assert!(prefers_cn_qwen_mirrors_on_windows(tz, || geo_id), "{tz}: {geo_id}");
+      }
+    }
+    for tz in ["Asia/Hong_Kong", "Asia/Macau", "Australia/Adelaide", "Asia/Urumqi", "PRC", ""] {
+      assert_eq!(
+        prefers_cn_qwen_mirrors_on_windows(tz, || panic!("queried geography for {tz}")),
+        is_mainland_china_time_zone(tz),
+        "{tz}"
+      );
+    }
+  }
+
+  #[test]
+  fn windows_hong_kong_qwen_order_keeps_the_paid_mirror_last() {
+    for (geo_id, first, second) in [(104, "https://huggingface.co/", "https://modelscope.cn/"),
+                                    (45, "https://modelscope.cn/", "https://huggingface.co/"),
+                                    (-1, "https://modelscope.cn/", "https://huggingface.co/")] {
+      let prefer_cn = prefers_cn_qwen_mirrors_on_windows("Asia/Shanghai", || geo_id);
+      for asset in MODEL_ASSETS {
+        let urls = ordered_urls_with_last_resort(asset, prefer_cn);
+        assert_eq!(urls.len(), 3, "{}", asset.rel_path);
+        assert!(urls[0].starts_with(first), "{urls:?}");
+        assert!(urls[1].starts_with(second), "{urls:?}");
+        assert!(urls[2].starts_with("https://typealoud.app/"), "{urls:?}");
+      }
+    }
+  }
 
   #[test]
   fn runtime_stamp_falls_back_to_the_pre_rename_name() {
