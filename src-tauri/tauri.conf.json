@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "TypeAloud",
-  "version": "1.27.2",
+  "version": "1.27.3",
   "identifier": "com.tao.typealoud",
   "build": {
     "frontendDist": "../src/views",
@@ -68,10 +68,14 @@
     "category": "public.app-category.productivity",
     "linux": {
       "deb": {
-        "depends": ["libasound2t64 | libasound2"]
+        "depends": [
+          "libasound2t64 | libasound2"
+        ]
       },
       "rpm": {
-        "depends": ["alsa-lib"]
+        "depends": [
+          "alsa-lib"
+        ]
       }
     },
     "icon": [
