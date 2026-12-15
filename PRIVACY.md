@@ -20,7 +20,7 @@ TypeAloud has no account and no sign-up.
 | When | Where | What is sent |
 | --- | --- | --- |
 | At startup and every 24 hours | GitHub (`github.com`) or the TypeAloud website (`typealoud.app`) | A request for the latest version manifest. No data about you or your use. |
-| When you download a local model | Hugging Face, ModelScope, GitHub or the TypeAloud website (`typealoud.app`) | Ordinary file downloads. |
+| When you download a local model or its runtime | Hugging Face, ModelScope, GitHub, Cloudflare R2 (`models.typealoud.app`), or the TypeAloud mirror on Vercel (`typealoud.app`) | Ordinary file downloads. |
 | After an app update, if an installed local Qwen runtime needs replacement | GitHub or the TypeAloud website | Only the updated runtime files. Downloads retry later if offline; no recordings or model weights are sent. |
 | Only if you choose OpenAI | OpenAI, directly with your own key | The recorded audio of each dictation, and the dictionary's words (for an automatic replacement, only the corrected spelling). TypeAloud's servers are not involved. |
 | Only if you choose OpenRouter | OpenRouter, directly with your own key; OpenRouter passes the audio to the company running the chosen model (for Qwen, a hosting provider such as DeepInfra; for MAI, Microsoft Azure) | The recorded audio of each dictation, the app's name in OpenRouter's attribution headers, and, with the MAI model only, the dictionary's words (for an automatic replacement, only the corrected spelling). TypeAloud's servers are not involved. |
@@ -87,8 +87,8 @@ interrupted file, and, unless it finished, roughly how far it got (0, under 25%,
 75%, 100%). A failed download adds what went wrong, as fixed labels: which file (model, audio encoder
 or runtime), the step (for example connecting, downloading, checking the file, unpacking), the kind of
 error (for example timeout, certificate not trusted, file locked by another program, checksum
-mismatch), the download host by name (Hugging Face, ModelScope, GitHub or TypeAloud's own mirror),
-and the HTTP status or system error number. Each download source that failed along the way is listed
+mismatch), the download source (Hugging Face, ModelScope, GitHub, Cloudflare R2, or TypeAloud's
+Vercel mirror), and the HTTP status or system error number. Each download source that failed along the way is listed
 the same way (source name, error kind, status or error number), also when a later source then
 succeeded. The event also says how long the download took, whether it was started again after an
 earlier try (or "unknown" when the app can't tell), and, for each file, every source it tried in
@@ -148,7 +148,7 @@ TypeAloud 没有账号，也不需要注册。
 | 什么时候 | 连到哪里 | 发送什么 |
 | --- | --- | --- |
 | 启动时，之后每 24 小时 | GitHub（`github.com`）或 TypeAloud 官网（`typealoud.app`） | 请求最新版本清单，不含任何关于你或你使用情况的数据 |
-| 下载本地模型时 | Hugging Face、ModelScope、GitHub 或 TypeAloud 官网（`typealoud.app`） | 普通的文件下载 |
+| 下载本地模型或运行包时 | Hugging Face、ModelScope、GitHub、Cloudflare R2（`models.typealoud.app`）或 TypeAloud 的 Vercel 镜像（`typealoud.app`） | 普通的文件下载 |
 | App 更新后，已安装的本地千问运行包需要更新时 | GitHub 或 TypeAloud 官网 | 只下载新的运行包。离线时稍后重试，不发送录音或模型权重。 |
 | 仅当你选择 OpenAI | OpenAI，用你自己的 key 直连 | 每次听写的录音和词典，不经过 TypeAloud 的服务器 |
 | 仅当你选择 OpenRouter | OpenRouter，用你自己的 key 直连；OpenRouter 再把录音交给运行所选模型的公司（千问是 DeepInfra 等托管商，MAI 是微软 Azure） | 每次听写的录音、OpenRouter 署名请求头里的应用名称；只有用 MAI 模型时才发送词典。不经过 TypeAloud 的服务器 |
@@ -191,7 +191,7 @@ App 运行过的每一天对应一条，第二天发出：
 - App 运行的每一天，启动约一分钟后还会发一条 `app_active`，只带日期（以及上面那些应用版本、系统、系统版本和架构）。它当天就发出，所以即使之后没再打开 App，这一天也会算作活跃。
 - 另外还有几条首次使用时的一次性事件，每个安装最多发一次：引导走到了哪一步（`onboarding_step`）、完成引导（`onboarding_completed`）、第一次听写是否成功（`first_dictation`）。
 - 每个版本第一次启动时发一条 `setup_baseline`：看起来是新装、升级（附上之前的版本号）还是判断不了，以及当前选的引擎是可以直接用、还要下载模型，还是还缺 API key。为此应用会在本机一个小文件里记下上次运行的版本号，统计关闭时也会记。每个版本第一次听写成功时发一条 `first_success`，带上引擎名。这些事件都带着记录它的应用版本号。
-- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub 或 TypeAloud 自己的镜像）、HTTP 状态码或系统错误号。服务器拒绝下载（HTTP 403）时，再用一个固定标签说明原因：下载链接过期、签名不符、拒绝访问或未知；这是从它返回的错误信息开头几 KB 里读出来的，读完就丢掉。还会带上：有没有在别的源失败后靠备用源下载成功；电脑时区是否让中国大陆的下载源排在前面；Windows 上下载走的是哪类代理（没有、系统或环境变量里设的代理、自动配置脚本），不含代理地址。中途失败过的每个下载源也按同样方式列出（下载源名字、错误类型、状态码或错误号），即使后面换的源下载成功了也会列。另外还会带上：这次下载用了多久；是不是之前试过之后再次开始（判断不了就记"未知"）；每个文件依次试过哪些源，每一次记下源的名字（或"本机已有文件"）、最后是哪类服务器应答的（下载源自己的网站、它的下载 CDN、其他服务器，没收到应答就记未知）、有没有请求接着已下载的部分续传以及服务器是否照办，以及这次的结果（完成、取消，或上面那种错误标签）。绝不包含报错原文、网址、服务器或主机名、IP 地址、响应头或文件路径。开始下载时发一条 `model_download_started`：模型名和同样的"是否再次开始"标签，用来区分"开始了但没有结果"和"根本没开始"。
+- 每次下载本地模型，结束时发一条 `model_download`：模型名，成功、失败还是取消，有没有换到备用下载源、有没有接着之前中断的文件续传；没成功的话再加一个大致进度（0、不到 25%、25–50%、50–75%、75% 以上、100%）。下载失败时还会用固定标签说明出了什么问题：哪个文件（模型、音频编码器还是运行包）、哪一步（比如连接、下载、校验文件、解压）、错误类型（比如超时、证书不受信任、文件被其他程序占用、校验和不符）、下载源的名字（Hugging Face、ModelScope、GitHub、Cloudflare R2 或 TypeAloud 的 Vercel 镜像）、HTTP 状态码或系统错误号。服务器拒绝下载（HTTP 403）时，再用一个固定标签说明原因：下载链接过期、签名不符、拒绝访问或未知；这是从它返回的错误信息开头几 KB 里读出来的，读完就丢掉。还会带上：有没有在别的源失败后靠备用源下载成功；电脑时区是否让中国大陆的下载源排在前面；Windows 上下载走的是哪类代理（没有、系统或环境变量里设的代理、自动配置脚本），不含代理地址。中途失败过的每个下载源也按同样方式列出（下载源名字、错误类型、状态码或错误号），即使后面换的源下载成功了也会列。另外还会带上：这次下载用了多久；是不是之前试过之后再次开始（判断不了就记"未知"）；每个文件依次试过哪些源，每一次记下源的名字（或"本机已有文件"）、最后是哪类服务器应答的（下载源自己的网站、它的下载 CDN、其他服务器，没收到应答就记未知）、有没有请求接着已下载的部分续传以及服务器是否照办，以及这次的结果（完成、取消，或上面那种错误标签）。绝不包含报错原文、网址、服务器或主机名、IP 地址、响应头或文件路径。开始下载时发一条 `model_download_started`：模型名和同样的"是否再次开始"标签，用来区分"开始了但没有结果"和"根本没开始"。
 
 在你看过引导里的隐私页之前，什么都不会发送。
 

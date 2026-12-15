@@ -195,20 +195,17 @@ async fn qwen_model_user_agent_survives_modelscope_cdn_redirect() {
 #[tokio::test]
 #[ignore = "downloads both pinned Qwen 0.6B files from ModelScope (about 1 GB)"]
 async fn real_modelscope_qwen_files_verify() {
+  let temp = tempfile::tempdir().unwrap();
   let client = crate::http::client_builder().connect_timeout(Duration::from_secs(15)).build().unwrap();
-  for (pinned, kind) in MODEL_ASSETS.iter().zip([AssetKind::Model, AssetKind::AudioProjector]) {
-    let temp = tempfile::tempdir().unwrap();
-    let url = pinned.urls.iter().find(|url| Source::of(url) == Source::ModelScope).unwrap();
-    // Use a test path so the ModelScope request cannot be rescued by the Vercel fallback.
-    let asset = Asset {
-      size: pinned.size,
-      sha256: pinned.sha256,
-      ..asset_for(vec![url.to_string()], &[])
-    };
+  for (asset, kind) in MODEL_ASSETS.iter().zip([AssetKind::Model, AssetKind::AudioProjector]) {
+    let url = asset.urls.iter().find(|url| Source::of(url) == Source::ModelScope).unwrap();
+    let sources = [(url.to_string(), Source::ModelScope)];
     let trace = DownloadTrace::new(asset.size);
-    download_asset(&|_| {}, &client, temp.path(), &asset, kind, &CancellationToken::new(), 0, &trace).await.unwrap();
+    download_asset_from_sources(
+      &|_| {}, &client, temp.path(), asset, kind, &CancellationToken::new(), 0, &trace, &sources,
+    ).await.unwrap();
     assert_eq!(fs::metadata(temp.path().join(asset.rel_path)).unwrap().len(), asset.size);
-    eprintln!("ModelScope: {} ({} bytes), pinned SHA-256 verified", pinned.rel_path, asset.size);
+    eprintln!("ModelScope: {} ({} bytes), pinned SHA-256 verified", asset.rel_path, asset.size);
   }
 }
 
@@ -711,8 +708,7 @@ async fn modelscope_403_and_huggingface_refused_are_rescued_by_the_typealoud_mir
   let modelscope = serve_port(Reply::Forbidden(EXPIRED));
   let refused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
   let mirror = serve_port(Reply::Body(body.clone()));
-  // The order a mainland time zone gives the 0.6B files: ModelScope, Hugging
-  // Face, then TypeAloud's own copy.
+  // Exercise telemetry on the direct Vercel fallback independently of the R2 test.
   let asset = asset_for(
     vec![
       format!("http://modelscope.cn:{modelscope}/asset.gguf"),
@@ -744,6 +740,55 @@ async fn modelscope_403_and_huggingface_refused_are_rescued_by_the_typealoud_mir
   let text = serde_json::to_string(&events).unwrap();
   for secret in ["Request has expired", "Expires", "127.0.0.1", "typealoud.app", "asset.gguf"] {
     assert!(!text.contains(secret), "{secret} must not be sent: {text}");
+  }
+}
+
+#[tokio::test]
+async fn r2_resumes_the_partial_or_falls_through_to_vercel() {
+  for r2_succeeds in [true, false] {
+    let temp = tempfile::tempdir().unwrap();
+    let body = payload();
+    let asset = asset_for(vec![], &body);
+    let r2_requests = Seen::default();
+    let vercel_requests = Seen::default();
+    let r2_reply = if r2_succeeds { Reply::Body(body.clone()) } else { Reply::Status(503) };
+    let r2 = serve_port_seen(r2_reply, r2_requests.clone());
+    let vercel = serve_port_seen(Reply::Body(body.clone()), vercel_requests.clone());
+    let hubs = serve_port(Reply::Status(403));
+    let sources: Vec<_> = ordered_download_sources(MODEL_ASSETS[0].urls, false).into_iter()
+      .map(|(_, source)| {
+        let port = match source {
+          Source::CloudflareR2 => r2,
+          Source::TypeAloud => vercel,
+          _ => hubs,
+        };
+        (format!("http://127.0.0.1:{port}/asset.gguf"), source)
+      }).collect();
+    let partial_len = 256;
+    fs::create_dir(temp.path().join("models")).unwrap();
+    fs::write(asset.part_path(temp.path()), &body[..partial_len]).unwrap();
+    let trace = DownloadTrace::new(asset.size);
+    let result = download_asset_from_sources(
+      &|_| {}, &client(), temp.path(), &asset, AssetKind::Model, &CancellationToken::new(), 0, &trace, &sources,
+    ).await;
+    result.as_ref().unwrap();
+    assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+    let requested_range = [Some("bytes=256-".to_owned())];
+    assert_eq!(r2_requests.lock().unwrap().as_slice(), requested_range);
+    assert_eq!(vercel_requests.lock().unwrap().as_slice(), if r2_succeeds { &[][..] } else { &requested_range[..] });
+
+    let events = queued(temp.path(), &result, &trace);
+    let attempts = events[0]["properties"]["source_attempts"].as_array().unwrap();
+    let tried: Vec<_> = attempts.iter().map(|attempt| attempt["source"].as_str().unwrap()).collect();
+    let expected = if r2_succeeds {
+      &["huggingface", "modelscope", "cloudflare_r2"][..]
+    } else {
+      &["huggingface", "modelscope", "cloudflare_r2", "typealoud"][..]
+    };
+    assert_eq!(tried, expected);
+    assert_eq!(attempts[2]["outcome"], if r2_succeeds { "ok" } else { "http_503" });
+    assert_eq!(attempts.last().unwrap()["resumed"], true);
+    assert!(!serde_json::to_string(&events).unwrap().contains("127.0.0.1"));
   }
 }
 

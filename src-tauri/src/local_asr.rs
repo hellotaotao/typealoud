@@ -43,9 +43,9 @@ pub const LLAMA_BUILD: &str = "b12651";
 pub struct Asset {
   /// Final location under local_asr_dir(). Forward slashes work on Windows.
   pub rel_path: &'static str,
-  /// Try in order (mirror fallback); byte-identical across sources. Listed
-  /// global-first; `ordered_urls` moves mainland-China mirrors to the front
-  /// only on machines set to a mainland China time zone.
+  /// Byte-identical sources, upstream first and the Vercel fallback last.
+  /// The downloader preserves regional upstream priority and inserts R2
+  /// before Vercel using the same object key.
   pub urls: &'static [&'static str],
   /// A runtime carried inside the app instead of fetched from the network.
   pub bundled: Option<&'static [u8]>,
@@ -70,6 +70,7 @@ pub const MODEL_ASSETS: &[Asset; 2] = &[
     urls: &[
       "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/b98bf4381df3b400b929dcaff0dc83b6dafe221b/Qwen3-ASR-0.6B-Q8_0.gguf",
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/e91f54aac13fec518ea926331b1fb660f19b5031/Qwen3-ASR-0.6B-Q8_0.gguf",
+      "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/Qwen3-ASR-0.6B-Q8_0.gguf",
     ],
     bundled: None,
     size: 804_749_536,
@@ -80,6 +81,7 @@ pub const MODEL_ASSETS: &[Asset; 2] = &[
     urls: &[
       "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/b98bf4381df3b400b929dcaff0dc83b6dafe221b/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/e91f54aac13fec518ea926331b1fb660f19b5031/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
+      "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
     ],
     bundled: None,
     size: 214_392_544,
@@ -93,6 +95,7 @@ pub const LARGE_MODEL_ASSETS: &[Asset; 2] = &[
     urls: &[
       "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/3b2c29585c2180452ccb14d3b6b58127f352400d/Qwen3-ASR-1.7B-Q8_0.gguf",
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/c805fd550277559eeecac313c16f1724c6152122/Qwen3-ASR-1.7B-Q8_0.gguf",
+      "https://typealoud.app/download/models/qwen3-asr-1.7b-q8_0/Qwen3-ASR-1.7B-Q8_0.gguf",
     ],
     bundled: None,
     size: 2_165_035_232,
@@ -103,6 +106,7 @@ pub const LARGE_MODEL_ASSETS: &[Asset; 2] = &[
     urls: &[
       "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/3b2c29585c2180452ccb14d3b6b58127f352400d/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/c805fd550277559eeecac313c16f1724c6152122/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+      "https://typealoud.app/download/models/qwen3-asr-1.7b-q8_0/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
     ],
     bundled: None,
     size: 355_709_376,
@@ -2294,9 +2298,8 @@ pub(crate) const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_SLOW_WINDOW: Duration = Duration::from_secs(15);
 const DOWNLOAD_MIN_BYTES_PER_SEC: u64 = 200 * 1024;
 
-/// Hosts that serve mainland China reliably, where the global hosts often don't.
-/// `typealoud.app/download` carries the runtime archives, which GitHub
-/// alone hosts otherwise.
+/// Mainland-China mirror hosts for regional priority. Local asset downloads
+/// order the public upstreams separately from the two final mirrors.
 const CN_MIRROR_HOSTS: &[&str] = &["modelscope.cn", "typealoud.app"];
 
 /// Mainland China time zones, including the legacy aliases some systems still
@@ -2316,9 +2319,8 @@ pub(crate) fn is_cn_mirror(url: &str) -> bool {
 /// The time zone is a local, offline hint for where the machine is; it sends
 /// nothing anywhere. Browser language would misplace Chinese speakers abroad.
 /// A wrong guess only costs one stall/slow check before the next source.
-fn ordered_urls(asset: &Asset) -> Vec<&'static str> {
-  // Only the Qwen model pair has the HF/ModelScope ordering at issue. Leave
-  // Windows runtime archives and other callers of prefers_cn_mirrors alone.
+fn download_sources(asset: &Asset) -> Vec<(String, Source)> {
+  // The Hong Kong override applies only to the Qwen Hugging Face / ModelScope order.
   #[cfg(target_os = "windows")]
   let prefer_cn = if asset.rel_path.starts_with("models/") {
     iana_time_zone::get_timezone()
@@ -2329,7 +2331,7 @@ fn ordered_urls(asset: &Asset) -> Vec<&'static str> {
   };
   #[cfg(not(target_os = "windows"))]
   let prefer_cn = prefers_cn_mirrors();
-  ordered_urls_with_last_resort(asset, prefer_cn)
+  ordered_download_sources(asset.urls, prefer_cn)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -2355,20 +2357,25 @@ fn windows_user_geo_id() -> i32 {
   unsafe { GetUserGeoID(GEOCLASS_NATION) }
 }
 
-fn ordered_urls_with_last_resort(asset: &Asset, prefer_cn: bool) -> Vec<&'static str> {
-  let mut urls = ordered_urls_for(asset.urls, prefer_cn);
-  urls.extend_from_slice(last_resort_urls(asset));
-  urls
-}
+const VERCEL_DOWNLOAD_PREFIX: &str = "https://typealoud.app/download/";
+const R2_DOWNLOAD_ORIGIN: &str = "https://models.typealoud.app";
 
-/// TypeAloud's own copy of the default 0.6B pair, on the download mirror
-/// (`typealoud.app/download`, the Vercel Blob store `saytype-downloads` in Hong
-/// Kong). Byte-identical to the Hugging Face files (same size and sha256), and
-/// tried only after every source in `urls` failed, in every time zone: it is a
-/// paid store, and the two public hubs serve almost everyone.
-const QWEN_06B_MIRROR: &str = "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/Qwen3-ASR-0.6B-Q8_0.gguf";
-const QWEN_06B_MMPROJ_MIRROR: &str =
-  "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf";
+/// Keep the existing regional order among upstreams. R2 and Vercel use the
+/// same object key and are tried only after the upstreams, in every region.
+pub(crate) fn ordered_download_sources(urls: &[&str], prefer_cn: bool) -> Vec<(String, Source)> {
+  let (mut upstream, mirrors): (Vec<_>, Vec<_>) = urls.iter().copied()
+    .partition(|url| !url.starts_with(VERCEL_DOWNLOAD_PREFIX));
+  if prefer_cn {
+    upstream.sort_by_key(|url| !is_cn_mirror(url));
+  }
+  let mut sources: Vec<_> = upstream.into_iter().map(|url| (url.to_owned(), Source::of(url))).collect();
+  for url in &mirrors {
+    let path = url.strip_prefix(VERCEL_DOWNLOAD_PREFIX).expect("mirror URLs have the download prefix");
+    sources.push((format!("{R2_DOWNLOAD_ORIGIN}/{path}"), Source::CloudflareR2));
+  }
+  sources.extend(mirrors.into_iter().map(|url| (url.to_owned(), Source::TypeAloud)));
+  sources
+}
 
 /// Extra tries of TypeAloud's mirror, when it is the last source, after a failure that may be passing (a
 /// dropped connection, a timeout, a stall, a 5xx, a damaged file). It is the
@@ -2400,25 +2407,8 @@ fn mirror_failure_may_pass(failure: &Failure) -> bool {
   }
 }
 
-fn last_resort_urls(asset: &Asset) -> &'static [&'static str] {
-  match asset.rel_path {
-    "models/Qwen3-ASR-0.6B-Q8_0.gguf" => &[QWEN_06B_MIRROR],
-    "models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf" => &[QWEN_06B_MMPROJ_MIRROR],
-    _ => &[],
-  }
-}
-
 pub(crate) fn prefers_cn_mirrors() -> bool {
   iana_time_zone::get_timezone().map(|tz| is_mainland_china_time_zone(&tz)).unwrap_or(false)
-}
-
-fn ordered_urls_for(urls: &[&'static str], prefer_cn: bool) -> Vec<&'static str> {
-  let mut ordered = urls.to_vec();
-  if prefer_cn {
-    // Stable sort keeps the listed order within each group.
-    ordered.sort_by_key(|url| !is_cn_mirror(url));
-  }
-  ordered
 }
 
 /// Whether a source that has streamed `bytes` in `elapsed` should give way.
@@ -2716,6 +2706,22 @@ async fn download_asset(
   done_bytes: u64,
   trace: &DownloadTrace,
 ) -> Result<(), DownloadError> {
+  let sources = download_sources(asset);
+  download_asset_from_sources(on_progress, client, dir, asset, kind, cancel, done_bytes, trace, &sources).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_asset_from_sources(
+  on_progress: &(dyn Fn(u64) + Sync),
+  client: &reqwest::Client,
+  dir: &Path,
+  asset: &Asset,
+  kind: AssetKind,
+  cancel: &CancellationToken,
+  done_bytes: u64,
+  trace: &DownloadTrace,
+  sources: &[(String, Source)],
+) -> Result<(), DownloadError> {
   let part_path = asset.part_path(dir);
   if let Some(parent) = part_path.parent() {
     fs::create_dir_all(parent)
@@ -2725,12 +2731,11 @@ async fn download_asset(
   // Every source that failed, in order. When all fail, the first one heads the
   // report: a fallback's own error must not hide why the first source failed.
   let mut trail: Vec<Failure> = Vec::new();
-  let urls = ordered_urls(asset);
   let mut mirror_retries = 0usize;
   let mut index = 0;
   let mut requested = false;
-  while let Some(url) = urls.get(index).copied() {
-    let has_fallback = index + 1 < urls.len();
+  while let Some((url, configured_source)) = sources.get(index) {
+    let has_fallback = index + 1 < sources.len();
     if cancel.is_cancelled() {
       return Err(DownloadError::Cancelled);
     }
@@ -2743,7 +2748,7 @@ async fn download_asset(
     // rejected cache is retried from this same source, from zero.
     let offset = if offset > asset.size { 0 } else { offset };
     let cached = offset == asset.size;
-    let source = if cached { Source::Cache } else { Source::of(url) };
+    let source = if cached { Source::Cache } else { *configured_source };
     trace.progress(done_bytes + offset);
     let mut wire = WireNote::default();
     let stream_result = if cached {
@@ -2755,10 +2760,10 @@ async fn download_asset(
       requested = true;
       let mut request = client.get(url);
       if matches!(kind, AssetKind::Model | AssetKind::AudioProjector) {
-        // ModelScope's file CDN rejects requests without a User-Agent even for public model weights.
+        // ModelScope's file CDN rejects an omitted User-Agent even for public model weights.
         request = request.header(reqwest::header::USER_AGENT, concat!("TypeAloud/", env!("CARGO_PKG_VERSION")));
       }
-      stream_to_part(on_progress, request, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace, &mut wire)
+      stream_to_part(on_progress, request, url, source, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace, &mut wire)
         .await
     };
     // This source's turn, for the per-source summary; failures that end the
@@ -2895,6 +2900,7 @@ async fn stream_to_part(
   on_progress: &(dyn Fn(u64) + Sync),
   mut request: reqwest::RequestBuilder,
   url: &str,
+  source: Source,
   part_path: &Path,
   offset: u64,
   asset: &Asset,
@@ -2911,7 +2917,7 @@ async fn stream_to_part(
     wire.range = true;
   }
   let response = crate::download_diag::send(request, cancel, DOWNLOAD_STALL_TIMEOUT).await?;
-  wire.endpoint = Some(crate::download_diag::Endpoint::classify(url, response.url()));
+  wire.endpoint = Some(crate::download_diag::Endpoint::classify_source(source, url, response.url()));
   let status = response.status();
   if !status.is_success() {
     return Err(crate::download_diag::rejected(response).await.into());
@@ -3173,16 +3179,17 @@ mod tests {
 
   #[test]
   fn windows_hong_kong_qwen_order_keeps_the_paid_mirror_last() {
-    for (geo_id, first, second) in [(104, "https://huggingface.co/", "https://modelscope.cn/"),
-                                    (45, "https://modelscope.cn/", "https://huggingface.co/"),
-                                    (-1, "https://modelscope.cn/", "https://huggingface.co/")] {
+    for (geo_id, first_two) in [(104, [Source::HuggingFace, Source::ModelScope]),
+                                (45, [Source::ModelScope, Source::HuggingFace]),
+                                (-1, [Source::ModelScope, Source::HuggingFace])] {
       let prefer_cn = prefers_cn_qwen_mirrors_on_windows("Asia/Shanghai", || geo_id);
-      for asset in MODEL_ASSETS {
-        let urls = ordered_urls_with_last_resort(asset, prefer_cn);
-        assert_eq!(urls.len(), 3, "{}", asset.rel_path);
-        assert!(urls[0].starts_with(first), "{urls:?}");
-        assert!(urls[1].starts_with(second), "{urls:?}");
-        assert!(urls[2].starts_with("https://typealoud.app/"), "{urls:?}");
+      for asset in MODEL_ASSETS.iter().chain(LARGE_MODEL_ASSETS) {
+        let sources = ordered_download_sources(asset.urls, prefer_cn);
+        assert_eq!(
+          sources.iter().map(|(_, source)| *source).collect::<Vec<_>>(),
+          [first_two[0], first_two[1], Source::CloudflareR2, Source::TypeAloud],
+          "{}", asset.rel_path,
+        );
       }
     }
   }
@@ -3619,7 +3626,7 @@ mod tests {
     for a in MODEL_ASSETS.iter().chain(LARGE_MODEL_ASSETS) {
       assert!(a.urls[0].starts_with("https://huggingface.co/"), "{}", a.rel_path);
       assert!(a.urls.iter().any(|url| is_cn_mirror(url)), "{}", a.rel_path);
-      for url in a.urls {
+      for url in &a.urls[..2] {
         let rev = url.split_once("/resolve/").unwrap().1.split('/').next().unwrap();
         assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{url}");
       }
@@ -3637,22 +3644,37 @@ mod tests {
   }
 
   #[test]
-  fn the_typealoud_mirror_is_the_last_resort_for_the_default_model_only() {
-    for asset in MODEL_ASSETS {
-      for prefer_cn in [false, true] {
-        let urls = ordered_urls_with_last_resort(asset, prefer_cn);
-        assert_eq!(urls.len(), 3, "{}", asset.rel_path);
-        let first = if prefer_cn { "https://modelscope.cn/" } else { "https://huggingface.co/" };
-        assert!(urls[0].starts_with(first), "{}", asset.rel_path);
-        let last = urls[2];
-        assert!(last.starts_with("https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/"), "{last}");
-        assert!(last.ends_with(asset.rel_path.trim_start_matches("models/")), "{last}");
+  fn qwen_sources_use_the_same_pinned_mirror_keys_in_both_regions() {
+    for (assets, model_id) in [(MODEL_ASSETS, QWEN_MODEL_ID), (LARGE_MODEL_ASSETS, QWEN_LARGE_MODEL_ID)] {
+      for asset in assets {
+        let file = asset.rel_path.strip_prefix("models/").unwrap();
+        let key = format!("models/{model_id}/{file}");
+        for prefer_cn in [false, true] {
+          let sources = ordered_download_sources(asset.urls, prefer_cn);
+          let first = if prefer_cn { 1 } else { 0 };
+          assert_eq!(sources.len(), 4, "{}", asset.rel_path);
+          assert_eq!(sources[0].0, asset.urls[first]);
+          assert_eq!(sources[1].0, asset.urls[1 - first]);
+          assert_eq!(sources[2], (format!("https://models.typealoud.app/{key}"), Source::CloudflareR2));
+          assert_eq!(sources[3], (format!("https://typealoud.app/download/{key}"), Source::TypeAloud));
+        }
       }
     }
-    for asset in LARGE_MODEL_ASSETS {
-      assert!(ordered_urls_with_last_resort(asset, true).iter().all(|url| !url.contains("typealoud.app")));
+  }
+
+  #[test]
+  fn llama_cpp_archives_try_github_then_r2_then_vercel_in_both_regions() {
+    for asset in std::iter::once(llama_zip_asset()).chain(gpu_zip_asset()) {
+      let key = asset.urls[1].strip_prefix(VERCEL_DOWNLOAD_PREFIX).unwrap();
+      for prefer_cn in [false, true] {
+        let sources = ordered_download_sources(asset.urls, prefer_cn);
+        assert_eq!(sources, [
+          (asset.urls[0].to_owned(), Source::GitHub),
+          (format!("https://models.typealoud.app/{key}"), Source::CloudflareR2),
+          (asset.urls[1].to_owned(), Source::TypeAloud),
+        ]);
+      }
     }
-    assert!(last_resort_urls(llama_zip_asset()).is_empty());
   }
 
   fn small_asset(rel_path: &'static str, body: &[u8]) -> Asset {
@@ -3707,12 +3729,6 @@ mod tests {
 
   #[test]
   fn china_mirrors_lead_only_in_mainland_time_zones() {
-    let urls: &[&'static str] = &["https://huggingface.co/a", "https://modelscope.cn/b", "https://github.com/c"];
-    assert_eq!(ordered_urls_for(urls, false), urls.to_vec());
-    assert_eq!(
-      ordered_urls_for(urls, true),
-      vec!["https://modelscope.cn/b", "https://huggingface.co/a", "https://github.com/c"]
-    );
     for tz in ["Asia/Shanghai", "Asia/Urumqi", "PRC"] {
       assert!(is_mainland_china_time_zone(tz), "{tz}");
     }

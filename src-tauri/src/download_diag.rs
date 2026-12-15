@@ -183,6 +183,7 @@ pub enum Source {
   HuggingFace,
   ModelScope,
   GitHub,
+  CloudflareR2,
   /// TypeAloud's own mirror (`typealoud.app/download`).
   TypeAloud,
   Other,
@@ -201,6 +202,8 @@ impl Source {
       Self::ModelScope
     } else if under("github.com") || under("githubusercontent.com") {
       Self::GitHub
+    } else if host.eq_ignore_ascii_case("models.typealoud.app") {
+      Self::CloudflareR2
     } else if under("typealoud.app") {
       Self::TypeAloud
     } else {
@@ -214,6 +217,7 @@ impl Source {
       Self::Cache => "cache",
       Self::ModelScope => "modelscope",
       Self::GitHub => "github",
+      Self::CloudflareR2 => "cloudflare_r2",
       Self::TypeAloud => "typealoud",
       Self::Other => "other",
     }
@@ -254,10 +258,14 @@ impl Endpoint {
   /// `cdn-*.modelscope.cn` or Alibaba Cloud storage, GitHub releases to
   /// `*.githubusercontent.com`.
   pub fn classify(configured: &str, final_url: &reqwest::Url) -> Self {
+    Self::classify_source(Source::of(configured), configured, final_url)
+  }
+
+  pub fn classify_source(source: Source, configured: &str, final_url: &reqwest::Url) -> Self {
     let Some(host) = final_url.host_str() else { return Self::Unknown };
     let host = host.to_ascii_lowercase();
     let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
-    let (cdn, origin) = match Source::of(configured) {
+    let (cdn, origin) = match source {
       Source::HuggingFace => (
         under("cdn.hf.co") || under("xethub.hf.co")
           || (host.starts_with("cdn-lfs") && (under("huggingface.co") || under("hf.co"))),
@@ -269,7 +277,7 @@ impl Endpoint {
       ),
       Source::GitHub => (under("githubusercontent.com"), under("github.com")),
       Source::TypeAloud => (under("vercel-storage.com"), under("typealoud.app")),
-      Source::Other | Source::Cache => {
+      Source::CloudflareR2 | Source::Other | Source::Cache => {
         let configured_host = reqwest::Url::parse(configured).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
         (false, configured_host.as_deref() == Some(host.as_str()))
       }
@@ -508,11 +516,10 @@ impl DownloadError {
   }
 }
 
-/// Enough for every source of every file in one attempt, with a retry each.
-const MAX_SOURCE_FAILURES: usize = 12;
-/// Every source turn of every file in one attempt: up to three files with two
-/// sources each, plus cache checks and a retry of each.
-const MAX_SOURCE_ATTEMPTS: usize = 16;
+/// Keep room for both Qwen files and the runtime, including rejected partials
+/// already on disk and the final mirror's extra tries.
+const MAX_SOURCE_FAILURES: usize = 18;
+const MAX_SOURCE_ATTEMPTS: usize = 20;
 
 /// What happened during one download attempt (one press of "Download"),
 /// across all of its assets. Shared by reference with the download code.
@@ -960,6 +967,7 @@ mod tests {
     assert_eq!(Source::of("https://huggingface.co/a/b"), Source::HuggingFace);
     assert_eq!(Source::of("https://modelscope.cn/models/x"), Source::ModelScope);
     assert_eq!(Source::of("https://github.com/ggml-org/x"), Source::GitHub);
+    assert_eq!(Source::of("https://models.typealoud.app/runtime/x"), Source::CloudflareR2);
     assert_eq!(Source::of("https://typealoud.app/download/runtime/x"), Source::TypeAloud);
     assert_eq!(Source::of("http://127.0.0.1:4000/x"), Source::Other);
     assert_eq!(Source::of("https://evil.com/huggingface.co/x"), Source::Other);

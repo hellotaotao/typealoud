@@ -37,6 +37,7 @@ static MODEL_ASSET: Asset = Asset {
   rel_path: MODEL_FILE,
   urls: &[
     "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/1c8deaecc64b91f034d73e08dd8b64625eb3395d/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+    "https://typealoud.app/download/models/nemotron-3.5-asr-streaming-0.6b-q8_0/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
   ],
   bundled: None,
   size: MODEL_SIZE,
@@ -385,7 +386,8 @@ async fn download_asset(
   let mut trail: Vec<Failure> = Vec::new();
   let mut index = 0;
   let mut requested = false;
-  while let Some(url) = asset.urls.get(index).copied() {
+  let sources = crate::local_asr::ordered_download_sources(asset.urls, false);
+  while let Some((url, configured_source)) = sources.get(index) {
     if cancel.is_cancelled() {
       return Err(DownloadError::Cancelled);
     }
@@ -396,7 +398,7 @@ async fn download_asset(
     // A complete .part is checked without a request: its failures belong to
     // the cache, and a rejected cache is retried from this same source.
     let cached = offset == asset.size;
-    let source = if cached { Source::Cache } else { Source::of(url) };
+    let source = if cached { Source::Cache } else { *configured_source };
     trace.progress(already + offset);
     if !cached {
       if requested {
@@ -1249,6 +1251,24 @@ mod tests {
     assert!(spec.asset.bundled.is_none(), "the runtime is downloaded, not shipped");
     assert!(spec.exe.starts_with("bin/"));
     assert!(matches!(spec.device, "metal" | "cpu"));
+  }
+
+  #[test]
+  fn nemotron_downloads_try_r2_before_vercel() {
+    let model_key = format!("models/{NEMOTRON_MODEL_ID}/{}", MODEL_FILE.trim_start_matches("models/"));
+    let assets = std::iter::once((&MODEL_ASSET, Source::HuggingFace, model_key))
+      .chain(RUNTIME.as_ref().map(|spec| {
+        let file = spec.asset.rel_path.strip_prefix("runtime/").unwrap();
+        (&spec.asset, Source::GitHub, format!("runtime/nemo-speech/v0.1.0/{file}"))
+      }));
+    for (asset, upstream, key) in assets {
+      let sources = crate::local_asr::ordered_download_sources(asset.urls, false);
+      assert_eq!(sources, [
+        (asset.urls[0].to_owned(), upstream),
+        (format!("https://models.typealoud.app/{key}"), Source::CloudflareR2),
+        (format!("https://typealoud.app/download/{key}"), Source::TypeAloud),
+      ]);
+    }
   }
 
   #[test]

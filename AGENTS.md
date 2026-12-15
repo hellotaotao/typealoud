@@ -135,10 +135,13 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Chunks stay ≤ 75 s so every chunk maps to ctx 2048 and one worker serves the whole session.
   - Drain stdout and stderr concurrently. Partial text is visible progress, not streaming ASR.
   - Trust an extracted runtime only when its `.typealoud-runtime-sha256` stamp matches.
-  - The default 0.6B pair has a third, last-resort source on TypeAloud's mirror
-    (`last_resort_urls`), appended after the time-zone ordering so it stays last everywhere. It is the only source tried more than once: up to two more tries, a few seconds apart, after a failure that may pass (network, stall, 5xx, damaged file), never after a 4xx. When a
-    download keeps failing, Settings and onboarding offer "Install from files"
-    (`install_model_files`), which takes a picked file only if its size and sha256 match.
+  - Local ASR models and runtimes try upstreams first, then Cloudflare R2
+    (`models.typealoud.app`), then Vercel (`typealoud.app/download`). The two Qwen
+    upstreams keep their existing regional order. R2 and Vercel use the same object
+    key. In the Qwen downloader only the final Vercel source gets up to two more tries
+    after a transient failure (network, stall, 5xx, damaged file), never after a 4xx.
+    When a download keeps failing, Settings and onboarding offer "Install from files"
+    (`install_model_files`), which accepts Qwen files only if their size and SHA-256 match.
   - Qwen gets neither the language setting nor the dictionary prompt (term matching and replacement
     rules still
     apply to its final text).

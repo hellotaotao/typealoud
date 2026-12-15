@@ -126,6 +126,13 @@ have since been discarded. The figures in this section are what was kept from th
 - Qwen weights and audio projectors send `User-Agent: TypeAloud/<version>`. ModelScope's CDN
   rejected requests without a User-Agent with a 403; the same pinned URLs served both 0.6B files
   with TypeAloud's identifier. Runtime and updater requests are unchanged.
+- Both Qwen sizes keep their regional Hugging Face / ModelScope order, followed by Cloudflare
+  R2 (`models.typealoud.app`) and then Vercel (`typealoud.app/download`). Nemotron weights have
+  Hugging Face as their only upstream; llama.cpp and NeMo Speech runtimes have GitHub. They all
+  use the same R2 → Vercel fallback. Before changing a pinned asset, publish its byte-identical
+  object under the same key to both mirrors and verify SHA-256 and Range on public readback.
+  In `model_download`, R2 is `cloudflare_r2`; Vercel keeps the existing `typealoud` label. App
+  installers and updates do not use this fallback.
 - Conversion check (2026-11-26, llama.cpp b12651 on macOS): on the same 32 real clips (555 s)
   and six scripted clips, old and new 0.6B produced identical text; 1.7B differed only in
   punctuation on one real clip. Both sizes also matched their previous conversion on six inputs
