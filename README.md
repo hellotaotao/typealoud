@@ -196,3 +196,5 @@ tccutil reset Microphone com.tao.typealoud
 GPL-3.0,见 [LICENSE](LICENSE)。随附和下载的第三方组件沿用各自的许可证,见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 项目方向:[产品路径](docs/PRODUCT_PATHWAY.md) · [可靠性验收](docs/RELIABILITY_ACCEPTANCE.md)。
+
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
