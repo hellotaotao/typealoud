@@ -123,6 +123,9 @@ have since been discarded. The figures in this section are what was kept from th
   files are recognized by their paired sizes, after verification at download time. Repairing an
   incomplete pair reuses only current files. Resumable model downloads include the expected digest
   in the partial filename, so a new conversion never appends to bytes from an old one.
+- Qwen weights and audio projectors send `User-Agent: TypeAloud/<version>`. ModelScope's CDN
+  rejected requests without a User-Agent with a 403; the same pinned URLs served both 0.6B files
+  with TypeAloud's identifier. Runtime and updater requests are unchanged.
 - Conversion check (2026-11-26, llama.cpp b12651 on macOS): on the same 32 real clips (555 s)
   and six scripted clips, old and new 0.6B produced identical text; 1.7B differed only in
   punctuation on one real clip. Both sizes also matched their previous conversion on six inputs

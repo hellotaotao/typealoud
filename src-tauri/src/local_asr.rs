@@ -2753,7 +2753,12 @@ async fn download_asset(
         trace.switched_source();
       }
       requested = true;
-      stream_to_part(on_progress, client, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace, &mut wire)
+      let mut request = client.get(url);
+      if matches!(kind, AssetKind::Model | AssetKind::AudioProjector) {
+        // ModelScope's file CDN rejects requests without a User-Agent even for public model weights.
+        request = request.header(reqwest::header::USER_AGENT, concat!("TypeAloud/", env!("CARGO_PKG_VERSION")));
+      }
+      stream_to_part(on_progress, request, url, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace, &mut wire)
         .await
     };
     // This source's turn, for the per-source summary; failures that end the
@@ -2888,7 +2893,7 @@ async fn wait_before_mirror_retry(retries: &mut usize, asset: &Asset, cancel: &C
 #[allow(clippy::too_many_arguments)]
 async fn stream_to_part(
   on_progress: &(dyn Fn(u64) + Sync),
-  client: &reqwest::Client,
+  mut request: reqwest::RequestBuilder,
   url: &str,
   part_path: &Path,
   offset: u64,
@@ -2901,7 +2906,6 @@ async fn stream_to_part(
 ) -> Result<(), DownloadError> {
   use std::io::Write;
 
-  let mut request = client.get(url);
   if offset > 0 {
     request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
     wire.range = true;

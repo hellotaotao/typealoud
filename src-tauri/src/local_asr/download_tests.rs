@@ -25,6 +25,8 @@ enum Reply {
   IgnoreRange(Arc<Vec<u8>>),
   /// 403 with this storage error body.
   Forbidden(&'static str),
+  /// Serves the body only when the request carries the expected User-Agent.
+  CheckUserAgent(Option<&'static str>, Arc<Vec<u8>>),
   /// The first `n` requests (counted across connections) get the inner reply,
   /// later ones get the body.
   Flaky(Arc<AtomicUsize>, usize, Box<Reply>, Arc<Vec<u8>>),
@@ -87,6 +89,17 @@ fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
     return;
   }
   let head = read_head(&mut stream).to_ascii_lowercase();
+  let reply = match reply {
+    Reply::CheckUserAgent(expected, body) => {
+      let actual = head.lines().find_map(|line| line.strip_prefix("user-agent:").map(str::trim));
+      if actual == expected.map(str::to_ascii_lowercase).as_deref() {
+        Reply::Body(body)
+      } else {
+        Reply::Forbidden("denied by UA ACL = blacklist")
+      }
+    }
+    reply => reply,
+  };
   let range = head
     .lines()
     .find_map(|line| line.strip_prefix("range: bytes=").map(|rest| rest.trim().trim_end_matches('-').to_owned()))
@@ -109,7 +122,7 @@ fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
       let _ = stream.flush();
     }
     Reply::Silent => std::thread::sleep(Duration::from_secs(5)),
-    Reply::NotTls | Reply::Flaky(..) => unreachable!(),
+    Reply::NotTls | Reply::Flaky(..) | Reply::CheckUserAgent(..) => unreachable!(),
     Reply::Redirect(location) => {
       let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     }
@@ -156,6 +169,47 @@ async fn fetch(
 
 fn failure(result: &Result<(), DownloadError>) -> &crate::download_diag::Failure {
   result.as_ref().unwrap_err().failure().expect("a failure, not a cancel")
+}
+
+#[tokio::test]
+async fn qwen_model_user_agent_survives_modelscope_cdn_redirect() {
+  let expected = concat!("TypeAloud/", env!("CARGO_PKG_VERSION"));
+  for (kind, agent) in [
+    (AssetKind::Model, Some(expected)),
+    (AssetKind::AudioProjector, Some(expected)),
+    (AssetKind::Runtime, None),
+  ] {
+    let temp = tempfile::tempdir().unwrap();
+    let body = payload();
+    let cdn = serve_port(Reply::CheckUserAgent(agent, body.clone()));
+    let redirect = serve_port(Reply::Redirect(format!("http://cdn-lfs-cn-1.modelscope.cn:{cdn}/asset.gguf")));
+    let asset = asset_for(vec![format!("http://modelscope.cn:{redirect}/asset.gguf")], &body);
+    let client = client_resolving(&["modelscope.cn", "cdn-lfs-cn-1.modelscope.cn"]);
+    let trace = DownloadTrace::new(asset.size);
+    let result = download_asset(&|_| {}, &client, temp.path(), &asset, kind, &CancellationToken::new(), 0, &trace).await;
+    assert!(result.is_ok(), "{kind:?}: {result:?}");
+    assert_eq!(fs::read(temp.path().join(asset.rel_path)).unwrap(), *body);
+  }
+}
+
+#[tokio::test]
+#[ignore = "downloads both pinned Qwen 0.6B files from ModelScope (about 1 GB)"]
+async fn real_modelscope_qwen_files_verify() {
+  let client = crate::http::client_builder().connect_timeout(Duration::from_secs(15)).build().unwrap();
+  for (pinned, kind) in MODEL_ASSETS.iter().zip([AssetKind::Model, AssetKind::AudioProjector]) {
+    let temp = tempfile::tempdir().unwrap();
+    let url = pinned.urls.iter().find(|url| Source::of(url) == Source::ModelScope).unwrap();
+    // Use a test path so the ModelScope request cannot be rescued by the Vercel fallback.
+    let asset = Asset {
+      size: pinned.size,
+      sha256: pinned.sha256,
+      ..asset_for(vec![url.to_string()], &[])
+    };
+    let trace = DownloadTrace::new(asset.size);
+    download_asset(&|_| {}, &client, temp.path(), &asset, kind, &CancellationToken::new(), 0, &trace).await.unwrap();
+    assert_eq!(fs::metadata(temp.path().join(asset.rel_path)).unwrap().len(), asset.size);
+    eprintln!("ModelScope: {} ({} bytes), pinned SHA-256 verified", pinned.rel_path, asset.size);
+  }
 }
 
 #[tokio::test]
