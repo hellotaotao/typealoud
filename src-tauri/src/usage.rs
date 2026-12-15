@@ -432,6 +432,14 @@ fn apply_model_download(
   queue_event(store, "model_download", Value::Object(properties));
 }
 
+/// One auto-update run that downloaded an update, failed, or needed a backup
+/// source; plain "nothing new" checks are not reported. The properties are
+/// fixed labels, a version and HTTP status codes built by updater.rs; never a
+/// URL, host or error text.
+pub fn record_app_update(properties: Map<String, Value>) {
+  update(|store, _| queue_event(store, "app_update", Value::Object(properties)));
+}
+
 /// Called when the user turns statistics off: nothing unsent survives, and a
 /// later opt-in starts with a new install ID.
 pub fn delete_local_data() {

@@ -225,10 +225,15 @@ sources the same way. Packages are minisign-verified whichever host served them.
 
 The job needs the store's read-write token as the `SAYTYPE_DOWNLOADS_BLOB_TOKEN` secret (in the
 Vercel dashboard: Storage → saytype-downloads → `BLOB_READ_WRITE_TOKEN`); without it the job warns and
-skips. The plugin stops at the first endpoint that answers, so if the `mirror` job fails, mainland
-clients keep seeing the previous version until it is re-run: `gh run rerun <run-id> --failed`, or
-locally `BLOB_READ_WRITE_TOKEN=… node scripts/mirror-release.mjs vX.Y.Z`. Reachability from inside
-mainland China has not been measured yet.
+skips. `updater.rs` reads one manifest at a time and stops when it says "no update", unless another
+manifest already announced an update. If the `mirror` job fails, mainland clients keep seeing the
+previous version until it is re-run: `gh run rerun <run-id> --failed`, or locally
+`BLOB_READ_WRITE_TOKEN=… node scripts/mirror-release.mjs vX.Y.Z`. A failed manifest request or a
+package that fails to download or verify moves the check to the other manifest. The updater skips a
+package URL that has already failed in that check. Both requests use a 15 s connect timeout and a
+30 s timeout without data. With usage statistics enabled, checks that download an update, fail, or
+try the backup send an `app_update` event. Installation failures also report an event. Reachability
+from inside mainland China has not been measured yet.
 
 **Planned website download button (not built).** Keep the site a pure static frontend with no
 backend, which also avoids ICP filing: only mainland-hosted sites need 备案, and only mainland
@@ -491,9 +496,8 @@ GitHub Releases 托管安装包,也是自动更新的主要来源,在中国大�
 排第一;模型下载器用的是同一套排序。无论从哪边下载,更新包都要过 minisign 校验。
 
 这个任务需要存储的读写令牌,配成 `SAYTYPE_DOWNLOADS_BLOB_TOKEN` 这个 secret(Vercel 后台:Storage →
-saytype-downloads → `BLOB_READ_WRITE_TOKEN`);没配的话任务只给警告并跳过。更新插件在第一个有响应的端点就停,所以
-`mirror` 任务失败时,大陆用户会一直看到上一个版本,直到重跑:`gh run rerun <run-id> --failed`,或者本地执行
-`BLOB_READ_WRITE_TOKEN=… node scripts/mirror-release.mjs vX.Y.Z`。大陆境内的实际连通性和速度还没有实测过。
+saytype-downloads → `BLOB_READ_WRITE_TOKEN`);没配的话任务只给警告并跳过。`updater.rs` 一次只读一份清单，读到「没有更新」就停，除非前一份清单已报告有更新。`mirror` 任务失败时，大陆用户会一直看到上一个版本，直到重跑：`gh run rerun <run-id> --failed`，或者本地执行
+`BLOB_READ_WRITE_TOKEN=… node scripts/mirror-release.mjs vX.Y.Z`。清单请求失败，或更新包下载失败、校验不过，就换另一份清单；同一轮已经失败过的包链接不再重试。两类请求都在连接超过 15 秒或连续 30 秒没有数据时超时。开启使用统计时，检查后下载了更新、检查或下载失败、试了备用源，或安装失败，都会发 `app_update` 事件。大陆境内的实际连通性和速度还没有实测过。
 
 **计划中的官网下载按钮(还没做)。** 官网保持纯静态前端、不要后端,这样也不需要 ICP 备案:只有托管在大陆的站点
 才需要备案,而真正能解决大陆速度的也只有大陆托管/CDN,所以等中国成为真实市场再一起做。按钮用几行前端 JS 指向
