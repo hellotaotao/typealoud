@@ -3782,3 +3782,27 @@ test("the double-tap tip shows after thirty seconds of holding, a few times at m
   locked.maybeShowLockTip();
   assert.equal(locked.promptText.textContent, "");
 });
+
+test("a start that fails while the key is held flushes an earlier dictation's pending text", async () => {
+  const VoiceInputPrompt = loadVoiceInputPrompt({
+    window: { TypeAloudMicrophone: { open: () => Promise.reject(new Error("microphone failed")) } },
+  });
+  let flushes = 0;
+  const prompt = createBarePrompt(VoiceInputPrompt, {
+    osName: "windows",
+    stopRequested: false,
+    cancelInProgress: false,
+    pendingInsertionOrder: [1],
+    pendingInsertionsById: new Map([[1, "earlier text"]]),
+    clearHidePromptTimer() {}, clearActualHideTimer() {}, clearInsertFailedUi() {},
+    clearTranscriptionPreview() {}, scheduleHidePrompt() {},
+    hasReadyEngine: async () => true,
+    reportLifecycle() {},
+    handleRecordingError: async () => {},
+    flushPendingInsertions() { flushes += 1; },
+  });
+  await prompt.startRecording({ dispatchedAtUnixMs: 1 });
+  assert.equal(prompt.isRecording, false);
+  assert.equal(prompt.starting, false);
+  assert.equal(flushes, 1);
+});

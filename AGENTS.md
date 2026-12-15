@@ -151,8 +151,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   on macOS arm64 and Windows x64 (`supported()`). Its batch and live requests carry the saved
   `language` (empty means `auto`). Settings enables the language picker for Nemotron and cloud
   engines, and disables it only for Qwen. The dictionary prompt doesn't reach Nemotron.
-- `native_capture.rs` — macOS-only CoreAudio capture (cpal) that streams 16 kHz PCM16 to the
-  frontend over a binary Channel; see `docs/audio-capture.md`.
+- `native_capture.rs` — native capture through cpal (CoreAudio on macOS, ALSA on Linux) that
+  streams 16 kHz PCM16 to the frontend over a binary Channel; see `docs/audio-capture.md`.
 - `updater.rs` — auto-update: background check of `latest.json` at startup and every 24 h (skipped
   in debug builds; GitHub first, the `typealoud.app/download` mirror first in mainland China
   time zones, see `RELEASING.md` "Distribution"), silent download, a single `update-status` event channel
@@ -415,13 +415,15 @@ still the natural default for events more than one window may want.
   the most real-machine testing.
 - **Windows**: global hotkey, capture and insertion (`enigo`) work end to end, checked by hand on one
   old, slow Windows machine (reported 2026-11-02); expect slow local transcription on weak CPUs.
-- **Linux**: insertion and the hotkey are implemented but not verified end to end; CI builds its
-  installers. Recording is blocked on WebKitGTK `getUserMedia`.
+- **Linux**: recording uses native capture (ALSA through cpal), because WebKitGTK's
+  `MediaRecorder` supports no format. Hotkey, capture and the cloud upload were checked in an
+  Ubuntu 22.04 container with a virtual microphone (2026-12-14); nothing has been tried on a real
+  Linux machine, and insertion is unverified. CI builds its installers.
 - **macOS-only native APIs must be `#[cfg(target_os = "macos")]`-gated**, or the Windows/Linux CI and
   release legs fail to compile. Release builds are universal, so macOS-gated code must also cover
   `x86_64`; `cargo check --target x86_64-apple-darwin` reproduces that leg locally.
 - **Audio capture:** every platform opens the microphone per dictation and closes it on release:
-  macOS through a native CoreAudio stream, Windows/Linux through webview `getUserMedia` with
+  macOS and Linux through a native stream (cpal), Windows through webview `getUserMedia` with
   `echoCancellation`/`noiseSuppression`/`autoGainControl` all pinned `false`. Don't keep a stream open
   between dictations (it keeps the OS microphone indicator lit and holds Bluetooth headsets in call
   mode), don't add noise suppression, AGC or pre-denoising, and don't re-enable echo cancellation. The

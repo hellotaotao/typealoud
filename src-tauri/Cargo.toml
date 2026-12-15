@@ -62,10 +62,6 @@ objc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSGlassEffectView", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
-# Native audio capture. WKWebView's getUserMedia attenuates the first 3.0 s of
-# every fresh stream by ~32 dB; CoreAudio does not. Measured side by side on the
-# same device — see docs/audio-capture.md.
-cpal = "0.15"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 enigo = "0.3.0"
@@ -80,6 +76,13 @@ windows = { version = "0.62.2", features = ["ApplicationModel", "Win32_Graphics_
 # opens. Same version and feature tauri-runtime-wry already uses.
 wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 zip = { version = "4.2.0", default-features = false, features = ["deflate"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# Native audio capture (native_capture.rs). macOS: WKWebView's getUserMedia
+# attenuates the first 3.0 s of every fresh stream by ~32 dB; CoreAudio does
+# not. Linux: WebKitGTK's MediaRecorder supports no format. See
+# docs/audio-capture.md.
+cpal = "0.15"
 
 [target.'cfg(unix)'.dependencies]
 flate2 = "1"

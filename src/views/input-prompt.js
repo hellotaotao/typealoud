@@ -2330,7 +2330,7 @@ class VoiceInputPrompt {
   }
 
   shouldUseNativeCapture() {
-    return this.osName === "macos";
+    return this.osName === "macos" || this.osName === "linux";
   }
 
   async setupNativeConsumers(recordingSession) {
@@ -2621,6 +2621,10 @@ class VoiceInputPrompt {
       // competing WebKit stream until release is known; the next native start
       // can reap the old handle once its thread actually exits.
       const startError = nativeCaptureError(error);
+      // WebKitGTK cannot record at all, so on Linux the WebKit fallback only
+      // replaces the real native error with a misleading permission or
+      // format failure.
+      if (this.osName === "linux") throw startError;
       const releaseKnown = capture.releaseConfirmed || capture.stopError?.deviceReleased === true ||
         capture.stopError?.code === "NATIVE_CAPTURE_NOT_ACTIVE";
       if (startError.code === "NATIVE_CAPTURE_START_TIMEOUT") throw startError;
@@ -2762,8 +2766,9 @@ class VoiceInputPrompt {
 
       // Each dictation opens its own stream and cleanup() stops it on release,
       // so the OS microphone indicator and Bluetooth call mode last only while
-      // the hotkey is held. macOS normally records natively (above) and reaches
-      // this path only when native capture could not start.
+      // the hotkey is held. macOS records natively (above) and reaches this
+      // path only when native capture could not start; Linux never does, since
+      // WebKitGTK's MediaRecorder supports no format.
       reportStartup("microphone-open", "start");
       const stream = this.osName === "windows"
         ? await window.TypeAloudMicrophone.open(ipc, this.osName, AUDIO_CONSTRAINTS)
@@ -2965,6 +2970,12 @@ class VoiceInputPrompt {
         } else {
           void this.flushPendingInsertions();
         }
+      } else if (!this.isRecording && !this.cancelInProgress && this.pendingInsertionOrder.length) {
+        // A start that failed while the key is still held leaves no recording
+        // whose stop would flush. An earlier dictation's text deferred by
+        // `starting` must go out now, into the field it was dictated for,
+        // not ride along with the next successful dictation.
+        void this.flushPendingInsertions();
       }
     }
   }

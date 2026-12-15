@@ -1,6 +1,12 @@
-//! Native CoreAudio capture, macOS only.
+//! Native capture through cpal: CoreAudio on macOS, ALSA on Linux.
 //!
-//! Exists because WKWebView's `getUserMedia` hands back audio ~32 dB down for
+//! On Linux the webview cannot record at all: WebKitGTK 2.50 (Ubuntu 22.04)
+//! opens the microphone but its `MediaRecorder` supports no format, so
+//! `new MediaRecorder` throws `NotSupportedError` (checked 2026-12-14 in an
+//! Ubuntu 22.04 container). ALSA's `default` device reaches PulseAudio or
+//! PipeWire on desktop systems.
+//!
+//! On macOS it exists because WKWebView's `getUserMedia` hands back audio ~32 dB down for
 //! exactly the first 3.0 s of every fresh stream, which silently ate the opening
 //! of every dictation. Measured against the same microphone at the same moment,
 //! a native CoreAudio stream is at full level from the first sample:
@@ -76,6 +82,19 @@ impl From<anyhow::Error> for NativeCaptureError {
 
 const RESAMPLE_HALF_WINDOW: i64 = 32;
 const CHANNEL_BLOCK_SAMPLES: usize = 640; // 40 ms at 16 kHz
+/// Linux only: once audio has started flowing, this long without another
+/// block ends the capture as a stream error. cpal 0.15.3's ALSA backend
+/// recovers an overrun with `prepare()` but never restarts the capture PCM,
+/// so the stream then waits forever without reporting anything, and the
+/// recording would silently end at the overrun.
+#[cfg(target_os = "linux")]
+const STALL_TIMEOUT_MS: u64 = 2_000;
+/// Linux only: the first block gets longer, since devices can be slow to
+/// deliver it (about 1.5 s on a PulseAudio monitor source in testing).
+#[cfg(target_os = "linux")]
+const FIRST_BLOCK_TIMEOUT_MS: u64 = 10_000;
+#[cfg(target_os = "linux")]
+const STALL_POLL_MS: u64 = 250;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,13 +333,14 @@ fn capture_processor(
   stats
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn build_input_stream<T>(
   device: &cpal::Device,
   config: &cpal::StreamConfig,
   channels: usize,
   samples: mpsc::Sender<Vec<f32>>,
   control: mpsc::Sender<CaptureControl>,
+  data_clock: DataClock,
 ) -> Result<cpal::Stream>
 where
   T: cpal::Sample + cpal::SizedSample + Copy,
@@ -340,6 +360,7 @@ where
           .map(<f32 as cpal::Sample>::from_sample)
           .collect::<Vec<_>>();
         if !mono.is_empty() {
+          data_clock.mark();
           let _ = sample_sender.send(mono);
         }
       },
@@ -351,7 +372,91 @@ where
     .context("failed to build native input stream")
 }
 
+/// When the stream last delivered a block, in ms after the clock's origin
+/// plus one, so 0 means nothing has arrived yet.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Clone)]
+struct DataClock {
+  origin: std::time::Instant,
+  last_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl DataClock {
+  fn new() -> Self {
+    Self {
+      origin: std::time::Instant::now(),
+      last_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    }
+  }
+
+  fn now_ms(&self) -> u64 {
+    self.origin.elapsed().as_millis() as u64 + 1
+  }
+
+  fn mark(&self) {
+    self.last_ms.store(self.now_ms(), std::sync::atomic::Ordering::Relaxed);
+  }
+
+  #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+  fn last_ms(&self) -> u64 {
+    self.last_ms.load(std::sync::atomic::Ordering::Relaxed)
+  }
+}
+
+/// A stream stalls only after it has delivered audio: the first block may
+/// legitimately take a while, so on Linux it has its own, longer limit
+/// (`FIRST_BLOCK_TIMEOUT_MS`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn stream_stalled(last_data_ms: u64, now_ms: u64, timeout_ms: u64) -> bool {
+  last_data_ms > 0 && now_ms.saturating_sub(last_data_ms) >= timeout_ms
+}
+
+/// Blocks until the capture is asked to stop or fails, returning the error.
 #[cfg(target_os = "macos")]
+fn wait_for_stop(control_rx: &mpsc::Receiver<CaptureControl>, _data_clock: &DataClock) -> Option<String> {
+  match control_rx.recv() {
+    Ok(CaptureControl::Error(message)) => Some(message),
+    _ => None,
+  }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_stop(control_rx: &mpsc::Receiver<CaptureControl>, data_clock: &DataClock) -> Option<String> {
+  let poll = std::time::Duration::from_millis(STALL_POLL_MS);
+  let started_ms = data_clock.now_ms();
+  loop {
+    let received = control_rx.recv_timeout(poll);
+    if let Ok(CaptureControl::Error(message)) = received {
+      return Some(message);
+    }
+    // Checked on stop as well: a stall that crossed the limit since the last
+    // poll must not let a truncated clip pass as complete.
+    if let Some(message) = stall_message(data_clock.last_ms(), started_ms, data_clock.now_ms()) {
+      return Some(message);
+    }
+    if !matches!(received, Err(mpsc::RecvTimeoutError::Timeout)) {
+      return None;
+    }
+  }
+}
+
+/// Why a Linux stream counts as stalled: no block for `STALL_TIMEOUT_MS`
+/// once audio flowed, or no first block `FIRST_BLOCK_TIMEOUT_MS` after the
+/// stream started (an xrun before the first read stalls it the same way).
+#[cfg(target_os = "linux")]
+fn stall_message(last_data_ms: u64, started_ms: u64, now_ms: u64) -> Option<String> {
+  if stream_stalled(last_data_ms, now_ms, STALL_TIMEOUT_MS) {
+    return Some(format!("native input stream stopped delivering audio for {STALL_TIMEOUT_MS} ms"));
+  }
+  if last_data_ms == 0 && now_ms.saturating_sub(started_ms) >= FIRST_BLOCK_TIMEOUT_MS {
+    return Some(format!("native input stream delivered no audio within {FIRST_BLOCK_TIMEOUT_MS} ms"));
+  }
+  None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn select_input_device(preferred: &str) -> Result<cpal::Device> {
   use cpal::traits::{DeviceTrait, HostTrait};
 
@@ -369,7 +474,7 @@ fn select_input_device(preferred: &str) -> Result<cpal::Device> {
     .ok_or_else(|| anyhow!("configured input device is unavailable: {preferred}"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn capture_thread(
   session_id: u64,
   preferred_device: String,
@@ -380,7 +485,7 @@ fn capture_thread(
 ) -> Result<NativeCaptureStats> {
   use cpal::traits::{DeviceTrait, StreamTrait};
 
-  let setup = (|| -> Result<(cpal::Stream, NativeCaptureInfo, mpsc::Sender<Vec<f32>>, JoinHandle<NativeCaptureStats>)> {
+  let setup = (|| -> Result<(cpal::Stream, NativeCaptureInfo, mpsc::Sender<Vec<f32>>, JoinHandle<NativeCaptureStats>, DataClock)> {
     let device = select_input_device(&preferred_device)?;
     let device_name = device.name().unwrap_or_else(|_| "unknown".into());
     let supported = device
@@ -391,6 +496,7 @@ fn capture_thread(
     let sample_format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let (sample_tx, sample_rx) = mpsc::channel::<Vec<f32>>();
+    let data_clock = DataClock::new();
     let processor_channel = channel.clone();
     let processor = std::thread::Builder::new()
       .name("typealoud-audio-resampler".into())
@@ -405,6 +511,7 @@ fn capture_thread(
           channels as usize,
           sample_tx.clone(),
           control_tx.clone(),
+          data_clock.clone(),
         )
       };
     }
@@ -435,10 +542,11 @@ fn capture_thread(
       },
       sample_tx,
       processor,
+      data_clock,
     ))
   })();
 
-  let (stream, info, sample_tx, processor) = match setup {
+  let (stream, info, sample_tx, processor, data_clock) = match setup {
     Ok(parts) => parts,
     Err(error) => {
       let message = format!("{error:#}");
@@ -448,7 +556,7 @@ fn capture_thread(
   };
   let _ = ready.send(Ok(info));
 
-  if let Ok(CaptureControl::Error(message)) = control_rx.recv() {
+  if let Some(message) = wait_for_stop(&control_rx, &data_clock) {
     log::warn!(
       target: "typealoud_lifecycle",
       "native-capture stream error session_id={session_id}: {message}"
@@ -462,7 +570,7 @@ fn capture_thread(
     .map_err(|_| anyhow!("native audio resampler thread panicked"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn start_capture(
   state: &NativeCaptureState,
   session_id: u64,
@@ -539,14 +647,14 @@ fn await_capture_ready(
   }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn start_capture(
   _state: &NativeCaptureState,
   _session_id: u64,
   _preferred_device: String,
   _channel: Channel<InvokeResponseBody>,
 ) -> Result<NativeCaptureInfo> {
-  Err(anyhow!("native capture is macOS-only"))
+  Err(anyhow!("native capture is not available on this platform"))
 }
 
 impl CaptureHandle {
@@ -682,7 +790,7 @@ pub fn envelope_db(pcm: &[f32], rate: f64, bucket_ms: f64) -> Vec<i64> {
     .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn probe_capture(seconds: f64) -> Result<(String, f64, Vec<f32>)> {
   use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
   use std::sync::{Arc, Mutex};
@@ -717,14 +825,34 @@ pub fn probe_capture(seconds: f64) -> Result<(String, f64, Vec<f32>)> {
   Ok((name, rate, pcm))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn probe_capture(_seconds: f64) -> Result<(String, f64, Vec<f32>)> {
-  Err(anyhow!("native capture is macOS-only"))
+  Err(anyhow!("native capture is not available on this platform"))
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(any(target_os = "macos", target_os = "linux"))]
+  #[test]
+  fn stall_needs_audio_first_and_a_full_timeout_of_silence() {
+    // Nothing delivered yet: waiting for the first block is not a stall.
+    assert!(!stream_stalled(0, 60_000, 2_000));
+    assert!(!stream_stalled(1_000, 2_999, 2_000));
+    assert!(stream_stalled(1_000, 3_000, 2_000));
+    // A clock that reads behind the last block never underflows into a stall.
+    assert!(!stream_stalled(5_000, 4_000, 2_000));
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn linux_stall_covers_a_missing_first_block_and_a_stall_after_audio() {
+    assert_eq!(stall_message(0, 100, 100 + FIRST_BLOCK_TIMEOUT_MS - 1), None);
+    assert!(stall_message(0, 100, 100 + FIRST_BLOCK_TIMEOUT_MS).unwrap().contains("no audio"));
+    assert_eq!(stall_message(500, 100, 500 + STALL_TIMEOUT_MS - 1), None);
+    assert!(stall_message(500, 100, 500 + STALL_TIMEOUT_MS).unwrap().contains("stopped delivering"));
+  }
 
   #[test]
   fn completed_setup_failure_confirms_device_release_but_generic_failure_does_not() {

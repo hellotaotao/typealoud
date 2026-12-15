@@ -6,7 +6,8 @@ native-capture handover (now only in git history).
 
 ## Current design
 
-**macOS: native CoreAudio, one stream per dictation** (`native_capture.rs`, since `67a7f0c`). Rust
+**macOS and Linux: native capture, one stream per dictation** (`native_capture.rs`, macOS since
+`67a7f0c`, Linux since 2026-12-14; CoreAudio on macOS, ALSA on Linux). Rust
 opens the device named by the `microphone` setting (or the current default; there is no picker in
 the UI yet, so in practice it is the system default), takes the first channel
 as mono, resamples with a windowed-sinc filter to 16 kHz, and streams ordered PCM16LE blocks to
@@ -17,12 +18,32 @@ the same PCM. A stream error is sent to the frontend and stops that session; the
 migrate to another device mid-recording. The stream closes on release, so the orange microphone
 indicator doesn't stay lit between dictations and Bluetooth headsets aren't held in HFP mode.
 
-**Windows and Linux: webview `getUserMedia`, one stream per dictation**, opened when the hotkey is
+**Windows: webview `getUserMedia`, one stream per dictation**, opened when the hotkey is
 pressed and stopped on release, with every processing constraint in `AUDIO_CONSTRAINTS` pinned to
 `false`. No background stream is opened before the first dictation. A user-triggered microphone
 check in onboarding or Settings briefly opens a stream and stops every track before reporting the
 result; it does not encode or transcribe audio. Windows runs WebView2 (Chromium).
-Linux runs WebKitGTK, whose `getUserMedia` support currently blocks recording there.
+
+Linux used this path until 2026-12-14 and never recorded. Two things stopped it in WebKitGTK:
+media streams are off by default and nobody answered the permission request, and once both were
+fixed, `MediaRecorder` turned out to support no format at all (`isTypeSupported` false for mp4,
+webm/opus, ogg and wav, then `NotSupportedError`; WebKitGTK 2.50.4 on Ubuntu 22.04). The native
+path needs neither. ALSA's `default` device reaches PulseAudio or PipeWire on desktop systems; the
+build needs `libasound2-dev`. Checked in an Ubuntu 22.04 container with a PulseAudio virtual
+microphone: the stream opened in about 10 ms and a 16 kHz WAV reached the cloud engine. How much of
+the opening a real microphone delivers is unmeasured: the two virtual sources tried gave opposite
+artifacts (the first block 1.5 s late from a null-sink monitor, 1.8 s more audio than the hold
+from PulseAudio's sine source).
+
+Two Linux-only rules follow from that. A failed native start ends the dictation with the native
+error instead of falling back to WebKit, which could only fail again with a misleading permission
+or format message. And capture has a watchdog: once audio has flowed, 2 s without another block is
+a stream error, and so is no first block within 10 s of the start. It is checked again when the
+user stops, so a stall that began just before release still counts. cpal 0.15.3's ALSA backend handles a capture overrun by calling `prepare()` without
+restarting the PCM, so the stream then waits forever without reporting anything; without the
+watchdog the recording would end silently at the overrun and the shortened clip would be
+transcribed as if complete. The watchdog checks that blocks arrive, not how loud they are, so a
+quiet room never trips it.
 
 Windows microphone readiness is the last capture observation, not a permanent OS
 grant. Capture/check success reports `granted`, permission rejection reports `denied`, missing
