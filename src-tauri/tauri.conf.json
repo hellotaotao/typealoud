@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "TypeAloud",
-  "version": "1.27.5",
+  "version": "1.27.6",
   "identifier": "com.tao.typealoud",
   "build": {
     "frontendDist": "../src/views",
