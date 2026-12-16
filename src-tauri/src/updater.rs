@@ -1,6 +1,7 @@
+use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -20,6 +21,151 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// whole request, so a slow but moving package download is never cut off.
 /// The plugin has no timeout of its own.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Subfolder under `app_data_dir()` storing a downloaded update across restarts.
+const UPDATE_CACHE_DIR: &str = "updates";
+const UPDATE_PACKAGE_FILE: &str = "pending.bin";
+const UPDATE_META_FILE: &str = "pending.json";
+/// Maximum number of automatic startup install attempts before discarding the cache.
+const MAX_STARTUP_INSTALL_ATTEMPTS: u32 = 2;
+
+/// Metadata persisted alongside `pending.bin` in `updates/pending.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct CachedUpdateMeta {
+  raw_json: Value,
+  version: String,
+  signature: String,
+  install_attempts: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CachedState {
+  Missing,
+  UnreadableOrCorrupt,
+  Ready {
+    restored_newer: Option<bool>,
+    install_attempts: u32,
+    metadata_matches: bool,
+    package_valid: bool,
+  },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscardReason {
+  CorruptMetadata,
+  RestoreFailed,
+  NotNewer,
+  TooManyAttempts,
+  MetadataMismatch,
+  InvalidPackage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheDecision {
+  NothingCached,
+  Discard(DiscardReason),
+  Install,
+}
+
+fn decide_cached_update(state: CachedState) -> CacheDecision {
+  match state {
+    CachedState::Missing => CacheDecision::NothingCached,
+    CachedState::UnreadableOrCorrupt => CacheDecision::Discard(DiscardReason::CorruptMetadata),
+    CachedState::Ready {
+      restored_newer,
+      install_attempts,
+      metadata_matches,
+      package_valid,
+    } => match restored_newer {
+      None => CacheDecision::Discard(DiscardReason::RestoreFailed),
+      Some(false) => CacheDecision::Discard(DiscardReason::NotNewer),
+      Some(true) if install_attempts >= MAX_STARTUP_INSTALL_ATTEMPTS => {
+        CacheDecision::Discard(DiscardReason::TooManyAttempts)
+      }
+      Some(true) if !metadata_matches => CacheDecision::Discard(DiscardReason::MetadataMismatch),
+      Some(true) if !package_valid => CacheDecision::Discard(DiscardReason::InvalidPackage),
+      Some(true) => CacheDecision::Install,
+    },
+  }
+}
+
+enum LoadedMeta {
+  Missing,
+  Corrupt(String),
+  Valid(CachedUpdateMeta),
+}
+
+fn update_cache_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+  match app.path().app_data_dir() {
+    Ok(dir) => Some(dir.join(UPDATE_CACHE_DIR)),
+    Err(error) => {
+      log::warn!("updater:app-data-dir-failed error={error}");
+      None
+    }
+  }
+}
+
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+  use std::sync::atomic::{AtomicU64, Ordering};
+  static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  let file_name = path
+    .file_name()
+    .and_then(|name| name.to_str())
+    .unwrap_or("cache");
+  let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+  let tmp_path = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
+  std::fs::write(&tmp_path, bytes)?;
+  if let Err(err) = crate::settings::rename_replacing(&tmp_path, path) {
+    let _ = std::fs::remove_file(&tmp_path);
+    return Err(err);
+  }
+  Ok(())
+}
+
+fn save_cached_meta(dir: &Path, meta: &CachedUpdateMeta) -> std::io::Result<()> {
+  let meta_bytes = serde_json::to_vec_pretty(meta)
+    .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+  atomic_write_bytes(&dir.join(UPDATE_META_FILE), &meta_bytes)
+}
+
+fn save_cached_update(dir: &Path, meta: &CachedUpdateMeta, bytes: &[u8]) -> std::io::Result<()> {
+  // Package first, metadata last so a crash mid-write never leaves fresh metadata
+  // pointing at stale bytes without failing verification.
+  atomic_write_bytes(&dir.join(UPDATE_PACKAGE_FILE), bytes)?;
+  save_cached_meta(dir, meta)?;
+  Ok(())
+}
+
+fn load_cached_meta(dir: &Path) -> LoadedMeta {
+  let path = dir.join(UPDATE_META_FILE);
+  let bytes = match std::fs::read(&path) {
+    Ok(bytes) => bytes,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return LoadedMeta::Missing,
+    Err(err) => return LoadedMeta::Corrupt(err.to_string()),
+  };
+  match serde_json::from_slice::<CachedUpdateMeta>(&bytes) {
+    Ok(meta) => LoadedMeta::Valid(meta),
+    Err(err) => LoadedMeta::Corrupt(err.to_string()),
+  }
+}
+
+fn load_cached_package(dir: &Path) -> std::io::Result<Vec<u8>> {
+  std::fs::read(dir.join(UPDATE_PACKAGE_FILE))
+}
+
+fn delete_cached_update(dir: &Path) {
+  for name in [UPDATE_META_FILE, UPDATE_PACKAGE_FILE] {
+    let path = dir.join(name);
+    if let Err(err) = std::fs::remove_file(&path) {
+      if err.kind() != std::io::ErrorKind::NotFound {
+        log::warn!("updater:cache-delete-failed file={name} error={err}");
+      }
+    }
+  }
+}
 
 /// A fully-downloaded update waiting for the user to restart.
 pub struct PendingUpdate {
@@ -311,6 +457,19 @@ pub async fn check_and_download(app: &AppHandle) -> UpdateStatus {
       Ok(bytes) => {
         run.attempts.push(Attempt { source: package_source, stage: "download", outcome: "downloaded", http_status: None });
         report_run(&run, "downloaded", prefer_cn);
+        if let Some(cache_dir) = update_cache_dir(app) {
+          let meta = CachedUpdateMeta {
+            raw_json: update.raw_json.clone(),
+            version: update.version.clone(),
+            signature: update.signature.clone(),
+            install_attempts: 0,
+          };
+          if let Err(error) = save_cached_update(&cache_dir, &meta, &bytes) {
+            log::warn!("updater:cache-save-failed version={version} error={error}");
+          } else {
+            log::info!("updater:cache-saved version={version}");
+          }
+        }
         *app.state::<AppState>().pending_update.lock().unwrap() = Some(PendingUpdate { update, bytes });
         // pending_update is stored above, so the rebuilt menu picks up the entry.
         tray::refresh_menu(app);
@@ -333,6 +492,131 @@ pub async fn check_and_download(app: &AppHandle) -> UpdateStatus {
   let status = UpdateStatus::new("error", run.to_version.clone(), Some(message));
   set_status(app, status.clone());
   status
+}
+
+/// Check for a cached update downloaded in an earlier session and install it
+/// before the app finishes starting. Runs once on launch (skipped in debug
+/// builds and Microsoft Store installs). Never blocks on the network and never
+/// panics: any error logs and falls back to normal startup.
+pub fn install_cached_update_on_launch(app: &AppHandle) {
+  if crate::platform::is_store_install() || cfg!(debug_assertions) {
+    return;
+  }
+  let Some(cache_dir) = update_cache_dir(app) else {
+    return;
+  };
+
+  let mut meta = match load_cached_meta(&cache_dir) {
+    LoadedMeta::Valid(meta) => meta,
+    loaded => {
+      let state = match loaded {
+        LoadedMeta::Corrupt(error) => {
+          log::warn!("updater:cache-corrupt error={error}");
+          CachedState::UnreadableOrCorrupt
+        }
+        _ => CachedState::Missing,
+      };
+      if let CacheDecision::Discard(reason) = decide_cached_update(state) {
+        log::info!("updater:cache-discard reason={reason:?}");
+      }
+      // Nothing usable: also removes an orphaned package left by an interrupted save.
+      delete_cached_update(&cache_dir);
+      return;
+    }
+  };
+
+  let Some(endpoint) = manifest_endpoints(app, false).into_iter().next() else {
+    log::warn!("updater:cache-no-endpoint");
+    delete_cached_update(&cache_dir);
+    return;
+  };
+  let restored = updater_for(app, endpoint).and_then(|updater| updater.restore_update(meta.raw_json.clone()));
+  let (restored_newer, restored_update) = match restored {
+    Ok(Some(update)) => (Some(true), Some(update)),
+    Ok(None) => (Some(false), None),
+    Err(error) => {
+      log::warn!("updater:cache-restore-failed version={} error={error}", meta.version);
+      (None, None)
+    }
+  };
+  let metadata_matches = restored_update
+    .as_ref()
+    .is_some_and(|update| update.version == meta.version && update.signature == meta.signature);
+
+  match decide_cached_update(CachedState::Ready {
+    restored_newer,
+    install_attempts: meta.install_attempts,
+    metadata_matches,
+    package_valid: true,
+  }) {
+    CacheDecision::Discard(reason) => {
+      log::info!("updater:cache-discard version={} reason={reason:?}", meta.version);
+      delete_cached_update(&cache_dir);
+      return;
+    }
+    CacheDecision::NothingCached => return,
+    CacheDecision::Install => {}
+  }
+
+  let Some(update) = restored_update else {
+    delete_cached_update(&cache_dir);
+    return;
+  };
+
+  let bytes = match load_cached_package(&cache_dir) {
+    Ok(bytes) => bytes,
+    Err(error) => {
+      log::warn!("updater:cache-package-read-failed version={} error={error}", meta.version);
+      delete_cached_update(&cache_dir);
+      return;
+    }
+  };
+
+  let package_valid = match update.verify(&bytes) {
+    Ok(()) => true,
+    Err(error) => {
+      log::warn!("updater:cache-verify-failed version={} error={error}", meta.version);
+      false
+    }
+  };
+  if decide_cached_update(CachedState::Ready {
+    restored_newer: Some(true),
+    install_attempts: meta.install_attempts,
+    metadata_matches: true,
+    package_valid,
+  }) != CacheDecision::Install
+  {
+    delete_cached_update(&cache_dir);
+    return;
+  }
+
+  // Persist the incremented attempt counter before calling install() so a crash
+  // inside the installer still counts toward the loop guard.
+  meta.install_attempts += 1;
+  if let Err(error) = save_cached_meta(&cache_dir, &meta) {
+    log::warn!("updater:cache-attempt-save-failed version={} error={error}", meta.version);
+    return;
+  }
+
+  log::info!("updater:startup-install version={} attempt={}", update.version, meta.install_attempts);
+  if let Err(error) = update.install(&bytes) {
+    let message = error.to_string();
+    log::error!("updater:startup-install-failed version={} error={message}", update.version);
+    let run = UpdateRun {
+      attempts: vec![Attempt::error(source_label(update.download_url.as_str()), "install", &error)],
+      to_version: Some(update.version.clone()),
+    };
+    report_run(&run, "install_failed", crate::local_asr::prefers_cn_mirrors());
+    let version = update.version.clone();
+    *app.state::<AppState>().pending_update.lock().unwrap() = Some(PendingUpdate { update, bytes });
+    // pending_update is stored above, so the rebuilt menu picks up the entry.
+    tray::refresh_menu(app);
+    set_status(app, UpdateStatus::new("ready", Some(version), None));
+    return;
+  }
+
+  // On Windows install() exits the process itself; on macOS/Linux we relaunch.
+  app.restart();
 }
 
 /// Install the downloaded update and relaunch. On Windows the installer kills
@@ -547,5 +831,173 @@ mod release_page_tests {
     for bad in ["", "v", "latest", "../evil", "1.2.3/../../x", "1.2.3 && open x", "1.2.3?x=1", "1.2.3#x"] {
       assert_eq!(release_page_url(bad), None, "{bad:?}");
     }
+  }
+}
+
+#[cfg(test)]
+mod update_cache_tests {
+  use serde_json::json;
+
+  use super::{
+    decide_cached_update, delete_cached_update, load_cached_meta, load_cached_package, save_cached_meta,
+    save_cached_update, CacheDecision, CachedState, CachedUpdateMeta, DiscardReason, LoadedMeta,
+    MAX_STARTUP_INSTALL_ATTEMPTS, UPDATE_META_FILE, UPDATE_PACKAGE_FILE,
+  };
+
+  fn sample_meta(version: &str, install_attempts: u32) -> CachedUpdateMeta {
+    CachedUpdateMeta {
+      raw_json: json!({
+        "version": version,
+        "url": format!("https://example.com/TypeAloud-{version}.tar.gz"),
+        "signature": format!("sig-{version}"),
+      }),
+      version: version.into(),
+      signature: format!("sig-{version}"),
+      install_attempts,
+    }
+  }
+
+  #[test]
+  fn decision_handles_missing_and_corrupt_metadata() {
+    assert_eq!(decide_cached_update(CachedState::Missing), CacheDecision::NothingCached);
+    assert_eq!(
+      decide_cached_update(CachedState::UnreadableOrCorrupt),
+      CacheDecision::Discard(DiscardReason::CorruptMetadata)
+    );
+  }
+
+  #[test]
+  fn decision_discards_not_newer_restore_errors_mismatches_and_bad_packages() {
+    assert_eq!(
+      decide_cached_update(CachedState::Ready {
+        restored_newer: None,
+        install_attempts: 0,
+        metadata_matches: false,
+        package_valid: true,
+      }),
+      CacheDecision::Discard(DiscardReason::RestoreFailed)
+    );
+    assert_eq!(
+      decide_cached_update(CachedState::Ready {
+        restored_newer: Some(false),
+        install_attempts: 0,
+        metadata_matches: false,
+        package_valid: true,
+      }),
+      CacheDecision::Discard(DiscardReason::NotNewer)
+    );
+    assert_eq!(
+      decide_cached_update(CachedState::Ready {
+        restored_newer: Some(true),
+        install_attempts: 0,
+        metadata_matches: false,
+        package_valid: true,
+      }),
+      CacheDecision::Discard(DiscardReason::MetadataMismatch)
+    );
+    assert_eq!(
+      decide_cached_update(CachedState::Ready {
+        restored_newer: Some(true),
+        install_attempts: 0,
+        metadata_matches: true,
+        package_valid: false,
+      }),
+      CacheDecision::Discard(DiscardReason::InvalidPackage)
+    );
+  }
+
+  #[test]
+  fn decision_enforces_attempt_limit_and_allows_valid_cache() {
+    for attempts in 0..MAX_STARTUP_INSTALL_ATTEMPTS {
+      assert_eq!(
+        decide_cached_update(CachedState::Ready {
+          restored_newer: Some(true),
+          install_attempts: attempts,
+          metadata_matches: true,
+          package_valid: true,
+        }),
+        CacheDecision::Install
+      );
+    }
+    for attempts in [MAX_STARTUP_INSTALL_ATTEMPTS, MAX_STARTUP_INSTALL_ATTEMPTS + 1] {
+      assert_eq!(
+        decide_cached_update(CachedState::Ready {
+          restored_newer: Some(true),
+          install_attempts: attempts,
+          metadata_matches: true,
+          package_valid: true,
+        }),
+        CacheDecision::Discard(DiscardReason::TooManyAttempts)
+      );
+    }
+  }
+
+  #[test]
+  fn save_and_load_round_trip_and_atomic_overwrite() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache_dir = temp.path().join("updates");
+
+    let meta_v1 = sample_meta("1.28.0", 0);
+    let bytes_v1 = b"first-package-payload";
+    save_cached_update(&cache_dir, &meta_v1, bytes_v1).unwrap();
+
+    match load_cached_meta(&cache_dir) {
+      LoadedMeta::Valid(loaded) => assert_eq!(loaded, meta_v1),
+      LoadedMeta::Missing => panic!("expected metadata"),
+      LoadedMeta::Corrupt(err) => panic!("unexpected corrupt metadata: {err}"),
+    }
+    assert_eq!(load_cached_package(&cache_dir).unwrap(), bytes_v1);
+
+    // Overwrite with a newer cached update.
+    let meta_v2 = sample_meta("1.29.0", 0);
+    let bytes_v2 = b"second-package-payload-longer";
+    save_cached_update(&cache_dir, &meta_v2, bytes_v2).unwrap();
+
+    match load_cached_meta(&cache_dir) {
+      LoadedMeta::Valid(loaded) => assert_eq!(loaded, meta_v2),
+      LoadedMeta::Missing => panic!("expected metadata"),
+      LoadedMeta::Corrupt(err) => panic!("unexpected corrupt metadata: {err}"),
+    }
+    assert_eq!(load_cached_package(&cache_dir).unwrap(), bytes_v2);
+
+    // Incrementing attempts updates metadata without disturbing package bytes.
+    let mut bumped = meta_v2.clone();
+    bumped.install_attempts = 1;
+    save_cached_meta(&cache_dir, &bumped).unwrap();
+    match load_cached_meta(&cache_dir) {
+      LoadedMeta::Valid(loaded) => assert_eq!(loaded, bumped),
+      other => panic!("unexpected load result: {}", matches!(other, LoadedMeta::Missing)),
+    }
+    assert_eq!(load_cached_package(&cache_dir).unwrap(), bytes_v2);
+
+    let mut names: Vec<String> = std::fs::read_dir(&cache_dir)
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+      .collect();
+    names.sort();
+    assert_eq!(names, [UPDATE_PACKAGE_FILE, UPDATE_META_FILE]);
+  }
+
+  #[test]
+  fn handles_missing_corrupt_metadata_and_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache_dir = temp.path().join("updates");
+
+    assert!(matches!(load_cached_meta(&cache_dir), LoadedMeta::Missing));
+
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    std::fs::write(cache_dir.join(UPDATE_META_FILE), b"{corrupt json").unwrap();
+    std::fs::write(cache_dir.join(UPDATE_PACKAGE_FILE), b"stale-bytes").unwrap();
+    assert!(matches!(load_cached_meta(&cache_dir), LoadedMeta::Corrupt(_)));
+
+    // Missing required fields are also rejected as corrupt metadata.
+    std::fs::write(cache_dir.join(UPDATE_META_FILE), br#"{"version":"1.28.0"}"#).unwrap();
+    assert!(matches!(load_cached_meta(&cache_dir), LoadedMeta::Corrupt(_)));
+
+    delete_cached_update(&cache_dir);
+    assert!(!cache_dir.join(UPDATE_META_FILE).exists());
+    assert!(!cache_dir.join(UPDATE_PACKAGE_FILE).exists());
+    // Deleting again when already empty is a no-op.
+    delete_cached_update(&cache_dir);
   }
 }

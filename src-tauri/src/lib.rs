@@ -215,6 +215,7 @@ pub fn run() {
       app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
 
       tray::create(&app.handle())?;
+      updater::install_cached_update_on_launch(app.handle());
 
       let config = settings::read_config().unwrap_or_default();
       commands::sync_local_runtime(&app.handle(), &config);

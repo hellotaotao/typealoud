@@ -158,9 +158,11 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   streams 16 kHz PCM16 to the frontend over a binary Channel; see `docs/audio-capture.md`.
 - `updater.rs` — auto-update: background check of `latest.json` at startup and every 24 h (skipped
   in debug builds; GitHub first, the `typealoud.app/download` mirror first in mainland China
-  time zones, see `RELEASING.md` "Distribution"), silent download, a single `update-status` event channel
-  (idle | checking | downloading | ready | upToDate | error | storeManaged); install + restart only
-  on user action (tray entry / settings button). The Microsoft Store (MSIX) install is the same exe:
+  time zones, see `RELEASING.md` "Distribution"), silent download (persisted under `updates/` in
+  app data so a quit-and-relaunch installs on the next launch, up to two startup attempts), a
+  single `update-status` event channel
+  (idle | checking | downloading | ready | upToDate | error | storeManaged); in-session install +
+  restart on user action (tray entry / settings button). The Microsoft Store (MSIX) install is the same exe:
   it detects its package identity at run time (`platform::is_store_install`), reports
   `storeManaged` and never self-updates. Updates are minisign-verified against the pubkey in
   `tauri.conf.json`. `createUpdaterArtifacts` lives only in `tauri.release.conf.json` (CI) and
