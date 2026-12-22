@@ -210,6 +210,7 @@ function bindEvents() {
   ipc.on("polish-stats-updated", () => {
     void renderPolishCard();
   });
+  ipc.on("polish-key-rejected", () => void refreshReadiness());
 
   ipc.on("activity-updated", () => void loadActivities());
 
@@ -855,8 +856,8 @@ async function refreshEngineAvailability() {
   const versions = new Map(options.map(({ value }) => [value, nextEngineAvailabilityVersion(value)]));
   // Retain booleans only, never credentials, in the Home availability cache.
   const cloud = ipc.invoke("get-api-keys").then(keys => ({
-    openai: !!String(keys?.apiKeyOpenAI || "").trim(),
-    openrouter: !!String(keys?.apiKeyOpenRouter || "").trim(),
+    openai: window.TypeAloudSettings.hasUsableKey("openai", keys),
+    openrouter: window.TypeAloudSettings.hasUsableKey("openrouter", keys),
   })).catch(() => null);
   await Promise.all(options.map(async option => {
     let status;
@@ -971,6 +972,7 @@ async function renderPolishCard() {
   const title = document.createElement("div");
   title.className = "engine-title";
   title.textContent = t("settings.polish.homeTitle");
+  if (cachedSettings?.polishPaused) title.textContent += " · " + t("settings.flow.paused");
   header.appendChild(title);
   row.appendChild(header);
   const line = document.createElement("div");
@@ -1138,17 +1140,21 @@ async function selectEngine(providerChoice) {
       const active = option.model
         ? actualSettings.provider === "local" && actualSettings.model === option.model
         : actualSettings.provider === providerChoice;
+      // Setup is a preview, not a switch. Cancelling must leave dictation usable.
+      if (option.model) {
+        const status = await ipc.invoke("get-local-model-status", option.model);
+        if (status?.state !== "ready") return false;
+      } else {
+        const keys = await ipc.invoke("get-api-keys");
+        if (!await window.TypeAloudSettings.verifyHomeKey(providerChoice, keys)) return false;
+      }
       if (!active) {
         const saved = option.model
           ? await ipc.invoke("set-local-model", option.model)
           : await ipc.invoke("set-provider", providerChoice);
         if (saved === false) throw new Error("Engine switch was not saved");
       }
-      if (option.model) {
-        return (await ipc.invoke("get-local-model-status", option.model))?.state === "ready";
-      }
-      const keys = await ipc.invoke("get-api-keys");
-      return !!String(providerChoice === "openai" ? keys.apiKeyOpenAI || "" : keys.apiKeyOpenRouter || "").trim();
+      return true;
     });
     if (!ready) {
       await refreshReadiness();
@@ -1571,10 +1577,7 @@ async function obSetPolish(input) {
   try {
     await ipc.invoke("set-polish-enabled", enabled);
     if (cachedSettings) cachedSettings.polishEnabled = enabled;
-    // Settings lives in this window and saves its whole form, switch included.
-    const settingsCheck = document.getElementById("polishCheck");
-    if (settingsCheck) settingsCheck.checked = enabled;
-    window.TypeAloudSettings?.refreshPolish?.();
+    window.TypeAloudSettings?.refreshPolish?.(enabled);
   } catch (error) {
     console.error("Failed to save the AI polish choice:", error);
     input.checked = !enabled;

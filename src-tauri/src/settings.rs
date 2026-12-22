@@ -167,6 +167,15 @@ fn default_shortcut() -> String {
   DEFAULT_RECORD_SHORTCUT.into()
 }
 
+// A stored key may predate validation or come from onboarding. These flags
+// travel with the provider keys, never with the selected transcription model.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VerifiedKeys {
+  pub openai: bool,
+  pub openrouter: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -176,6 +185,8 @@ pub struct AppConfig {
   pub api_key_openrouter: String,
   #[serde(default, rename = "apiKeyOpenAI")]
   pub api_key_openai: String,
+  #[serde(default)]
+  pub verified_keys: VerifiedKeys,
   #[serde(default = "default_shortcut")]
   pub shortcut: String,
   #[serde(default = "default_language")]
@@ -188,6 +199,9 @@ pub struct AppConfig {
   /// it sends text off the machine.
   #[serde(default)]
   pub polish_enabled: bool,
+  /// A refusal by the polish endpoint pauses only this feature, not ASR.
+  #[serde(default)]
+  pub polish_paused: bool,
   /// "typealoud" (the free relay, default), "openai" or "openrouter" (the
   /// user's own key); see `normalize_polish_mode` and polish::route.
   #[serde(default)]
@@ -262,11 +276,13 @@ impl Default for AppConfig {
       api_key: String::new(),
       api_key_openrouter: String::new(),
       api_key_openai: String::new(),
+      verified_keys: VerifiedKeys::default(),
       shortcut: default_shortcut(),
       language: default_language(),
       merge_spelled_letters: default_merge_spelled_letters(),
       remove_filler_words: default_remove_filler_words(),
       polish_enabled: false,
+      polish_paused: false,
       polish_mode: String::new(),
       polish_style: default_polish_style(),
       polish_model: default_polish_model(),
@@ -334,6 +350,7 @@ pub struct SettingsPayload {
   pub merge_spelled_letters: bool,
   pub remove_filler_words: bool,
   pub polish_enabled: bool,
+  pub polish_paused: bool,
   pub polish_mode: String,
   pub polish_style: String,
   pub polish_model: String,
@@ -407,6 +424,7 @@ impl SettingsPayload {
       merge_spelled_letters: config.merge_spelled_letters,
       remove_filler_words: config.remove_filler_words,
       polish_enabled: config.polish_enabled,
+      polish_paused: config.polish_paused,
       polish_mode: effective_polish_mode(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter).into(),
       polish_style: normalize_polish_style(&config.polish_style).into(),
       polish_model: normalize_polish_model(&config.polish_model).into(),

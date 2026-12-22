@@ -4,12 +4,13 @@ import test from "node:test";
 import vm from "node:vm";
 const source = readFileSync(new URL("./main.js", import.meta.url), "utf8");
 const entrypoint = source.slice(source.includes("let engineSwitchPending") ? source.indexOf("let engineSwitchPending") : source.indexOf("async function selectEngine("), source.indexOf("// The in-card Accessibility onboarding panel"));
+const hasUsableKey = (provider, keys) => !!(provider === "openai" ? keys.apiKeyOpenAI : keys.apiKeyOpenRouter)?.trim();
 function harness(fail = false) {
   const calls = [], pages = [], notices = [];
   const context = vm.createContext({
     selectedEngineValue: () => "local-qwen-large",
     NEMOTRON_LOCAL_MODEL: "nemotron", nemotronOffered: () => false,
-    window: { TypeAloudSettings: { runEngineChange: async change => change({ provider: "local", model: "qwen3-asr-1.7b-q8_0" }) } },
+    window: { TypeAloudSettings: { verifyHomeKey: hasUsableKey, runEngineChange: async change => change({ provider: "local", model: "qwen3-asr-1.7b-q8_0" }) } },
     ENGINE_OPTIONS: [{ value: "local-qwen", model: "qwen3-asr-0.6b-q8_0" }, { value: "local-qwen-large", model: "qwen3-asr-1.7b-q8_0" }, { value: "openai" }],
     showPage: async (...args) => pages.push(args),
     refreshReadiness: async () => calls.push(["refresh"]),
@@ -23,13 +24,25 @@ function harness(fail = false) {
 }
 test("home switches a ready local engine directly without navigating", async () => {
   const h = harness(); await h.context.selectEngine("local-qwen");
-  assert.deepEqual(h.calls, [["set-local-model", "qwen3-asr-0.6b-q8_0"], ["get-local-model-status", "qwen3-asr-0.6b-q8_0"], ["refresh"]]);
+  assert.deepEqual(h.calls, [["get-local-model-status", "qwen3-asr-0.6b-q8_0"], ["set-local-model", "qwen3-asr-0.6b-q8_0"], ["refresh"]]);
   assert.equal(h.pages.length, 0);
 });
 test("home switches a cloud provider directly without navigating", async () => {
   const h = harness(); await h.context.selectEngine("openai");
-  assert.deepEqual(h.calls, [["set-provider", "openai"], ["get-api-keys"], ["refresh"]]);
+  assert.deepEqual(h.calls, [["get-api-keys"], ["set-provider", "openai"], ["refresh"]]);
   assert.equal(h.pages.length, 0);
+});
+test("home waits for first-use verification and keeps the current engine on failure", async () => {
+  const h = harness();
+  let finish;
+  h.context.window.TypeAloudSettings.verifyHomeKey = () => new Promise(resolve => { finish = resolve; });
+  const switching = h.context.selectEngine("openai");
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls, [["get-api-keys"]]);
+  finish(false);
+  await switching;
+  assert.deepEqual(h.calls, [["get-api-keys"], ["refresh"]]);
+  assert.equal(h.pages[0][1].settingsTarget, "engine:openai");
 });
 test("home current ready engine click does not mutate settings", async () => {
   const h = harness(); await h.context.selectEngine("local-qwen-large");
@@ -51,23 +64,24 @@ test("home keeps switching locked until readiness refresh finishes", async () =>
   finish(); await switching;
 });
 
-test("home persists an unconfigured cloud provider before opening setup", async () => {
+test("home keeps the active engine when a cloud key is missing", async () => {
  const h = harness();
  h.context.ipc.invoke = async (...args) => { h.calls.push(args); return args[0] === "get-api-keys" ? {} : true; };
  await h.context.selectEngine("openai");
  assert.equal(h.pages[0][1].settingsTarget, "engine:openai");
- assert.deepEqual(h.calls.slice(0,2), [["set-provider","openai"],["get-api-keys"]]);
+ assert.deepEqual(h.calls, [["get-api-keys"], ["refresh"]]);
 });
 
-test("missing local assets still save selection before showing setup", async () => {
+test("missing local assets open setup without breaking working dictation", async () => {
  const h = harness(true); await h.context.selectEngine("local-qwen");
- assert.deepEqual(h.calls, [["set-local-model", "qwen3-asr-0.6b-q8_0"], ["get-local-model-status", "qwen3-asr-0.6b-q8_0"], ["refresh"]]);
+ assert.deepEqual(h.calls, [["get-local-model-status", "qwen3-asr-0.6b-q8_0"], ["refresh"]]);
 });
 
 const availabilitySource = source.slice(source.indexOf("const engineAvailability ="), source.indexOf("function renderEngineCard()"));
 function availabilityHarness() {
  const options = [{value:"local-qwen",model:"small"},{value:"local-qwen-large",model:"large"},{value:"openai"},{value:"openrouter"}];
  const context = vm.createContext({
+  window: { TypeAloudSettings: { hasUsableKey } },
   ENGINE_OPTIONS: options, availableEngineOptions: () => options,
   renderEngineCard() {}, t: (key, params) => params ? `${key}:${params.percent}` : key,
   ipc: {invoke: async (command) => command === "get-api-keys" ? {apiKeyOpenAI:" secret ",apiKeyOpenRouter:" "} : {state:"ready"}},

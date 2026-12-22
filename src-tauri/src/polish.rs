@@ -173,12 +173,20 @@ pub fn route<'a>(mode: &str, openai_key: &'a str, openrouter_key: &'a str) -> Op
   (!key.is_empty()).then_some((route, key))
 }
 
-/// Same-host cloud transcription already opens the shared connection.
-pub fn preconnect_route(config: &crate::settings::AppConfig, session_provider: &str) -> Option<Route> {
-  if !config.polish_enabled || !matches!(session_provider, "local" | "openai" | "openrouter") {
+/// Preconnect and the request must agree: a paused feature sends nothing.
+pub fn active_route(config: &crate::settings::AppConfig) -> Option<(Route, &str)> {
+  if !config.polish_enabled || config.polish_paused {
     return None;
   }
-  let (route, _) = route(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter)?;
+  route(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter)
+}
+
+/// Same-host cloud transcription already opens the shared connection.
+pub fn preconnect_route(config: &crate::settings::AppConfig, session_provider: &str) -> Option<Route> {
+  if !matches!(session_provider, "local" | "openai" | "openrouter") {
+    return None;
+  }
+  let (route, _) = active_route(config)?;
   (route.label() != session_provider).then_some(route)
 }
 

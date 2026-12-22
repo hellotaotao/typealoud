@@ -48,7 +48,7 @@ for (const state of ["absent", "partial", "downloading", "ready"]) {
     assert.equal(saved[0].model, "gpt-transcribe");
     assert.equal(saved[0].uiTheme, "midnight");
     assert.equal(saved[0].language, "zh");
-    assert.equal(saved[0].apiKeyOpenAI, "test-key");
+    assert.equal("apiKeyOpenAI" in saved[0], false);
     assert.equal(fields.providerSelect.value, choice);
   });
 }

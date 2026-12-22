@@ -53,13 +53,13 @@ test("Settings uses three horizontal accessible tabs", () => {
 test("settings are grouped by what the user came to do", () => {
   // Dictation is how speech becomes text: engine, keys, shortcut, language.
   const dictation = sectionSource("settings-panel-dictation");
-  for (const id of ["providerSelect", "apiKeyOpenRouter", "apiKeyOpenAI", "modelSelect", "nemotronLatencySelect", "localModelItem", "shortcutPicker", "languageSelect"]) {
+  for (const id of ["editPolish", "polishStyleChoices", "providerSelect", "apiKeyOpenRouter", "apiKeyOpenAI", "modelSelect", "nemotronLatencySelect", "localModelItem", "shortcutPicker", "languageSelect"]) {
     assert.match(dictation, new RegExp(`id="${id}"`));
   }
 
   // Text is what happens to the words afterwards.
   const text = sectionSource("settings-panel-text");
-  for (const id of ["polishCheck", "removeFillerWordsCheck", "mergeSpelledLettersCheck", "openDictionaryBtn"]) {
+  for (const id of ["removeFillerWordsCheck", "mergeSpelledLettersCheck", "openDictionaryBtn"]) {
     assert.match(text, new RegExp(`id="${id}"`));
   }
 
@@ -103,23 +103,17 @@ test("local engines are provider choices while cloud providers retain model sele
   assert.match(settingsJs, /const target = intent \|\| previous/);
 });
 
-test("the engine is chosen from cards that show what a label cannot", () => {
-  // A dropdown row reads "Local · Qwen3-ASR · ★ Recommended" and truncates.
-  // The cards carry where the audio goes and whether the choice is usable yet.
-  assert.match(mainHtml, /id="engineCards"[^>]*role="group"/);
-  assert.match(settingsJs, /const ENGINE_CARDS = \[/);
-  assert.match(settingsJs, /function renderEngineCards/);
-  assert.match(settingsJs, /function engineStatus/);
-  // The select survives as the value holder and the keyboard path, so every
-  // existing listener keeps working — cards drive it rather than replace it.
-  assert.match(mainHtml, /id="providerSelect"/);
-  assert.match(settingsJs, /card\.addEventListener\("click", \(\) => void chooseSettingsEngine\(rowChoice\(entry\)\)\)/);
-  assert.match(settingsJs, /disclosure\.addEventListener\("click", \(\) => inspectEngine\(rowChoice\(entry\), \{ toggle: true \}\)\)/);
-  assert.match(settingsCss, /\.setting-control-fallback/);
-  assert.doesNotMatch(settingsCss, /\.setting-control-fallback\s*\{[^}]*display:\s*none/);
-  for (const key of ["needsKey", "keySet", "needsDownload"]) {
-    assert.ok(i18nJs.includes(`${key}:`), `engine status copy ${key} is missing`);
+test("the first view shows both features, data destinations and an example before the model controls", () => {
+  const panel = sectionSource("settings-panel-dictation");
+  const start = panel.indexOf('<dialog id="connectionDialog"');
+  assert.ok(start > 0);
+  const overview = panel.slice(0, start);
+  for (const id of ["manageKeys", "editTranscription", "editPolish", "flowPrivacy", "flowResult"]) {
+    assert.ok(overview.includes('id="' + id + '"'));
   }
+  assert.doesNotMatch(overview, /type="password"|id="modelSelect"/);
+  assert.match(panel, /<details id="connectionModels">/);
+  assert.match(panel, /id="connectionError" role="alert"/);
 });
 
 test("a local engine states what it cannot use instead of hiding it", () => {
@@ -136,23 +130,15 @@ test("a local engine states what it cannot use instead of hiding it", () => {
   }
 });
 
-test("API keys are entered in one place", () => {
-  // One editor per provider, in the Dictation tab. Engines and AI polish say
-  // which key they use and jump there; they carry no key field of their own.
+test("a single inline input serves both setup flows and there is one manager per provider", () => {
   const editors = [...mainHtml.matchAll(/class="key-editor" id="([^"]+)" data-provider="([^"]+)"/g)];
   assert.deepEqual(editors.map((match) => match[2]).sort(), ["openai", "openrouter"]);
   const dictation = sectionSource("settings-panel-dictation");
   for (const [, id] of editors) assert.match(dictation, new RegExp(`id="${id}"`));
   assert.doesNotMatch(sectionSource("settings-panel-text"), /key-editor|api-key-input/);
-  assert.match(settingsJs, /place\(\["modelItem", "engineActivation"\]\)/);
-  assert.match(settingsJs, /function revealKeyEditor/);
-  // Polish needs a key only on an own key, OpenAI's or OpenRouter's, and
-  // its "add key" button opens that key's editor.
-  assert.match(settingsJs, /revealKeyEditor\(polishMode === "openrouter" \? "openrouter" : "openai"\)/);
-  assert.match(mainHtml, /id="polishModeChoices"/);
-  for (const mode of ["typealoud", "openai", "openrouter"]) {
-    assert.match(mainHtml, new RegExp(`data-polish-mode="${mode}"`));
-  }
+  assert.equal(dictation.match(/type="password"/g).length, 1);
+  assert.match(dictation, /type="password" id="connectionInput"/);
+  assert.match(settingsJs, /transcribe \|\| !currentSettings.polishRelayEnabled/);
 });
 
 test("translate mode is gone end to end", () => {
@@ -198,10 +184,7 @@ test("main page owns the Settings controller", () => {
   assert.match(mainJs, /ipc\.on\("open-settings-page"/);
 });
 
-test("settings commit on change — no draft, no Save button", () => {
-  // Home's engine switcher always wrote through immediately (set_provider),
-  // while this page held a draft behind Save: one setting, two meanings of
-  // "changed". Both write through now.
+test("ordinary settings still commit on change with no page-wide Save button", () => {
   assert.doesNotMatch(mainHtml, /id="saveSettingsButton"/);
   assert.doesNotMatch(mainHtml, /id="discardSettingsButton"/);
   assert.doesNotMatch(mainHtml, /id="unsavedHint"/);
@@ -344,10 +327,11 @@ test("settings markup contains no literal escaped newlines", () => {
   assert.ok(!mainHtml.includes("\\n"));
 });
 
-test("engine cards offer both Qwen sizes then OpenRouter then OpenAI then Nemotron", () => {
-  const cards = settingsJs.match(/const ENGINE_CARDS = \[([\s\S]*?)\];/)?.[1] || "";
-  const values = [...cards.matchAll(/value: ([^,]+)/g)].map((match) => match[1]);
-  assert.deepEqual(values, ["LOCAL_QWEN_PROVIDER", "LOCAL_QWEN_LARGE_PROVIDER", '"openrouter"', '"openai"', "LOCAL_NEMOTRON_PROVIDER"]);
+test("transcription separates location from service and local family", () => {
+  for (const location of ["local", "cloud"]) assert.ok(mainHtml.includes(`data-location="${location}"`));
+  for (const service of ["openai", "openrouter"]) assert.ok(mainHtml.includes(`data-service="${service}"`));
+  assert.match(mainHtml, /id="chooseQwen"/);
+  assert.match(mainHtml, /id="chooseNemo"/);
 });
 
 test("settings groups keep their spacing", () => {
@@ -362,18 +346,18 @@ test("model setup opens Dictation", () => {
 
 test("default settings prioritizes engines and collapses local maintenance", () => {
   const panel = sectionSource("settings-panel-dictation");
-  assert.ok(panel.indexOf('id="engineCards"') < panel.indexOf('id="shortcutPicker"'));
+  assert.ok(panel.indexOf('id="editTranscription"') < panel.indexOf('id="shortcutPicker"'));
   assert.match(panel, /<details[^>]*id="engineAdvanced"/);
   assert.match(panel, /id="dictationOptions"/);
   assert.doesNotMatch(mainHtml, /data-settings-tab="engines"/);
 });
 
-test("engine configuration lives in a stable inline accordion drawer", () => {
-  assert.match(settingsJs, /function syncEngineDrawer/);
-  assert.match(settingsJs, /aria-expanded/);
-  const render = settingsJs.slice(settingsJs.indexOf('function renderEngineCards'), settingsJs.indexOf('function camelKey'));
-  assert.doesNotMatch(render, /host\.replaceChildren/);
-  assert.match(settingsCss, /\.engine-drawer/);
+test("Home setup links use the same modal as the settings overview", () => {
+  assert.match(settingsJs, /openConnection\("transcription", choice\)/);
+  assert.match(settingsJs, /openConnection\("transcription", providerForSettings/);
+  assert.match(mainHtml, /<dialog id="connectionDialog" aria-labelledby="connectionTitle"/);
+  assert.match(mainHtml, /id="applyConnection"/);
+  assert.match(mainHtml, /id="cancelConnection"/);
 });
 
 test("reference-style settings controls retain select-backed values", () => {
@@ -418,13 +402,7 @@ test("the Home update card links to the release notes for the waiting version", 
   assert.ok(i18nJs.includes(`whatsNew: "What's new"`));
 });
 
-test("engines switch from their row with no separate Use button; Qwen's sizes and their costs sit in its drawer", () => {
-  assert.doesNotMatch(mainHtml, /engineUseBtn/);
-  assert.match(settingsJs, /value: LOCAL_QWEN_LARGE_PROVIDER, local: true, icon: "memory", group: "size"/);
-  assert.match(settingsJs, /picker\.id = "qwenSizePicker"/);
+test("Qwen sizes retain download and memory estimates inside local setup", () => {
+  assert.match(mainHtml, /id="qwenSizePicker"/);
   assert.match(settingsJs, /\[LOCAL_QWEN_LARGE_PROVIDER\]: \{ label: "1\.7B", noteKey: "settings\.engine\.qwenSize\.largeNote", download: "~2\.5 GB", memory: "~2\.9 GB" \}/);
-  assert.match(settingsCss, /\.engine-card-row\.experimental:not\(\.active\) \{\s*opacity: 0\.75;/);
-  assert.doesNotMatch(settingsCss, /\.engine-card-row\.experimental \{[^}]*opacity/);
-  const check = settingsCss.match(/\.engine-check::before \{([^}]+)\}/)[1];
-  assert.match(check, /border-radius: 50%/);
 });

@@ -28,7 +28,7 @@ test("main selection preserves large Qwen rather than normalizing to default", (
 });
 test("large Qwen is a size inside the Qwen engine, not an engine row of its own", () => {
   assert.match(read("main.html"), /value="local-qwen-large"/);
-  assert.match(read("settings.js"), /value: LOCAL_QWEN_LARGE_PROVIDER, local: true, icon: "memory", group: "size"/);
+  assert.match(read("settings.js"), /const QWEN_CHOICES = \[LOCAL_QWEN_PROVIDER, LOCAL_QWEN_LARGE_PROVIDER\]/);
   assert.match(read("input-prompt.js"), /\[QWEN_LARGE_LOCAL_MODEL_ID\]: "Qwen3 1.7B · Local"/);
 });
 
@@ -80,27 +80,26 @@ test("the 1.7B suggestion follows this machine's measured 0.6B speed", () => {
   assert.equal(context.qwenSizeAdvice(speed(0.031, 24, null, 0), "", "absent"), "");
 });
 
-test("a missing size downloads and takes over only while Qwen is in use", async () => {
+test("picking a size only stages it; explicit download can switch only between Qwen sizes", () => {
   const source = read("settings.js");
-  const run = async (activeModel, state) => {
-    const calls = [];
-    const context = vm.createContext({
-      engineSwitchPending: false,
-      currentSettings: { provider: activeModel ? "local" : "openai", model: activeModel || "gpt-transcribe" },
-      localModelStatuses: new Map([[large, { state }], ["qwen3-asr-0.6b-q8_0", { state: "ready" }]]),
-      inspectEngine: (choice) => calls.push(["inspect", choice]),
-      activateEngine: async (target) => calls.push(["activate", target.model]),
-      handleLocalModelAction: async (options) => calls.push(["download", options.switchWhenReady]),
-    });
-    const constants = source.match(/^const (?:QWEN\w*|NEMOTRON\w*|LOCAL_\w*) = .*;$/gm).join("\n");
-    vm.runInContext(constants + "\n" + functionSource(source, "isQwenChoice") + "\n" + functionSource(source, "localModelForProvider")
-      + "\n" + functionSource(source, "providerForSettings") + "\nasync " + functionSource(source, "chooseQwenSize"), context);
-    await context.chooseQwenSize("local-qwen-large");
-    return calls;
-  };
-  assert.deepEqual(await run("qwen3-asr-0.6b-q8_0", "absent"), [["inspect", "local-qwen-large"], ["download", true]]);
-  assert.deepEqual(await run("", "absent"), [["inspect", "local-qwen-large"], ["download", false]]);
-  assert.deepEqual(await run("qwen3-asr-0.6b-q8_0", "ready"), [["inspect", "local-qwen-large"], ["activate", large]]);
-  assert.deepEqual(await run("", "ready"), [["inspect", "local-qwen-large"]], "an inactive engine's size waits for the row click");
-  assert.deepEqual(await run("qwen3-asr-0.6b-q8_0", "downloading"), [["inspect", "local-qwen-large"]]);
+  const constants = source.match(/^const (?:QWEN\w*|NEMOTRON\w*|LOCAL_\w*) = .*;$/gm).join("\n");
+  const picker = { value: "local-qwen" };
+  const small = "qwen3-asr-0.6b-q8_0";
+  const context = vm.createContext({
+    currentSettings: { provider: "local", model: small },
+    byId: () => picker,
+    selectService: value => { picker.value = value; },
+    selectedLocalModel: () => context.localModelForProvider(picker.value),
+  });
+  vm.runInContext([constants, ...["isQwenChoice", "localModelForProvider", "providerForSettings",
+    "shouldSwitchAfterDownload", "chooseQwenSize"].map(name => functionSource(source, name))].join("\n"), context);
+  assert.equal(context.shouldSwitchAfterDownload(), false);
+  context.chooseQwenSize("local-qwen-large");
+  assert.equal(context.currentSettings.model, small);
+  assert.equal(context.shouldSwitchAfterDownload(), true);
+  picker.value = "local-nemotron";
+  assert.equal(context.shouldSwitchAfterDownload(), false);
+  picker.value = "local-qwen-large";
+  context.currentSettings = { provider: "openai", model: "gpt-transcribe" };
+  assert.equal(context.shouldSwitchAfterDownload(), false);
 });

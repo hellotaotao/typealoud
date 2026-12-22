@@ -299,20 +299,6 @@ function updateModelOptions(provider) {
   renderSettingChoices();
 }
 
-// The engine list, in the order it is offered. Cloud rows carry the key state,
-// local rows the download state — the two things that decide whether a choice
-// is usable at all, which a bare dropdown could not show.
-// Qwen is one row whose two sizes are picked inside its drawer, so the 1.7B
-// entry has no row of its own ("size"). OpenAI and Nemotron sit behind "More
-// engines" unless one of them is in use: OpenRouter is cheaper than OpenAI and
-// its MAI model was more accurate in the 2026-11 comparison.
-const ENGINE_CARDS = [
-  { value: LOCAL_QWEN_PROVIDER, local: true, icon: "memory", recommended: true, group: "main" },
-  { value: LOCAL_QWEN_LARGE_PROVIDER, local: true, icon: "memory", group: "size" },
-  { value: "openrouter", local: false, icon: "cloud", group: "main" },
-  { value: "openai", local: false, icon: "cloud", group: "more" },
-  { value: LOCAL_NEMOTRON_PROVIDER, local: true, icon: "memory", experimental: true, group: "more" },
-];
 const QWEN_CHOICES = [LOCAL_QWEN_PROVIDER, LOCAL_QWEN_LARGE_PROVIDER];
 const QWEN_SIZE_SPECS = {
   [LOCAL_QWEN_PROVIDER]: { label: "0.6B", noteKey: "settings.engine.qwenSize.smallNote", download: "~1.0 GB", memory: "~1.4 GB" },
@@ -327,7 +313,6 @@ const QWEN_SUGGEST_MAX_WAIT_SECONDS = 1.5;
 const QWEN_SLOW_WAIT_SECONDS = 3;
 const QWEN_MIN_SMALL_SAMPLES = 10;
 const QWEN_MIN_LARGE_SAMPLES = 5;
-let engineMoreExpanded = false;
 // Measured decode speed per model: { [model]: { samples, medianRtf } }.
 let qwenSpeed = {};
 
@@ -335,22 +320,11 @@ function isQwenChoice(choice) {
   return QWEN_CHOICES.includes(choice);
 }
 
-// The row (and drawer) an engine choice lives in.
-function engineRowFor(choice) {
-  return isQwenChoice(choice) ? LOCAL_QWEN_PROVIDER : choice;
-}
-
-// The Qwen size the Qwen row stands for right now: the one open in its
-// drawer, else the one in use, else the one used last.
 function qwenChoice() {
   if (isQwenChoice(expandedEngineProvider)) return expandedEngineProvider;
   const active = providerForSettings(currentSettings);
   if (isQwenChoice(active)) return active;
   return currentSettings.qwenModel === QWEN_LARGE_LOCAL_MODEL ? LOCAL_QWEN_LARGE_PROVIDER : LOCAL_QWEN_PROVIDER;
-}
-
-function rowChoice(entry) {
-  return entry.value === LOCAL_QWEN_PROVIDER ? qwenChoice() : entry.value;
 }
 
 // Seconds to wait after releasing the key for one 15-second sentence, from
@@ -393,221 +367,378 @@ function engineStatus(entry) {
   if (entry.local) {
     const status = localModelStatuses.get(localModelForProvider(entry.value));
     if (!status) return { key: "settings.permission.checking", tone: "busy" };
-    if (status.state === "unknown") return { key: "settings.permission.error", tone: "warn" };
+    if (status.state === "unknown") return { key: "settings.flow.unavailable", tone: "warn" };
     if (status.state === "ready") return { key: "settings.engine.status.ready", tone: "ok" };
     if (status.state === "downloading") return { key: "settings.engine.status.downloading", tone: "busy" };
     return { key: "settings.engine.status.needsDownload", tone: "warn" };
   }
-  const field = entry.value === "openrouter" ? "apiKeyOpenRouter" : "apiKeyOpenAI";
-  const hasKey = !!document.getElementById(field)?.value.trim();
-  return hasKey
+  return !keyProblem(entry.value)
     ? { key: "settings.engine.status.keySet", tone: "ok" }
     : { key: "settings.engine.status.needsKey", tone: "warn" };
 }
 
-function updateEngineChoice(button, active) {
-  button.setAttribute("aria-pressed", String(active));
-  button.disabled = engineSwitchPending;
+const byId = id => document.getElementById(id);
+const flowText = (key, vars) => translate(`settings.flow.${key}`, vars);
+let connection = null;
+let pendingSettingsTarget = null;
+let lastPolishProvider = null;
+
+function blockedKey(provider, key) {
+  return provider === "openrouter" ? !key.startsWith("sk-or-") : key.startsWith("sk-or-");
 }
 
-// Rows behave like a Wi-Fi list. Clicking a usable engine switches to it and
-// opens its details; one that still needs a key or a download only opens, to
-// show what is missing, and switches on a later click once it is usable. The
-// active engine's row just opens or closes, and so does the chevron on any row.
-async function chooseSettingsEngine(choice) {
-  if (engineSwitchPending) return;
-  const entry = ENGINE_CARDS.find((card) => card.value === choice);
-  const active = choice === providerForSettings(currentSettings);
-  if (active || !entry || engineStatus(entry).tone !== "ok") {
-    inspectEngine(choice, { toggle: true });
-    if (!entry?.local && expandedEngineProvider === choice && !storedKey(choice)) revealKeyEditor(choice);
-    return;
-  }
-  inspectEngine(choice);
-  await activateEngine(inspectedEngineTarget());
+function keyUsage(provider) {
+  const transcribes = currentSettings.provider === provider;
+  const polishes = currentSettings.polishEnabled && currentSettings.polishMode === provider;
+  return transcribes ? (polishes ? "both" : "transcription") : polishes ? "polish" : "unused";
 }
 
-// The copy key for a row: the Qwen row names the engine, not one size.
-function rowCopyKey(entry) {
-  return entry.value === LOCAL_QWEN_PROVIDER ? "qwen" : camelKey(entry.value);
+// Suggest reuse once. Never follow later changes to the other feature.
+function suggestProvider(kind, settings) {
+  const polish = kind === "polish";
+  const previous = settings.polishMode;
+  if (polish && KEY_PROVIDER_NAMES[previous] &&
+      (settings.polishEnabled || (previous === lastPolishProvider && !keyProblem(previous)))) return previous;
+  if (!polish && settings.provider !== "local") return settings.provider;
+  if (polish && settings.polishRelayEnabled && previous === "typealoud") return previous;
+  const other = polish ? settings.provider : settings.polishEnabled && previous;
+  return [other, previous, "openrouter", "openai"].find(p => KEY_PROVIDER_NAMES[p] && !keyProblem(p)) || "openrouter";
+}
+
+function keyProblem(provider, key = storedKey(provider)) {
+  if (provider === "typealoud") return "";
+  if (!key) return "missing";
+  if (rejectedKeys.has(provider) || blockedKey(provider, key)) return "rejected";
+  return "";
+}
+
+function polishModelName(model) {
+  return translate(model === "terra" ? "settings.polish.modelTerra" : "settings.polish.modelLuna");
+}
+
+function renderPolishFields() {
+  if (!byId("polishBadge")) return;
+  const { polishEnabled: enabled, polishMode: provider, polishModel, removeFillerWords } = currentSettings;
+  const style = normalizePolishStyle(currentSettings.polishStyle);
+  const relay = provider === "typealoud";
+  const problem = enabled && keyProblem(provider);
+  const paused = enabled && (currentSettings.polishPaused || problem === "missing");
+  const active = enabled && !paused && !problem;
+  if (active) lastPolishProvider = provider;
+  const name = KEY_PROVIDER_NAMES[provider];
+  const shared = provider === currentSettings.provider;
+  const badge = byId("polishBadge");
+  badge.textContent = flowText(paused ? "paused" : problem ? "check" : !enabled ? "off" : relay ? "on" : style);
+  badge.classList.toggle("warn", !!(paused || problem));
+  badge.classList.toggle("inactive", !enabled);
+  byId("polishDescription").textContent = !enabled ? flowText("description")
+    : problem ? flowText(problem, { provider: name })
+    : paused ? flowText("polishRefused", { provider: name })
+    : relay ? translate("settings.polish.modeTypeAloud")
+    : [name, polishModelName(polishModel), shared && flowText("shared")].filter(Boolean).join(" · ");
+  byId("editPolish").textContent = flowText(problem ? "repair" : paused ? "resume" : enabled ? "adjust" : "enable");
+  byId("editPolish").classList.toggle("btn-secondary", !!active);
+  byId("polishStyleGroup").hidden = !enabled;
+  byId("polishStyleChoices").hidden = byId("polishStyleLabel").hidden = relay || !active;
+  byId("polishStyleChoices").querySelectorAll("button").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.polishStyle === style));
+    button.title = translate(`settings.polish.style${button.dataset.polishStyle[0].toUpperCase() + button.dataset.polishStyle.slice(1)}Desc`);
+  });
+  const local = currentSettings.provider === "local";
+  const audio = local ? flowText("audioLocal") : flowText("audioCloud", { provider: KEY_PROVIDER_NAMES[currentSettings.provider] });
+  const sendsText = enabled && !paused && (relay || !!storedKey(provider));
+  byId("flowIcon").textContent = local && !sendsText ? "lock" : "cloud_queue";
+  byId("flowPrivacy").textContent = local && !sendsText ? flowText("offline")
+    : [audio, sendsText ? flowText(provider) : flowText("noPolish")].join(" ");
+  byId("flowResult").textContent = flowText(active ? "example_" + (relay ? "standard" : style)
+    : removeFillerWords === false ? "raw" : "clean");
+}
+
+function saveConnection(provider, key, usage) {
+  return queueSettingsOperation(async () => {
+    // One backend mutation for the key and its intended use. null reuses the
+    // provider's stored key, while an empty string explicitly removes it.
+    const snapshot = await ipc.invoke("set-api-key", provider, key, usage);
+    if (!snapshot?.provider) throw new Error("Missing settings snapshot");
+    currentSettings = snapshot;
+    if (key !== null) {
+      byId(KEY_INPUT_IDS[provider]).value = key;
+      verifiedKeys[provider] = !!key;
+      rejectedKeys.delete(provider);
+    }
+    toggleProviderFields(byId("providerSelect").value);
+    renderEngineCards();
+    renderKeyEditors();
+    void renderPolishStats();
+  });
 }
 
 function renderEngineCards() {
-  renderSettingChoices();
-  const host = document.getElementById("engineCards");
-  const select = document.getElementById("providerSelect");
-  if (!host || !select) {
-    return;
+  const choice = providerForSettings(currentSettings);
+  const local = currentSettings.provider === "local";
+  const status = engineStatus({ value: choice, local });
+  const badge = byId("transcriptionBadge");
+  badge.textContent = flowText(local ? "local" : "cloud");
+  badge.classList.toggle("warn", status.tone !== "ok");
+  byId("transcriptionSummary").textContent = [
+    !local && KEY_PROVIDER_NAMES[choice], engineTargetLabel(currentSettings),
+    (local || status.tone !== "ok") && translate(status.key),
+  ].filter(Boolean).join(" · ");
+  renderPolishFields();
+  if (connection?.kind === "transcription") {
+    renderQwenSizePicker();
+    renderConnection();
   }
-  const offered = new Set(Array.from(select.options).map((option) => option.value));
-  const selected = providerForSettings(currentSettings);
-  const rows = ENGINE_CARDS.filter((entry) => entry.group !== "size" && offered.has(entry.value));
-
-  rows.forEach((entry) => {
-      const active = engineRowFor(selected) === entry.value;
-      const statusEntry = { ...entry, value: rowChoice(entry) };
-      const existing = document.getElementById(`engine-choice-${entry.value}`);
-      if (existing) {
-        existing.parentElement.classList.toggle("active", active);
-        updateEngineChoice(existing, active);
-        document.getElementById(`engine-disclosure-${entry.value}`)?.setAttribute(
-          "aria-label", translate("settings.engine.details", { model: translate(`settings.engine.${rowCopyKey(entry)}.name`) }));
-        existing.querySelector(".engine-card-name > span").textContent = translate(`settings.engine.${rowCopyKey(entry)}.name`);
-        existing.querySelector(".engine-card-desc").textContent = translate(`settings.engine.${rowCopyKey(entry)}.description`);
-        const status = engineStatus(statusEntry);
-        const badge = existing.querySelector(".engine-card-status");
-        badge.textContent = active ? translate("settings.engine.activeModel", { model: engineTargetLabel(currentSettings) }) : translate(status.key);
-        badge.className = `engine-card-status engine-status-${status.tone}`;
-        return;
-      }
-      const card = document.createElement("button");
-      card.type = "button";
-      const row = document.createElement("div");
-      row.className = `engine-card-row${active ? " active" : ""}${
-        entry.experimental ? " experimental" : ""
-      }`;
-      card.className = "engine-choice";
-      card.id = `engine-choice-${entry.value}`;
-      updateEngineChoice(card, active);
-
-      // Shows which engine is in use; the whole row is the control.
-      const check = document.createElement("span");
-      check.className = "engine-check";
-      check.setAttribute("aria-hidden", "true");
-      const tick = document.createElement("span");
-      tick.className = "material-icons";
-      tick.textContent = "check";
-      check.appendChild(tick);
-
-      const icon = document.createElement("span");
-      icon.className = "engine-card-icon material-icons";
-      icon.textContent = entry.icon;
-
-      const body = document.createElement("div");
-      body.className = "engine-card-body";
-      const nameRow = document.createElement("div");
-      nameRow.className = "engine-card-name";
-      const name = document.createElement("span");
-      name.textContent = translate(`settings.engine.${rowCopyKey(entry)}.name`);
-      nameRow.appendChild(name);
-      if (entry.recommended) {
-        const tag = document.createElement("span");
-        tag.className = "engine-tag-ok";
-        tag.textContent = translate("settings.engine.recommended");
-        nameRow.appendChild(tag);
-      }
-      if (entry.experimental) {
-        const tag = document.createElement("span");
-        tag.className = "engine-tag-muted";
-        tag.textContent = translate("settings.engine.experimental");
-        nameRow.appendChild(tag);
-      }
-      const desc = document.createElement("div");
-      desc.className = "engine-card-desc";
-      desc.textContent = translate(`settings.engine.${rowCopyKey(entry)}.description`);
-      body.appendChild(nameRow);
-      body.appendChild(desc);
-
-      const status = engineStatus(statusEntry);
-      const statusEl = document.createElement("span");
-      statusEl.className = `engine-card-status${status.tone ? ` engine-status-${status.tone}` : ""}`;
-      statusEl.textContent = active ? translate("settings.engine.activeModel", { model: engineTargetLabel(currentSettings) }) : translate(status.key);
-
-      card.append(check, icon, body, statusEl);
-      card.addEventListener("click", () => void chooseSettingsEngine(rowChoice(entry)));
-
-      const chevron = document.createElement("span");
-      chevron.className = "engine-card-chevron material-icons";
-      chevron.textContent = "expand_more";
-      chevron.setAttribute("aria-hidden", "true");
-      const disclosure = document.createElement("button");
-      disclosure.type = "button";
-      disclosure.className = "engine-disclosure";
-      disclosure.id = `engine-disclosure-${entry.value}`;
-      disclosure.setAttribute("aria-controls", `engine-drawer-${entry.value}`);
-      disclosure.setAttribute("aria-label", translate("settings.engine.details", { model: name.textContent }));
-      disclosure.appendChild(chevron);
-      disclosure.addEventListener("click", () => inspectEngine(rowChoice(entry), { toggle: true }));
-      // The row's own padding counts as the row, not as a dead strip.
-      row.addEventListener("click", (event) => {
-        if (event.target === row) void chooseSettingsEngine(rowChoice(entry));
-      });
-      const drawer = document.createElement("div");
-      drawer.id = `engine-drawer-${entry.value}`;
-      drawer.className = "engine-drawer";
-      drawer.hidden = true;
-      drawer.setAttribute("role", "region");
-      drawer.setAttribute("aria-labelledby", card.id);
-      if (entry.value === LOCAL_QWEN_PROVIDER) {
-        const picker = document.createElement("div");
-        picker.id = "qwenSizePicker";
-        picker.className = "qwen-size-picker";
-        drawer.appendChild(picker);
-      }
-      row.append(card, disclosure);
-      host.append(row, drawer);
-    });
-  arrangeEngineRows(host, rows, selected);
-  renderQwenSizePicker();
-  syncEngineDrawer();
-  renderEngineActivation();
 }
 
-// Main rows first, then "More engines" and the rows behind it. An engine in
-// use from the more group is shown with the main rows, so it is never hidden.
-function arrangeEngineRows(host, rows, selected) {
-  const inUse = engineRowFor(selected);
-  const main = rows.filter((entry) => entry.group === "main" || entry.value === inUse);
-  const more = rows.filter((entry) => !main.includes(entry));
-  let toggle = document.getElementById("engineMoreToggle");
-  if (!toggle) {
-    toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.id = "engineMoreToggle";
-    toggle.className = "engine-more-toggle";
-    toggle.addEventListener("click", () => {
-      engineMoreExpanded = !engineMoreExpanded;
-      if (!engineMoreExpanded && ENGINE_CARDS.find((card) => card.value === engineRowFor(expandedEngineProvider))?.group === "more") {
-        expandedEngineProvider = null;
-      }
-      renderEngineCards();
-    });
+function resetInput(input) {
+  input.value = "";
+  if (input.type === "text") toggleKeyReveal(input.parentElement.querySelector(".reveal-btn"));
+}
+
+function selectService(provider) {
+  if (connection.kind === "transcription" &&
+      !Array.from(byId("providerSelect").options).some(option => option.value === provider)) return;
+  const input = byId("connectionInput");
+  if (connection.provider !== provider) {
+    resetInput(input);
+    byId("connectionModels").open = false;
+    byId("connectionError").textContent = "";
   }
-  const desired = [];
-  const place = (entry, hidden) => {
-    const row = document.getElementById(`engine-choice-${entry.value}`)?.parentElement;
-    const drawer = document.getElementById(`engine-drawer-${entry.value}`);
-    if (!row || !drawer) return;
-    row.hidden = hidden;
-    if (hidden) drawer.hidden = true;
-    desired.push(row, drawer);
+  connection.provider = provider;
+  if (connection.kind === "transcription") inspectEngine(provider);
+  renderConnection();
+}
+
+function openConnection(kind, choice) {
+  if (connection) return;
+  engineCloudDrafts.clear();
+  expandedEngineProvider = null;
+  const service = suggestProvider(kind, currentSettings);
+  const installed = providerForSettings(currentSettings);
+  const active = installed === LOCAL_NEMOTRON_PROVIDER && !currentSettings.nemotronSupported ? qwenChoice() : installed;
+  connection = {
+    kind, service, provider: null, model: normalizePolishModel(currentSettings.polishModel),
+    local: localModelForProvider(active) ? active : qwenChoice(), expanded: false, busy: false,
   };
-  main.forEach((entry) => place(entry, false));
-  toggle.hidden = more.length === 0;
-  toggle.setAttribute("aria-expanded", String(engineMoreExpanded));
-  const caret = document.createElement("span");
-  caret.className = "material-icons";
-  caret.setAttribute("aria-hidden", "true");
-  caret.textContent = "chevron_right";
-  const label = document.createElement("span");
-  label.className = "engine-more-label";
-  label.textContent = translate("settings.engine.more");
-  const names = document.createElement("span");
-  names.className = "engine-more-names";
-  names.textContent = more.map((entry) => translate(`settings.engine.${rowCopyKey(entry)}.name`)).join(" · ");
-  toggle.replaceChildren(caret, label, names);
-  desired.push(toggle);
-  more.forEach((entry) => place(entry, !engineMoreExpanded));
-  // Move only what is out of place: re-inserting a drawer that holds the
-  // focused key field would blur it mid-typing.
-  desired.forEach((node, index) => {
-    if (host.children[index] !== node) host.insertBefore(node, host.children[index] || null);
+  const manage = kind === "manage";
+  byId("connectionError").textContent = "";
+  byId("connectionTitle").textContent = flowText(manage ? "manage" : kind === "transcription"
+    ? "transcription" : currentSettings.polishPaused ? "resume" : currentSettings.polishEnabled ? "adjust" : "enable");
+  byId("connectionContent").hidden = manage;
+  byId("apiKeysGroup").hidden = !manage;
+  byId("applyConnection").hidden = manage;
+  byId("cancelConnection").textContent = manage ? flowText("done") : translate("settings.apiKey.cancel");
+  byId("engineAdvanced").open = false;
+  byId("connectionModels").open = false;
+  if (manage) resetKeyEditorStatuses();
+  else {
+    const target = choice === LOCAL_NEMOTRON_PROVIDER && !currentSettings.nemotronSupported ? active : choice;
+    selectService(target || (kind === "transcription" ? active : service));
+  }
+  byId("connectionDialog").showModal();
+  byId("connectionDialog").scrollTop = 0;
+  byId("connectionTitle").focus({ preventScroll: true });
+}
+
+function renderConnection() {
+  if (!connection || connection.kind === "manage") return;
+  const { kind, provider, model, expanded, busy } = connection;
+  const transcribe = kind === "transcription";
+  const local = !!localModelForProvider(provider);
+  const apply = byId("applyConnection");
+  byId("transcriptionLocation").hidden = !transcribe;
+  byId("localChoices").hidden = !local;
+  byId("cloudChoices").hidden = local;
+  byId("transcriptionLocation").querySelectorAll("button").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.location === (local ? "local" : "cloud")));
   });
+  if (local) {
+    const qwen = isQwenChoice(provider);
+    connection.local = provider;
+    if (qwen) connection.qwen = provider;
+    const status = localModelStatuses.get(localModelForProvider(provider));
+    byId("localFamilies").hidden = !currentSettings.nemotronSupported;
+    byId("chooseQwen").setAttribute("aria-pressed", String(qwen));
+    byId("chooseNemo").setAttribute("aria-pressed", String(!qwen));
+    byId("nemoInfo").hidden = qwen;
+    byId("qwenSizePicker").hidden = !qwen;
+    const state = status?.state;
+    const canDownload = ["absent", "partial", "error"].includes(state);
+    apply.textContent = state === "ready" ? flowText("useLocal")
+      : !canDownload ? flowText("done")
+      : shouldSwitchAfterDownload() ? flowText("downloadSwitch")
+      : translate(state === "partial" ? "settings.localModel.resume" : "settings.localModel.download");
+    apply.disabled = busy;
+    return;
+  }
+
+  connection.service = provider;
+  const relay = provider === "typealoud";
+  const name = KEY_PROVIDER_NAMES[provider];
+  const key = !relay && storedKey(provider);
+  const reusable = key && !keyProblem(provider);
+  const reuse = reusable && !expanded;
+  byId("connectionSaved").hidden = !reuse;
+  byId("serviceOptions").hidden = !!reuse;
+  byId("connectionKey").hidden = relay || !!reusable;
+  const other = transcribe ? currentSettings.polishEnabled && currentSettings.polishMode : currentSettings.provider;
+  const usage = p => {
+    const problem = keyProblem(p);
+    if (problem) return flowText(problem, { provider: KEY_PROVIDER_NAMES[p] });
+    const label = !verifiedKeys[p] ? flowText("unverified")
+      : p === other ? flowText(transcribe ? "reusePolish" : "reuseTranscription") : flowText("savedKey");
+    return label + " · " + maskKey(storedKey(p));
+  };
+  if (reuse) {
+    byId("savedService").textContent = name;
+    byId("savedUsage").textContent = usage(provider);
+  }
+  byId("serviceOptions").querySelectorAll("button").forEach(button => {
+    const p = button.dataset.service;
+    button.setAttribute("aria-pressed", String(p === provider));
+    if (p === "typealoud") button.hidden = transcribe || !currentSettings.polishRelayEnabled;
+    else button.querySelector("small").textContent = usage(p);
+  });
+  if (!relay) {
+    byId("connectionLabel").textContent = translate(`settings.apiKey.${provider}Placeholder`);
+    byId("connectionImpact").textContent = provider === other ? flowText(transcribe ? "affectsPolish" : "affectsTranscription") : "";
+  }
+  byId("connectionModels").hidden = relay;
+  byId("modelItem").hidden = !transcribe;
+  byId("polishModelGroup").hidden = transcribe;
+  const canChooseModel = !transcribe || modelOptions[provider]?.length > 1;
+  byId("connectionModelLabel").textContent = flowText(canChooseModel ? "changeModel" : "model", {
+    model: transcribe ? engineTargetLabel(inspectedEngineTarget()) : polishModelName(model),
+  });
+  byId("polishModelChoices").querySelectorAll("button").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.polishModel === model));
+  });
+  byId("polishModelNote").textContent = translate(model === "terra" ? "settings.polish.modelTerraDesc" : "settings.polish.modelLunaDesc");
+  byId("connectionPrivacy").textContent = transcribe ? flowText("upload", { provider: name })
+    : relay ? translate("settings.polish.privacyTypeAloud") : flowText(provider) + " " + flowText("billing", { provider: name });
+  apply.textContent = busy ? translate("settings.apiKey.checking") : relay ? flowText("enable")
+    : !reusable || !verifiedKeys[provider] ? flowText(transcribe ? "verifyTranscription" : "verifyPolish")
+    : !transcribe && currentSettings.polishPaused && provider === currentSettings.polishMode ? flowText("resume")
+    : flowText(transcribe ? "useTranscription" : "usePolish", { provider: name });
+  apply.disabled = busy || (!relay && !reusable && !byId("connectionInput").value.trim());
+}
+
+async function applyConnection() {
+  if (!connection || connection.busy || byId("applyConnection").disabled) return;
+  const { provider, kind, model } = connection;
+  const local = localModelForProvider(provider);
+  const dialog = byId("connectionDialog");
+  const error = byId("connectionError");
+  error.textContent = "";
+  connection.busy = true;
+  byId("connectionContent").inert = true;
+  renderConnection();
+  try {
+    if (local) {
+      const state = localModelStatuses.get(local)?.state;
+      if (["absent", "partial", "error"].includes(state)) {
+        void handleLocalModelAction({ switchWhenReady: shouldSwitchAfterDownload() });
+        return;
+      }
+      if (state === "ready" && !await activateEngine({ provider: "local", model: local })) {
+        error.textContent = translate("settings.engine.switchFailed");
+        return;
+      }
+    } else if (provider === "typealoud") {
+      if (!currentSettings.polishRelayEnabled || !await updatePolish({ polishMode: provider, polishEnabled: true })) {
+        error.textContent = translate("settings.saveError");
+        return;
+      }
+    } else {
+      const key = keyProblem(provider) ? byId("connectionInput").value.trim() : null;
+      const usage = { kind, model: kind === "transcription" ? inspectedEngineTarget().model : model };
+      if (key !== null && (!key || blockedKey(provider, key))) {
+        error.textContent = flowText("wrongKey", { provider: KEY_PROVIDER_NAMES[provider] });
+        return;
+      }
+      if (key !== null || !verifiedKeys[provider]) {
+        const result = key === null ? await verifyStoredKey(provider) : await checkKey(provider, key);
+        if (result.status !== "valid") {
+          const status = keyCheckStatus("test", provider, result);
+          error.textContent = translate(status.key, status.vars);
+          return;
+        }
+      }
+      await saveConnection(provider, key, usage);
+      showSaveStatus("ok", translate("settings.saved"));
+    }
+    dialog.close();
+  } catch {
+    error.textContent = translate("settings.saveError");
+  } finally {
+    connection.busy = false;
+    byId("connectionContent").inert = false;
+    renderConnection();
+  }
+}
+
+function setupConnections() {
+  const dialog = byId("connectionDialog");
+  const busy = () => connection?.busy || [...keyEditorStates.values()].some(state => state.busy);
+  const cancel = () => { if (!busy()) dialog.close(); };
+  byId("manageKeys").onclick = () => openConnection("manage");
+  byId("editTranscription").onclick = () => openConnection("transcription");
+  byId("editPolish").onclick = () => openConnection("polish");
+  byId("closeConnection").onclick = byId("cancelConnection").onclick = cancel;
+  dialog.addEventListener("cancel", event => { if (busy()) event.preventDefault(); });
+  dialog.addEventListener("close", () => {
+    resetInput(byId("connectionInput"));
+    dialog.querySelectorAll(".key-editor[data-provider]").forEach(closeKeyEditor);
+    connection = null;
+    inspectedLocalModel = expandedEngineProvider = null;
+    setSelectValue(byId("providerSelect"), providerForSettings(currentSettings), "openrouter");
+    toggleProviderFields(byId("providerSelect").value);
+    if (pendingSettingsTarget) {
+      const target = pendingSettingsTarget;
+      pendingSettingsTarget = null;
+      void showSettings(target);
+    }
+  });
+  byId("applyConnection").onclick = applyConnection;
+  byId("connectionInput").oninput = () => {
+    byId("connectionError").textContent = "";
+    renderConnection();
+  };
+  byId("connectionInput").onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) void applyConnection();
+  };
+  byId("changeService").onclick = () => {
+    connection.expanded = true;
+    renderConnection();
+    byId("serviceOptions").querySelector('[aria-pressed="true"]').focus();
+  };
+  byId("serviceOptions").onclick = event => {
+    const button = event.target.closest("[data-service]");
+    if (button) selectService(button.dataset.service);
+  };
+  byId("transcriptionLocation").onclick = event => {
+    const button = event.target.closest("[data-location]");
+    if (button) selectService(button.dataset.location === "local" ? connection.local : connection.service);
+  };
+  byId("chooseQwen").onclick = () => selectService(connection.qwen || qwenChoice());
+  byId("chooseNemo").onclick = () => selectService(LOCAL_NEMOTRON_PROVIDER);
+  byId("polishModelChoices").onclick = event => {
+    const button = event.target.closest("[data-polish-model]");
+    if (!button) return;
+    connection.model = normalizePolishModel(button.dataset.polishModel);
+    renderConnection();
+  };
+  byId("polishStyleChoices").onclick = event => {
+    const button = event.target.closest("[data-polish-style]");
+    if (button) void updatePolish({ polishStyle: normalizePolishStyle(button.dataset.polishStyle) });
+  };
+  byId("disablePolish").onclick = () => void updatePolish({ polishEnabled: false });
 }
 
 function qwenSizeBadge(choice) {
   const status = localModelStatuses.get(localModelForProvider(choice));
-  if (choice === providerForSettings(currentSettings)) return translate("settings.engine.qwenSize.inUse");
+  if (status?.state === "ready" && choice === providerForSettings(currentSettings)) return translate("settings.engine.qwenSize.inUse");
   if (status?.state === "ready") return translate("settings.engine.qwenSize.ready");
   if (status?.state === "downloading") {
     const percent = status.totalBytes ? Math.floor(100 * (status.downloadedBytes || 0) / status.totalBytes) : 0;
@@ -622,7 +753,7 @@ function formatWait(seconds) {
     : translate("settings.engine.qwenSize.waitValue", { seconds: seconds < 10 ? seconds.toFixed(1) : Math.round(seconds) });
 }
 
-// The two Qwen sizes inside the Qwen drawer, with what each costs here and,
+// The two Qwen sizes, with what each costs here and,
 // when this machine is fast enough, a nudge towards 1.7B.
 function renderQwenSizePicker() {
   const picker = document.getElementById("qwenSizePicker");
@@ -686,73 +817,31 @@ function renderQwenSizePicker() {
     action.className = "btn";
     action.disabled = engineSwitchPending;
     action.textContent = translate(advice === "slow" ? "settings.engine.qwenSize.slowAction" : "settings.engine.qwenSize.suggestAction");
-    action.addEventListener("click", () => void chooseQwenSize(advice === "slow" ? LOCAL_QWEN_PROVIDER : LOCAL_QWEN_LARGE_PROVIDER));
+    action.addEventListener("click", () => {
+      chooseQwenSize(advice === "slow" ? LOCAL_QWEN_PROVIDER : LOCAL_QWEN_LARGE_PROVIDER);
+      if (advice === "suggest") void handleLocalModelAction({ switchWhenReady: true });
+      else void applyConnection();
+    });
     hint.append(text, action);
     children.push(hint);
   }
+  const focus = picker.contains(document.activeElement) && document.activeElement.id;
   picker.replaceChildren(...children);
+  if (focus) byId(focus)?.focus({ preventScroll: true });
 }
 
 function formatSeconds(seconds) {
   return seconds === null ? "?" : seconds < 10 ? seconds.toFixed(1) : String(Math.round(seconds));
 }
 
-// Picking a size. A downloaded size switches at once while Qwen is in use,
-// like a cloud engine's model pick; otherwise it waits for the row click. A
-// missing size starts downloading and, when Qwen is in use, takes over once
-// the download finishes (unless another engine was chosen meanwhile).
-async function chooseQwenSize(choice) {
-  if (engineSwitchPending) return;
-  const model = localModelForProvider(choice);
-  const state = localModelStatuses.get(model)?.state;
-  const active = providerForSettings(currentSettings);
-  const qwenInUse = isQwenChoice(active);
-  inspectEngine(choice);
-  if (state === "ready") {
-    if (qwenInUse && choice !== active) await activateEngine({ provider: "local", model });
-    return;
-  }
-  if (state === "absent" || state === "partial") {
-    await handleLocalModelAction({ switchWhenReady: qwenInUse });
-  }
+// Only an explicit download of another Qwen size can carry a switch intent.
+function shouldSwitchAfterDownload() {
+  return isQwenChoice(providerForSettings(currentSettings))
+    && isQwenChoice(byId("providerSelect").value) && selectedLocalModel() !== currentSettings.model;
 }
 
-function syncEngineDrawer() {
-  const expanded = expandedEngineProvider;
-  // Both Qwen sizes open the Qwen row's drawer.
-  const expandedRow = engineRowFor(expanded);
-  for (const entry of ENGINE_CARDS) {
-    const panel = document.getElementById(`engine-drawer-${entry.value}`);
-    if (panel) panel.hidden = entry.value !== expandedRow;
-    document.getElementById(`engine-disclosure-${entry.value}`)
-      ?.setAttribute("aria-expanded", String(entry.value === expandedRow));
-  }
-  const local = !!localModelForProvider(expanded);
-  const drawer = document.getElementById(`engine-drawer-${expandedRow}`);
-  if (!drawer) return;
-  // These nodes are shared by every drawer and follow whichever one is open.
-  // Each goes in before a later one already here, so their order never depends
-  // on which drawers were opened before. Nodes already here stay put: moving
-  // the focused key field would blur it mid-typing.
-  const place = (ids) => ids.forEach((id, index) => {
-    const node = document.getElementById(id);
-    if (!node || node.parentElement === drawer) return;
-    const next = ids.slice(index + 1)
-      .map((later) => document.getElementById(later))
-      .find((later) => later?.parentElement === drawer);
-    drawer.insertBefore(node, next || null);
-  });
-  if (local) {
-    place(["engineAdvanced", "engineActivation"]);
-    const advanced = document.getElementById("engineAdvanced");
-    if (advanced) advanced.open = true;
-  } else {
-    place(["modelItem", "engineActivation"]);
-  }
-}
-
-function camelKey(providerValue) {
-  return providerValue.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+function chooseQwenSize(choice) {
+  selectService(choice);
 }
 
 function localModelForProvider(provider) {
@@ -790,10 +879,10 @@ function applyNemotronAvailability() {
   document.getElementById("nemotronLatencyItem")?.classList.add("hidden");
 }
 
-// The provider ("openai" or "openrouter") that refused its key during a
-// dictation's polish; cleared once that key changes, since only a new key can
-// change the answer.
-let polishKeyRejected = "";
+// Only a credential check can reject the shared key. A polish failure is
+// independent and persisted by the backend, even before Settings is opened.
+const rejectedKeys = new Set();
+let verifiedKeys = {};
 
 let polishStatsVersion = 0;
 async function renderPolishStats() {
@@ -807,17 +896,15 @@ async function renderPolishStats() {
     console.warn("Failed to load polish stats:", error);
   }
   if (version !== polishStatsVersion) return;
-  const enabled = !!document.getElementById("polishCheck")?.checked;
+  const enabled = currentSettings.polishEnabled;
   // Past use stays visible after polish is turned off; nothing to say otherwise.
   note.classList.toggle("hidden", !enabled && !(stats?.sent > 0));
   note.textContent = window.TypeAloudI18n?.formatPolishStats(stats) ?? "";
 }
 
 // --- API key editors ---
-// A key is stored only through an editor's Save button, after the provider has
-// been asked whether it works. The hidden #apiKeyOpenRouter / #apiKeyOpenAI
-// inputs hold the stored keys for the rest of the page (engine cards, polish
-// row, activation check); several editors can show the same provider's key.
+// The manager and both setup flows read the same saved keys. Drafts never
+// reach these fields until verification and the settings write both succeed.
 const KEY_INPUT_IDS = { openrouter: "apiKeyOpenRouter", openai: "apiKeyOpenAI" };
 const KEY_PROVIDER_NAMES = { openrouter: "OpenRouter", openai: "OpenAI" };
 const keyEditorStates = new Map();
@@ -851,7 +938,7 @@ function buildKeyEditor(editor) {
     </div>
     <div class="key-editor-row key-editor-edit">
       <span class="key-input-wrap">
-        <input type="password" class="input api-key-input" id="${inputId}" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.${provider}Placeholder" data-i18n-attr="placeholder" />
+        <input type="password" class="input api-key-input" id="${inputId}" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n="settings.apiKey.${provider}Placeholder" data-i18n-attr="placeholder,aria-label" />
         <button type="button" class="reveal-btn material-icons" data-target="${inputId}" data-i18n="settings.apiKey.reveal" data-i18n-attr="aria-label,title">visibility</button>
       </span>
       <button type="button" class="btn-secondary key-btn" data-action="save" data-i18n="settings.apiKey.save">Save</button>
@@ -895,11 +982,12 @@ function renderKeyEditor(editor) {
   const state = keyEditorState(editor);
   const key = storedKey(provider);
   const editing = state.editing || !key;
+  byId("keyUsage-" + provider).textContent = flowText("usage_" + keyUsage(provider));
   const input = editor.querySelector("input");
   editor.querySelector(".key-editor-saved").hidden = editing;
   editor.querySelector(".key-editor-edit").hidden = !editing;
   editor.querySelector(".key-saved-text").textContent = key
-    ? translate("settings.apiKey.savedAs", { key: maskKey(key) })
+    ? [flowText(verifiedKeys[provider] ? "verified" : "unverified"), maskKey(key)].join(" · ")
     : "";
   editor.querySelector('[data-action="cancel"]').hidden = !key;
   editor.querySelectorAll("button").forEach((button) => {
@@ -937,17 +1025,37 @@ function closeKeyEditor(editor) {
   const state = keyEditorState(editor);
   state.editing = false;
   state.status = null;
-  editor.querySelector("input").value = "";
+  resetInput(editor.querySelector("input"));
   renderKeyEditor(editor);
 }
 
 async function checkKey(provider, key) {
   try {
     return await ipc.invoke("check-api-key", provider, key);
-  } catch (error) {
-    console.warn("Key check failed:", error);
+  } catch {
     return { status: "unreachable", balance: null };
   }
+}
+
+async function verifyStoredKey(provider) {
+  const result = await checkKey(provider, null);
+  if (result.status === "invalid") rejectedKeys.add(provider);
+  if (result.status === "valid") rejectedKeys.delete(provider);
+  if (result.status !== "unreachable") verifiedKeys[provider] = result.status === "valid";
+  return result;
+}
+
+// Home calls this only after a user clicks a service, never on a status refresh.
+async function verifyHomeKey(provider, keys) {
+  const key = String(keys?.[KEY_INPUT_IDS[provider]] || "").trim();
+  if (keyProblem(provider, key)) return false;
+  if (keys.verifiedKeys?.[provider]) return true;
+  const result = await verifyStoredKey(provider);
+  if (result.status === "unreachable") {
+    const status = keyCheckStatus("test", provider, result);
+    throw new Error(translate(status.key, status.vars));
+  }
+  return result.status === "valid";
 }
 
 function keyCheckStatus(prefix, provider, result) {
@@ -958,14 +1066,6 @@ function keyCheckStatus(prefix, provider, result) {
     return { key: `settings.apiKey.${prefix}ValidBalance`, vars: { ...vars, balance: `$${result.balance.toFixed(2)}` }, tone: "ok" };
   }
   return { key: `settings.apiKey.${prefix}Valid`, vars, tone: "ok" };
-}
-
-// Every view of the key follows a stored change.
-function afterStoredKeyChange(provider) {
-  if (provider === polishKeyRejected) polishKeyRejected = "";
-  renderKeyEditors();
-  renderEngineCards();
-  renderPolishFields();
 }
 
 async function runKeyEditorTask(editor, task) {
@@ -982,31 +1082,30 @@ async function runKeyEditorTask(editor, task) {
   }
 }
 
-// A refused key is not stored. When the provider can't be reached the key is
-// stored anyway: being offline says nothing about the key.
 function saveKeyFromEditor(editor) {
   const provider = editor.dataset.provider;
   const input = editor.querySelector("input");
   const key = input.value.trim();
   if (!key) return Promise.resolve();
   return runKeyEditorTask(editor, async (state) => {
+    if (blockedKey(provider, key)) {
+      state.status = { key: "settings.flow.wrongKey", vars: { provider: KEY_PROVIDER_NAMES[provider] }, tone: "error" };
+      return;
+    }
     const result = await checkKey(provider, key);
-    if (result.status === "invalid") {
-      state.status = keyCheckStatus("save", provider, result);
+    if (result.status !== "valid") {
+      state.status = keyCheckStatus("test", provider, result);
       return;
     }
     try {
-      await ipc.invoke("set-api-key", provider, key);
-    } catch (error) {
-      console.error("Failed to save key:", error);
+      await saveConnection(provider, key, null);
+    } catch {
       state.status = { key: "settings.apiKey.saveFailed", tone: "error" };
       return;
     }
-    document.getElementById(KEY_INPUT_IDS[provider]).value = key;
-    input.value = "";
+    resetInput(input);
     state.editing = false;
     state.status = keyCheckStatus("save", provider, result);
-    afterStoredKeyChange(provider);
   });
 }
 
@@ -1015,36 +1114,36 @@ function testStoredKey(editor) {
   const key = storedKey(provider);
   if (!key) return Promise.resolve();
   return runKeyEditorTask(editor, async (state) => {
-    state.status = keyCheckStatus("test", provider, await checkKey(provider, key));
+    const result = blockedKey(provider, key) ? { status: "invalid" } : await verifyStoredKey(provider);
+    state.status = keyCheckStatus("test", provider, result);
+    renderEngineCards();
   });
 }
 
 async function deleteStoredKey(editor) {
   const provider = editor.dataset.provider;
   if (!storedKey(provider)) return;
-  if (!confirm(translate("settings.apiKey.deleteConfirm", { provider: KEY_PROVIDER_NAMES[provider] }))) return;
-  const state = keyEditorState(editor);
-  try {
-    await ipc.invoke("set-api-key", provider, "");
-  } catch (error) {
-    console.error("Failed to delete key:", error);
-    state.status = { key: "settings.apiKey.saveFailed", tone: "error" };
-    renderKeyEditor(editor);
-    return;
+  const usage = keyUsage(provider);
+  const lines = [translate("settings.apiKey.deleteConfirm", { provider: KEY_PROVIDER_NAMES[provider] })];
+  let fallback = null;
+  if (usage === "both" || usage === "transcription") {
+    fallback = [currentSettings.qwenModel, QWEN_LOCAL_MODEL, QWEN_LARGE_LOCAL_MODEL].find(model =>
+      localModelStatuses.get(model)?.state === "ready") || null;
+    lines.push(fallback ? flowText("fallback", { model: engineTargetLabel({ provider: "local", model: fallback }) })
+      : flowText("pauseTranscription"));
   }
-  document.getElementById(KEY_INPUT_IDS[provider]).value = "";
-  state.editing = false;
-  state.status = null;
-  afterStoredKeyChange(provider);
+  if (usage === "both" || usage === "polish") lines.push(flowText("stopPolish"));
+  if (!confirm(lines.join("\n"))) return;
+  await runKeyEditorTask(editor, async state => {
+    try {
+      await saveConnection(provider, "", { kind: "remove", fallback });
+      state.status = null;
+    } catch {
+      state.status = { key: "settings.apiKey.saveFailed", tone: "error" };
+    }
+  });
 }
 
-// How AI polish runs, mirroring polish::route in Rust: "typealoud" (the
-// free relay, default, no key), or "openai" / "openrouter" (the user's own
-// key). The choice itself stays out of sight until the user asks for it.
-function normalizePolishMode(value) {
-  if (value === "openai" || value === "own") return "openai";
-  return value === "openrouter" ? "openrouter" : "typealoud";
-}
 function normalizePolishStyle(value) {
   if (value === "light" || value === "deep") return value;
   return "standard";
@@ -1052,118 +1151,6 @@ function normalizePolishStyle(value) {
 function normalizePolishModel(value) {
   return value === "terra" || value === "gpt-6.1-terra" ? "terra" : "luna";
 }
-let polishMode = "typealoud";
-let polishStyle = "standard";
-let polishModel = "luna";
-let polishChoicesOpen = false;
-
-function setPolishMode(mode) {
-  polishMode = normalizePolishMode(mode);
-  renderPolishFields();
-}
-
-function setPolishStyle(style) {
-  polishStyle = normalizePolishStyle(style);
-  renderPolishFields();
-}
-
-function setPolishModel(model) {
-  polishModel = normalizePolishModel(model);
-  renderPolishFields();
-}
-
-// The polish row enters no key itself. On an own key it says whether that
-// key is there and works, and sends the user to the API keys section.
-function renderPolishFields() {
-  const check = document.getElementById("polishCheck");
-  const note = document.getElementById("polishKeyStatus");
-  if (!check || !note) return;
-  const on = check.checked;
-  const provider = polishMode === "typealoud" ? "" : polishMode;
-  // Without the relay (packaged builds until it is live) polish always runs on
-  // an own key: the two key choices show whenever polish is on.
-  const relay = currentSettings.polishRelayEnabled === true;
-  const showChoices = on && (!relay || polishChoicesOpen || !!provider);
-  const choices = document.getElementById("polishModeChoices");
-  choices?.classList.toggle("hidden", !showChoices);
-  choices?.querySelectorAll("[data-polish-mode]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.polishMode === polishMode));
-    if (button.dataset.polishMode === "typealoud") button.hidden = !relay;
-  });
-  const privacy = document.getElementById("polishPrivacyNote");
-  if (privacy) {
-    privacy.textContent = translate(provider === "openai" ? "settings.polish.privacyOpenAI"
-      : provider === "openrouter" ? "settings.polish.privacyOpenRouter"
-      : "settings.polish.privacyTypeAloud");
-  }
-  document.getElementById("polishUseOwnBtn")?.classList.toggle("hidden", !on || showChoices);
-
-  const showOwnOptions = on && !!provider;
-  const styleGroup = document.getElementById("polishStyleGroup");
-  styleGroup?.classList.toggle("hidden", !showOwnOptions);
-  document.getElementById("polishStyleChoices")?.querySelectorAll("[data-polish-style]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.polishStyle === polishStyle));
-  });
-  const styleNote = document.getElementById("polishStyleNote");
-  if (styleNote) {
-    styleNote.textContent = translate(
-      polishStyle === "light" ? "settings.polish.styleLightDesc"
-        : polishStyle === "deep" ? "settings.polish.styleDeepDesc"
-        : "settings.polish.styleStandardDesc"
-    );
-  }
-
-  const modelGroup = document.getElementById("polishModelGroup");
-  modelGroup?.classList.toggle("hidden", !showOwnOptions);
-  document.getElementById("polishModelChoices")?.querySelectorAll("[data-polish-model]").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.polishModel === polishModel));
-  });
-  const modelNote = document.getElementById("polishModelNote");
-  if (modelNote) {
-    modelNote.textContent = translate(
-      polishModel === "terra" ? "settings.polish.modelTerraDesc" : "settings.polish.modelLunaDesc"
-    );
-  }
-  const name = KEY_PROVIDER_NAMES[provider];
-  let message = "";
-  let problem = true;
-  if (!provider) {
-    problem = false;
-  } else if (!storedKey(provider)) {
-    message = translate("settings.polish.keyMissing", { provider: name });
-  } else if (polishKeyRejected === provider) {
-    message = translate("settings.polish.keyRejected", { provider: name });
-  } else if (provider === "openrouter" && !storedKey("openrouter").startsWith("sk-or-")) {
-    // OpenRouter keys start with "sk-or-"; anything else is a key from elsewhere.
-    message = translate("settings.polish.keyWrongKind");
-  } else {
-    message = translate("settings.polish.usesKey", { provider: name });
-    problem = false;
-  }
-  note.textContent = message;
-  note.classList.toggle("hidden", !on || !message);
-  note.dataset.tone = problem ? "warn" : "";
-  const addKey = document.getElementById("polishAddKeyBtn");
-  if (addKey) {
-    addKey.textContent = provider ? translate("settings.polish.addKey", { provider: name }) : "";
-    addKey.classList.toggle("hidden", !on || !problem);
-  }
-}
-
-// Opens the Dictation tab at the API keys and puts the cursor in the editor
-// for `provider`, or the OpenAI one when no provider is named.
-function revealKeyEditor(provider = "openai") {
-  activateSettingsTab("dictation");
-  const editor = document.getElementById(provider === "openrouter" ? "keyEditorOpenRouter" : "keyEditorOpenAI");
-  if (!editor) return;
-  editor.closest(".api-key-row")?.scrollIntoView({ block: "center", behavior: "smooth" });
-  if (storedKey(editor.dataset.provider)) {
-    editor.querySelector('[data-action="change"]')?.focus();
-  } else {
-    editor.querySelector("input")?.focus({ preventScroll: true });
-  }
-}
-
 function toggleProviderFields(providerChoice) {
   const provider = localModelForProvider(providerChoice) ? "local" : providerChoice;
   const isLocal = provider === "local";
@@ -1201,7 +1188,6 @@ function toggleProviderFields(providerChoice) {
       "hidden",
       !gpuRuntimeSupported || ![LOCAL_QWEN_PROVIDER, LOCAL_QWEN_LARGE_PROVIDER].includes(configurationProvider)
     );
-  syncEngineDrawer();
 }
 
 // --- Local model panel (provider "local") ---
@@ -1210,10 +1196,7 @@ const localModelStatusRequests = new Map();
 // Size of the selected local model, for the delete confirmation.
 let localModelTotalBytes = 0;
 let localModelState = "absent"; // absent | partial | downloading | ready
-// Whether the running download was started from this Settings page. Gates the
-// "switch to local?" prompt on ready: a download driven by the onboarding
-// onboarding wizard auto-switches there, so Settings must not show a second,
-// competing dialog.
+// Only downloads started here are tracked by the Settings panel.
 let localModelDownloadStartedHere = "";
 let inspectedLocalModel = null;
 let localModelSyncBound = false;
@@ -1258,7 +1241,7 @@ function renderLocalModelPanel(status) {
   }
 
 
-  const pct = status.totalBytes ? status.downloadedBytes / status.totalBytes : 0;
+  const pct = status.totalBytes ? (status.downloadedBytes || 0) / status.totalBytes : 0;
   progressEl.value = Math.round(pct * 1000);
   progressEl.classList.toggle("hidden", status.state !== "downloading");
   // Also offered in the "partial" state: an interrupted download leaves up to
@@ -1291,10 +1274,8 @@ function renderLocalModelPanel(status) {
       status.state === "partial"
         ? translate("settings.localModel.statusPartial")
         : translate("settings.localModel.statusAbsent", { total: formatGB(status.totalBytes) });
-    actionBtn.classList.remove("hidden");
-    actionBtn.textContent = translate(
-      status.state === "partial" ? "settings.localModel.resume" : "settings.localModel.download"
-    );
+    // The primary action handles downloads. The panel only offers cancellation.
+    actionBtn.classList.add("hidden");
   }
 }
 
@@ -1337,11 +1318,14 @@ async function handleLocalModelAction({ switchWhenReady = false } = {}) {
     // events keep the panel live. Errors surface via the "error" event too.
     const model = selectedLocalModel();
     localModelDownloadStartedHere = model;
-    renderLocalModelPanel({ state: "downloading", downloadedBytes: 0, totalBytes: 1 });
-    void refreshLocalModelStatus();
+    const pending = { state: "downloading", downloadedBytes: 0, totalBytes: 1 };
+    localModelStatuses.set(model, pending);
+    renderLocalModelPanel(pending);
     await ipc.invoke("download-local-model", model, switchWhenReady);
   } catch (error) {
     console.error("Local model download failed:", error);
+  } finally {
+    void refreshLocalModelStatus();
   }
 }
 
@@ -1459,7 +1443,7 @@ function setupLocalModelSync() {
     }
     if (payload.state === "ready" && localModelDownloadStartedHere === selectedLocalModel()) {
       localModelDownloadStartedHere = "";
-      renderEngineActivation();
+      renderEngineCards();
     }
   });
 
@@ -1491,7 +1475,7 @@ function renderLocalComputePanel(status) {
   gpuRuntimeState = status.state;
   renderGpuDeviceSelect(status, select.value === "gpu");
 
-  const pct = status.totalBytes ? status.downloadedBytes / status.totalBytes : 0;
+  const pct = status.totalBytes ? (status.downloadedBytes || 0) / status.totalBytes : 0;
   progressEl.value = Math.round(pct * 1000);
   progressEl.classList.toggle("hidden", status.state !== "downloading");
   deleteBtn.classList.toggle("hidden", status.state !== "ready");
@@ -1672,14 +1656,8 @@ function setupGpuRuntimeSync() {
 }
 
 function revealLocalModelPanel(model = QWEN_LOCAL_MODEL) {
-  // Inspect/download without selecting an engine that is not yet usable.
-  inspectEngine(providerForSettings({ provider: "local", model }));
-  const advanced = document.getElementById("engineAdvanced");
-  if (advanced) advanced.open = true;
-  void refreshLocalModelStatus();
-  window.setTimeout(() => {
-    document.getElementById("localModelItem")?.scrollIntoView({ block: "center" });
-  }, 0);
+  openConnection("transcription", providerForSettings({ provider: "local", model }));
+  byId("engineAdvanced").open = true;
 }
 
 function renderUpdateStatus(status) {
@@ -1959,9 +1937,7 @@ function toggleKeyReveal(button) {
   button.setAttribute("title", label);
 }
 
-// Settings commit as they are changed — there is no draft to keep. The Home
-// engine switcher always wrote through immediately (set_provider), so the page
-// and the switcher used to disagree about what "changed" meant; now they don't.
+// Ordinary fields autosave. Service, model and key drafts commit only on confirmation.
 let saveStatusTimer = null;
 
 function showSaveStatus(state, message) {
@@ -1995,9 +1971,10 @@ function commitSoon(delayMs = 700) {
   }, delayMs);
 }
 
-// Key editors save through their own buttons, never through the form.
+// Advanced hardware preferences still autosave; service drafts do not.
 function isFormField(target) {
-  return !target?.closest?.(".key-editor");
+  if (target?.id === "localComputeSelect" || target?.id === "nemotronLatencySelect") return true;
+  return !target?.closest?.(".key-editor, #connectionDialog");
 }
 
 function commitNow(event) {
@@ -2016,31 +1993,29 @@ function setSelectValue(element, value, fallback) {
   element.value = hasOption ? value : fallback;
 }
 
-function inspectEngine(providerChoice, { toggle = false } = {}) {
+function inspectEngine(providerChoice) {
   const select = document.getElementById("providerSelect");
   if (!select || !Array.from(select.options).some((option) => option.value === providerChoice)) return;
-  if (toggle && expandedEngineProvider === providerChoice) {
-    expandedEngineProvider = null;
-    syncEngineDrawer();
-    return;
-  }
-  if (expandedEngineProvider !== providerChoice) engineActivationMessage = "";
+  const previousChoice = expandedEngineProvider;
   expandedEngineProvider = providerChoice;
-  if (ENGINE_CARDS.find((card) => card.value === providerChoice)?.group === "more") engineMoreExpanded = true;
-  const previousChoice = select.value;
   const modelSelect = document.getElementById("modelSelect");
   if (modelOptions[previousChoice]?.some((option) => option.value === modelSelect?.value)) {
     engineCloudDrafts.set(previousChoice, modelSelect.value);
   }
   select.value = providerChoice;
   inspectedLocalModel = localModelForProvider(providerChoice) || null;
-  if (!inspectedLocalModel) {
-    // The engine in use shows its real model; drafts are for the others.
-    const candidate = currentSettings.provider === providerChoice
-      ? activeModelChoice()
-      : engineCloudDrafts.get(providerChoice) || "";
+  if (inspectedLocalModel) {
+    const status = localModelStatuses.get(inspectedLocalModel);
+    if (status) renderLocalModelPanel(status);
+    else document.getElementById("localModelItem")?.classList.add("hidden");
+  } else {
+    const candidate = engineCloudDrafts.get(providerChoice)
+      || (currentSettings.provider === providerChoice ? currentSettings.model : "");
     updateModelOptions(providerChoice);
-    if (candidate) setSelectValue(modelSelect, candidate, modelSelect?.options[0]?.value || "");
+    if (candidate) {
+      setSelectValue(modelSelect, candidate, modelSelect?.options[0]?.value || "");
+      renderSettingChoices();
+    }
   }
   toggleProviderFields(providerChoice);
   renderEngineCards();
@@ -2058,6 +2033,7 @@ function handleThemeChange(event) {
 function handleUiLanguageChange(event) {
   setLanguage(event.target.value);
   applyI18n(document);
+  renderEngineCards();
   renderKeyEditors();
   shortcutPicker?.refresh();
   if (currentDiagnosticLog) {
@@ -2126,7 +2102,7 @@ function bindEventHandlers() {
   const themeSelect = document.getElementById("themeSelect");
 
   providerSelect?.addEventListener("change", handleProviderChange);
-  document.getElementById("modelSelect")?.addEventListener("change", handleModelChange);
+  document.getElementById("modelSelect")?.addEventListener("change", renderConnection);
   checkPermissionButton?.addEventListener("click", () => {
     void requestMicrophonePermission();
   });
@@ -2186,40 +2162,8 @@ function bindEventHandlers() {
   settingsPage?.addEventListener("change", commitNow);
   setupKeyEditors();
   ipc.on("polish-stats-updated", () => void renderPolishStats());
-  ipc.on("polish-key-rejected", (_event, provider) => {
-    polishKeyRejected = provider === "openrouter" ? "openrouter" : "openai";
-    renderPolishFields();
-  });
-  document.getElementById("polishAddKeyBtn")?.addEventListener("click", () => {
-    revealKeyEditor(polishMode === "openrouter" ? "openrouter" : "openai");
-  });
-  document.getElementById("polishUseOwnBtn")?.addEventListener("click", () => {
-    polishChoicesOpen = true;
-    renderPolishFields();
-    document.querySelector('#polishModeChoices [data-polish-mode="openai"]')?.focus();
-  });
-  document.getElementById("polishModeChoices")?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-polish-mode]");
-    if (!button || normalizePolishMode(button.dataset.polishMode) === polishMode) return;
-    setPolishMode(button.dataset.polishMode);
-    commitNow();
-  });
-  document.getElementById("polishStyleChoices")?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-polish-style]");
-    if (!button || normalizePolishStyle(button.dataset.polishStyle) === polishStyle) return;
-    setPolishStyle(button.dataset.polishStyle);
-    commitNow();
-  });
-  document.getElementById("polishModelChoices")?.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-polish-model]");
-    if (!button || normalizePolishModel(button.dataset.polishModel) === polishModel) return;
-    setPolishModel(button.dataset.polishModel);
-    commitNow();
-  });
-  document.getElementById("polishCheck")?.addEventListener("change", () => {
-    renderPolishFields();
-    void renderPolishStats();
-  });
+  ipc.on("polish-key-rejected", refreshPolishPause);
+  setupConnections();
   settingsPage?.addEventListener("input", (event) => {
     // Selects and checkboxes already fired `change`; only free text needs the
     // debounce, and re-committing on every keystroke would rewrite the config
@@ -2667,10 +2611,8 @@ async function loadSettings() {
     // Raw API keys come from a dedicated command — get_settings never ships
     // them to general readers. The main window fetches them only because it now
     // owns the Settings editor; input-prompt and other windows stay blocked.
-    // Shares fate with the get-settings call above: if the config is readable
-    // for one it is for the other, so this won't leave the key fields blank
-    // (which a subsequent Save would persist as cleared keys).
     const apiKeys = await ipc.invoke("get-api-keys");
+    verifiedKeys = { ...apiKeys.verifiedKeys };
     initI18n(currentSettings.uiLanguage);
     applyTheme(currentSettings.uiTheme);
 
@@ -2712,7 +2654,7 @@ async function loadSettings() {
 
     if (apiKeyOpenRouter) {
       // Never the legacy `apiKey` mirror: it can still hold a removed provider's
-      // key (Groq), which autosave would then store as the OpenRouter key.
+      // key (Groq), which must never be sent to OpenRouter.
       apiKeyOpenRouter.value = apiKeys.apiKeyOpenRouter || "";
     }
     if (apiKeyOpenAI) {
@@ -2745,13 +2687,6 @@ async function loadSettings() {
     if (removeFillerWordsCheck) {
       removeFillerWordsCheck.checked = currentSettings.removeFillerWords !== false;
     }
-    const polishCheck = document.getElementById("polishCheck");
-    if (polishCheck) {
-      polishCheck.checked = currentSettings.polishEnabled === true;
-    }
-    polishMode = normalizePolishMode(currentSettings.polishMode);
-    polishStyle = normalizePolishStyle(currentSettings.polishStyle);
-    polishModel = normalizePolishModel(currentSettings.polishModel);
     renderPolishFields();
     void renderPolishStats();
     const usageStatsCheck = document.getElementById("usageStatsCheck");
@@ -2775,12 +2710,6 @@ async function loadSettings() {
 }
 
 let engineSwitchPending = false;
-// The { provider, model } the running save is applying, while it runs.
-let engineSwitchTarget = null;
-let engineActivationMessage = "";
-// A model picked in the active cloud engine while a save was running, kept as
-// the exact { provider, model } so opening another drawer cannot change it.
-let queuedModelChoice = null;
 
 function inspectedEngineTarget() {
   const choice = document.getElementById("providerSelect")?.value || providerForSettings(currentSettings);
@@ -2804,99 +2733,23 @@ function engineTargetLabel(target) {
   return translate(`settings.engine.${key}.name`);
 }
 
-// The drawer's activation panel carries what switching means (cloud upload),
-// why the last attempt failed, and what an unusable engine still needs.
-function renderEngineActivation() {
-  const panel = document.getElementById("engineActivation");
-  if (!panel) return;
-  const target = inspectedEngineTarget();
-  const notice = document.getElementById("engineCloudNotice");
-  if (notice) notice.hidden = target.provider === "local";
-  const message = document.getElementById("engineActivationStatus");
-  const text = engineActivationMessage || engineReadinessHint();
-  if (message) message.textContent = text;
-  panel.hidden = target.provider === "local" && !text;
-}
-
-// An opened engine that is not usable yet is not in use either. Say so, and
-// what the next click needs, so an open drawer is not mistaken for a choice.
-function engineReadinessHint() {
-  const choice = document.getElementById("providerSelect")?.value;
-  if (!choice || choice === providerForSettings(currentSettings)) return "";
-  // With Qwen in use, the size picker already shows what the other size needs.
-  if (isQwenChoice(choice) && isQwenChoice(providerForSettings(currentSettings))) return "";
-  const entry = ENGINE_CARDS.find((card) => card.value === choice);
-  if (!entry) return "";
-  const status = engineStatus(entry);
-  if (status.tone === "ok" || status.key === "settings.permission.checking") return "";
-  const model = translate(`settings.engine.${camelKey(choice)}.name`);
-  return translate(entry.local ? "settings.engine.notReadyDownload" : "settings.engine.notReadyKey", { model });
-}
-
-// A model picked inside the active cloud engine's drawer applies at once, like
-// every other setting. For an inactive engine it stays a candidate until that
-// row is chosen. The last pick wins: one made while a save is still running is
-// queued and applied when that save ends.
-function handleModelChange() {
-  const target = inspectedEngineTarget();
-  // The engine in use, or the one a running save is switching to.
-  const activeProvider = target.provider !== "local"
-    && (target.provider === currentSettings.provider || target.provider === engineSwitchTarget?.provider);
-  if (activeProvider && engineSwitchPending) {
-    queuedModelChoice = target;
-    return;
-  }
-  if (activeProvider && target.model !== currentSettings.model) {
-    void activateEngine(target);
-    return;
-  }
-  renderEngineActivation();
-}
-
-// The model the active engine's drawer should show: the latest pick waiting to
-// be saved, then the pick being saved, then the model in use. Showing an older
-// model would swallow a click on it, since picking the selected choice is a
-// no-op.
-function activeModelChoice() {
-  const provider = currentSettings.provider;
-  if (queuedModelChoice?.provider === provider) return queuedModelChoice.model;
-  if (engineSwitchTarget?.provider === provider) return engineSwitchTarget.model;
-  return currentSettings.model;
-}
-
-// After a save, the open drawer of the engine in use shows what was actually
-// saved, including after a failure that left the engine unchanged.
-function syncActiveModelChoice() {
-  const select = document.getElementById("modelSelect");
-  const choice = document.getElementById("providerSelect")?.value;
-  if (!select || choice !== currentSettings.provider) return;
-  const model = activeModelChoice();
-  if (select.value === model) return;
-  setSelectValue(select, model, select.options[0]?.value || "");
-  renderSettingChoices();
-}
-
 async function activateEngine(target) {
   if (engineSwitchPending) return false;
-  const intent = { provider: target.provider, model: target.model };
   engineSwitchPending = true;
-  engineSwitchTarget = intent;
-  engineActivationMessage = "";
-  renderEngineActivation();
   try {
-    return await queueSettingsSave(intent);
+    return await queueSettingsSave({ provider: target.provider, model: target.model });
   } finally {
     engineSwitchPending = false;
-    engineSwitchTarget = null;
-    // Replay a pick queued during this save only while its engine is still the
-    // one in use; the pick carries its own target, whichever drawer is open.
-    const queued = queuedModelChoice;
-    queuedModelChoice = null;
-    const replay = queued && queued.provider === currentSettings.provider && queued.model !== currentSettings.model;
-    if (!replay) syncActiveModelChoice();
     renderEngineCards();
-    if (replay) void activateEngine(queued);
   }
+}
+
+function updatePolish(patch) {
+  return queueSettingsOperation(async () => {
+    const saved = await persistSettings(null, patch);
+    if (saved && "polishEnabled" in patch) void renderPolishStats();
+    return saved;
+  });
 }
 
 async function saveSettings() {
@@ -2925,6 +2778,17 @@ async function refreshSettingsSnapshot() {
   saveSettings.snapshotNeedsRefresh = false;
 }
 
+async function refreshPolishPause() {
+  // Reread after queued writes: a late event must not undo a repair.
+  try {
+    await queueSettingsOperation(refreshSettingsSnapshot);
+    renderEngineCards();
+    if (connection?.kind === "polish") renderConnection();
+  } catch (error) {
+    console.warn("Failed to refresh polish status:", error);
+  }
+}
+
 function runEngineChange(change) {
   // Enqueue the debounced edit before the external mutation, never after it.
   let flushed = null;
@@ -2944,13 +2808,12 @@ function runEngineChange(change) {
       return await change({ ...currentSettings });
     } finally {
       await refreshSettingsSnapshot();
-      engineActivationMessage = "";
       if (settingsInitialized) renderEngineCards();
     }
   });
 }
 
-async function persistSettings(intent = null) {
+async function persistSettings(intent = null, polish = {}) {
   try {
     await initializeDependencies();
     if (saveSettings.snapshotNeedsRefresh) await refreshSettingsSnapshot();
@@ -2967,8 +2830,6 @@ async function persistSettings(intent = null) {
     }
     const themeSelect = document.getElementById("themeSelect");
     const settings = {
-      apiKeyOpenRouter: document.getElementById("apiKeyOpenRouter")?.value || "",
-      apiKeyOpenAI: document.getElementById("apiKeyOpenAI")?.value || "",
       shortcut: currentSettings.shortcut || "Ctrl+Shift",
       language: document.getElementById("languageSelect")?.value || "auto",
       uiLanguage: document.getElementById("uiLanguageSelect")?.value || "auto",
@@ -2981,14 +2842,10 @@ async function persistSettings(intent = null) {
         ?? currentSettings.mergeSpelledLetters !== false,
       removeFillerWords: document.getElementById("removeFillerWordsCheck")?.checked
         ?? currentSettings.removeFillerWords !== false,
-      polishEnabled: document.getElementById("polishCheck")?.checked
-        ?? currentSettings.polishEnabled === true,
-      polishMode: document.getElementById("polishModeChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishMode
-        ?? currentSettings.polishMode ?? "typealoud",
-      polishStyle: document.getElementById("polishStyleChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishStyle
-        ?? currentSettings.polishStyle ?? "standard",
-      polishModel: document.getElementById("polishModelChoices")?.querySelector('[aria-pressed="true"]')?.dataset.polishModel
-        ?? currentSettings.polishModel ?? "luna",
+      polishEnabled: polish.polishEnabled ?? currentSettings.polishEnabled === true,
+      polishMode: polish.polishMode ?? currentSettings.polishMode ?? "typealoud",
+      polishStyle: polish.polishStyle ?? currentSettings.polishStyle ?? "standard",
+      polishModel: currentSettings.polishModel ?? "luna",
       usageStats: document.getElementById("usageStatsCheck")?.checked
         ?? currentSettings.usageStats !== false,
       provider: target.provider,
@@ -3001,19 +2858,18 @@ async function persistSettings(intent = null) {
     const saved = await ipc.invoke("save-settings", settings);
     if (saved === false) throw new Error(translate("settings.saveError"));
     currentSettings = { ...currentSettings, ...settings };
-    toggleProviderFields(document.getElementById("providerSelect")?.value || providerForSettings(currentSettings));
-    renderPolishFields();
-    if (intent) {
-      engineActivationMessage = "";
+    if (!settings.polishEnabled || polish.polishMode) currentSettings.polishPaused = false;
+    if (intent && target.provider === "local" && isQwenChoice(providerForSettings(target))) {
+      currentSettings.qwenModel = target.model;
     }
+    toggleProviderFields(document.getElementById("providerSelect")?.value || providerForSettings(currentSettings));
     showSaveStatus("ok", translate("settings.saved"));
     renderEngineCards();
     return true;
   } catch (error) {
     console.error("Failed to save settings:", error);
-    if (intent) engineActivationMessage = `${translate("settings.engine.switchFailed")} ${error.message || error}`;
     showSaveStatus("error", translate("settings.saveError"));
-    renderEngineActivation();
+    renderEngineCards();
     return false;
   }
 }
@@ -3038,9 +2894,30 @@ async function initializeSettingsPage() {
   document.documentElement.setAttribute("data-settings-bootstrap-complete", "1");
 }
 
-async function showSettings(target = null) {
+// Tray commands can arrive while a modal is open or a prior load is still
+// reading the settings. Never reload its backing selects under a live draft.
+function showSettings(target = null) {
+  const pending = (showSettings.pending || Promise.resolve()).then(() => presentSettings(target));
+  showSettings.pending = pending;
+  return pending;
+}
+
+async function presentSettings(target) {
   const wasInitialized = settingsInitialized;
   try {
+    if (connection) {
+      if (!target) return;
+      if (connection.kind === "transcription" && !connection.busy && !byId("connectionInput").value &&
+          target.startsWith("engine:")) {
+        pendingSettingsTarget = null;
+        selectService(target.slice("engine:".length));
+      } else {
+        // Keep typed credentials and in-flight verifications intact. Only
+        // the latest navigation request matters when this dialog closes.
+        pendingSettingsTarget = target;
+      }
+      return;
+    }
     await initializeSettingsPage();
     if (wasInitialized) {
       await saveSettings.pending;
@@ -3050,17 +2927,13 @@ async function showSettings(target = null) {
     if (typeof target === "string" && target.startsWith("engine:")) {
       activateSettingsTab("dictation");
       const choice = target.slice("engine:".length);
-      inspectEngine(choice);
-      // Home sends a cloud engine without a key here; the key is what is missing.
-      if (choice in KEY_INPUT_IDS && !storedKey(choice)) revealKeyEditor(choice);
+      openConnection("transcription", choice);
       return;
     }
 
-    if (target === "engines-more") {
+    if (target === "engines-more" || target === "engines") {
       activateSettingsTab("dictation");
-      engineMoreExpanded = true;
-      renderEngineCards();
-      document.getElementById("engineMoreToggle")?.scrollIntoView({ block: "center" });
+      openConnection("transcription");
       return;
     }
 
@@ -3084,10 +2957,12 @@ async function showSettings(target = null) {
 
 window.TypeAloudSettings = {
   show: showSettings,
-  inspectEngine,
   runEngineChange,
+  verifyHomeKey,
+  hasUsableKey: (provider, keys) => !keyProblem(provider, String(keys?.[KEY_INPUT_IDS[provider]] || "").trim()),
   save: saveSettings,
-  refreshPolish: () => {
+  refreshPolish: (enabled) => {
+    if (typeof enabled === "boolean") currentSettings.polishEnabled = enabled;
     renderPolishFields();
     void renderPolishStats();
   },

@@ -556,6 +556,7 @@ pub fn finish_qwen_worker_session(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiKeys {
+  pub verified_keys: settings::VerifiedKeys,
   pub api_key: String,
   // Same names as AppConfig's fields; camelCase alone would give
   // "apiKeyOpenrouter", which the pages never read.
@@ -575,6 +576,7 @@ pub fn get_api_keys(window: tauri::WebviewWindow) -> Result<ApiKeys, String> {
   }
   let config = settings::read_config().map_err(stringify_error)?;
   Ok(ApiKeys {
+    verified_keys: config.verified_keys,
     api_key: config.api_key,
     api_key_openrouter: config.api_key_openrouter,
     api_key_openai: config.api_key_openai,
@@ -624,7 +626,12 @@ pub fn save_settings(
     // its empty fields back over them.
     config.api_key_openrouter = existing.api_key_openrouter.clone();
     config.api_key_openai = existing.api_key_openai.clone();
+    config.verified_keys = existing.verified_keys;
     config.polish_mode = settings::normalize_polish_mode(&config.polish_mode).into();
+    config.polish_paused = existing.polish_paused && config.polish_enabled
+      && config.polish_mode == settings::effective_polish_mode(
+        &existing.polish_mode, &existing.api_key_openai, &existing.api_key_openrouter,
+      );
     config.polish_style = settings::normalize_polish_style(&config.polish_style).into();
     config.polish_model = settings::normalize_polish_model(&config.polish_model).into();
     // Not a form field; made by the first relay request.
@@ -761,6 +768,7 @@ pub fn set_polish_enabled(enabled: bool) -> Result<bool, String> {
   log::info!("command:set_polish_enabled enabled={enabled}");
   settings::mutate_config(|config| {
     config.polish_enabled = enabled;
+    config.polish_paused = false;
     Ok(())
   })
   .map_err(stringify_error)?;
@@ -794,11 +802,9 @@ pub fn save_onboarding_api_key(
   }
 
   let config = settings::mutate_config(|config| {
-    match provider.as_str() {
-      "openrouter" => config.api_key_openrouter = key,
-      "openai" => config.api_key_openai = key,
-      other => anyhow::bail!("Unknown provider: {other}"),
-    }
+    let (stored, verified) = provider_key(config, &provider)?;
+    *stored = key;
+    *verified = false;
     switch_provider(config, &provider);
     // Re-derive even when the provider didn't change: the key for the already
     // selected provider may have just been (re)entered.
@@ -810,26 +816,109 @@ pub fn save_onboarding_api_key(
   Ok(true)
 }
 
-// Settings' key editors: store (or, with an empty key, delete) one provider's
-// key without touching the selected engine or any other setting.
+// Only an explicit feature confirmation can change a route. The manager
+// passes no usage; a saved key can be reused without sending it back over IPC.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum KeyUse {
+  Transcription { model: String },
+  Polish { model: String },
+  Remove { fallback: Option<String> },
+}
+
+// Never verify the legacy api_key mirror, which may belong to another service.
+fn provider_key<'a>(config: &'a mut AppConfig, provider: &str) -> Result<(&'a mut String, &'a mut bool)> {
+  match provider {
+    "openrouter" => Ok((&mut config.api_key_openrouter, &mut config.verified_keys.openrouter)),
+    "openai" => Ok((&mut config.api_key_openai, &mut config.verified_keys.openai)),
+    _ => anyhow::bail!("Unknown provider"),
+  }
+}
+
+fn edit_key(config: &mut AppConfig, provider: &str, key: Option<&str>, usage: Option<KeyUse>) -> Result<()> {
+  let (stored, verified) = match provider {
+    "openrouter" => (&config.api_key_openrouter, config.verified_keys.openrouter),
+    "openai" => (&config.api_key_openai, config.verified_keys.openai),
+    _ => anyhow::bail!("Unknown provider"),
+  };
+  anyhow::ensure!(key.is_some() || verified, "Saved key requires verification");
+  let value = key.unwrap_or(stored).trim().to_owned();
+  let mirrored = config.api_key == *stored;
+  let removing = value.is_empty();
+  // Freeze a packaged build's effective legacy route before changing keys.
+  // Otherwise adding an OpenAI key could redirect existing OpenRouter polish.
+  let polish = settings::effective_polish_mode(
+    &config.polish_mode, &config.api_key_openai, &config.api_key_openrouter,
+  );
+  match usage {
+    Some(KeyUse::Transcription { model }) => {
+      let valid = match provider {
+        "openrouter" => settings::OPENROUTER_MODELS.contains(&model.as_str()),
+        _ => model == settings::OPENAI_MODEL,
+      };
+      anyhow::ensure!(!removing && valid, "Missing key or invalid transcription model");
+      config.provider = provider.into();
+      config.model = model;
+    }
+    Some(KeyUse::Polish { model }) => {
+      anyhow::ensure!(!removing && matches!(model.as_str(), "luna" | "terra"), "Missing key or invalid polish model");
+      config.polish_enabled = true;
+      config.polish_paused = false;
+      config.polish_mode = provider.into();
+      config.polish_model = model;
+    }
+    Some(KeyUse::Remove { fallback }) => {
+      anyhow::ensure!(key == Some(""), "Expected an explicit key removal");
+      if let Some(model) = fallback {
+        anyhow::ensure!(config.provider == provider
+          && matches!(model.as_str(), crate::local_asr::QWEN_MODEL_ID | crate::local_asr::QWEN_LARGE_MODEL_ID)
+          && crate::local_asr::assets_ready_for(&model), "Local fallback unavailable");
+        config.provider = "local".into();
+        config.model = model;
+      }
+    }
+    None => anyhow::ensure!(key.is_some() && !removing, "Missing key"),
+  }
+  if config.polish_enabled && !matches!(config.polish_mode.as_str(), "openai" | "openrouter") {
+    config.polish_mode = polish.into();
+  }
+  if key.is_some() && config.polish_mode == provider {
+    config.polish_paused = false;
+    if removing {
+      config.polish_enabled = false;
+    }
+  }
+  // Drop the legacy mirror too: selected_api_key falls back to it for OpenAI.
+  if mirrored || config.provider == provider {
+    config.api_key.clear();
+  }
+  // Both Settings editors check a replacement before submitting it.
+  let (stored, verified) = provider_key(config, provider)?;
+  *stored = value;
+  *verified = !removing;
+  if config.provider != "local" {
+    config.api_key = settings::selected_api_key(config);
+  }
+  Ok(())
+}
+
 #[tauri::command]
-pub fn set_api_key(app: AppHandle, provider: String, api_key: String) -> Result<bool, String> {
-  log::info!("command:set_api_key provider={provider} empty={}", api_key.trim().is_empty());
-  let key = api_key.trim().to_string();
-  let config = settings::mutate_config(|config| {
-    match provider.as_str() {
-      settings::OPENROUTER_PROVIDER => config.api_key_openrouter = key,
-      "openai" => config.api_key_openai = key,
-      other => anyhow::bail!("Unknown provider: {other}"),
-    }
-    if config.provider != crate::local_asr::LOCAL_PROVIDER {
-      config.api_key = settings::selected_api_key(config);
-    }
-    Ok(())
-  })
-  .map_err(stringify_error)?;
-  broadcast_settings_updates(&app, &config).map_err(stringify_error)?;
-  Ok(true)
+pub fn set_api_key(
+  app: AppHandle, window: tauri::WebviewWindow, provider: String, api_key: Option<String>, usage: Option<KeyUse>,
+) -> Result<SettingsPayload, String> {
+  if window.label() != "main" {
+    return Err("Only the main window can edit keys".into());
+  }
+  let sync = matches!(usage, Some(KeyUse::Transcription { .. } | KeyUse::Remove { fallback: Some(_) }));
+  let config = settings::mutate_config(|config| edit_key(config, &provider, api_key.as_deref(), usage))
+    .map_err(stringify_error)?;
+  // The write has already committed. Return the new snapshot even if a
+  // window closed before it could receive the notification.
+  if let Err(error) = broadcast_settings_updates(&app, &config) {
+    log::warn!("Could not broadcast key settings: {error}");
+  }
+  if sync { sync_local_runtime(&app, &config); }
+  Ok(SettingsPayload::from_config(&config))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -866,12 +955,32 @@ fn openrouter_balance(body: &Value) -> Option<f64> {
   Some(bought - used)
 }
 
-// Asks the provider whether a key works, through read-only endpoints that run
-// no model and cost nothing. The key is passed in rather than read from the
-// config so Settings can check it before saving.
+fn record_key_check(config: &mut AppConfig, provider: &str, checked: &str, status: KeyStatus) -> Result<()> {
+  let (stored, verified) = provider_key(config, provider)?;
+  anyhow::ensure!(stored.trim() == checked, "Key changed during verification");
+  if status != KeyStatus::Unreachable {
+    *verified = status == KeyStatus::Valid;
+  }
+  Ok(())
+}
+
+// A null key checks the stored credential without round-tripping it. A draft
+// is tested in isolation and never changes the verification of the old key.
 #[tauri::command]
-pub async fn check_api_key(provider: String, api_key: String) -> Result<KeyCheck, String> {
-  let key = api_key.trim().to_string();
+pub async fn check_api_key(
+  window: tauri::WebviewWindow, provider: String, api_key: Option<String>,
+) -> Result<KeyCheck, String> {
+  if window.label() != "main" {
+    return Err("Only the main window can check keys".into());
+  }
+  let stored = api_key.is_none();
+  let key = match api_key {
+    Some(draft) => draft.trim().to_owned(),
+    None => {
+      let mut config = settings::read_config().map_err(stringify_error)?;
+      provider_key(&mut config, &provider).map_err(stringify_error)?.0.trim().to_owned()
+    }
+  };
   if key.is_empty() {
     return Err("API key is empty".into());
   }
@@ -903,6 +1012,10 @@ pub async fn check_api_key(provider: String, api_key: String) -> Result<KeyCheck
         }
       }
     }
+  }
+  if stored && status != KeyStatus::Unreachable {
+    settings::mutate_config(|config| record_key_check(config, &provider, &key, status))
+      .map_err(stringify_error)?;
   }
   Ok(KeyCheck { status, balance })
 }
@@ -1219,6 +1332,17 @@ pub async fn preconnect_polish(state: State<'_, AppState>, session_provider: Str
   Ok(())
 }
 
+// A late refusal must not pause a different key, service or model selected
+// while this request was in flight.
+fn pause_rejected_polish(config: &mut AppConfig, attempted: &AppConfig) -> bool {
+  let Some(attempt) = crate::polish::active_route(attempted) else { return false };
+  if crate::polish::active_route(config) != Some(attempt) || config.polish_model != attempted.polish_model {
+    return false;
+  }
+  config.polish_paused = true;
+  true
+}
+
 // AI polish of a finished, formatted transcript (polish.rs). Returns the text
 // to insert and, when polish changed it, the text it replaced, which History
 // keeps so the user can switch back. Never fails: every problem falls back to
@@ -1233,10 +1357,7 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
     Ok(config) => config,
     Err(_) => return (text, None),
   };
-  if !config.polish_enabled {
-    return (text, None);
-  }
-  let Some((route, api_key)) = crate::polish::route(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter) else {
+  let Some((route, api_key)) = crate::polish::active_route(&config) else {
     return (text, None);
   };
   let chars = text.chars().count();
@@ -1274,7 +1395,16 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
       // A bad key fails every dictation the same way; tell Settings so the
       // user is not left believing polish works.
       if let Some(rejected) = error.downcast_ref::<crate::polish::KeyRejected>() {
-        let _ = app.emit("polish-key-rejected", rejected.0.label());
+        let mut paused = false;
+        let result = settings::mutate_config(|latest| {
+          paused = pause_rejected_polish(latest, &config);
+          Ok(())
+        });
+        if let Err(err) = result {
+          log::warn!("Could not save polish pause: {err}");
+        } else if paused {
+          let _ = app.emit("polish-key-rejected", rejected.0.label());
+        }
       }
       log::warn!(
         "polish: failed route={} model={} style={} chars={chars} ms={} error={error:#}",
@@ -3253,6 +3383,7 @@ mod tests {
   #[test]
   fn api_keys_use_the_field_names_the_pages_read() {
     let keys = super::ApiKeys {
+      verified_keys: settings::VerifiedKeys::default(),
       api_key: "a".into(),
       api_key_openrouter: "b".into(),
       api_key_openai: "c".into(),
@@ -3576,6 +3707,134 @@ mod tests {
     assert!(!frontend_owns_hang_recovery(&refused, "local"));
     assert!(!frontend_owns_hang_recovery(&refused, "openrouter"));
     assert!(!frontend_owns_hang_recovery(&timeout, ""));
+  }
+
+  #[test]
+  fn unverified_saved_keys_cannot_activate_and_late_checks_cannot_certify_replacements() {
+    let mut c = AppConfig::default();
+    c.provider = "local".into();
+    c.api_key_openai = "onboarding".into();
+    let usage = || Some(KeyUse::Transcription { model: settings::OPENAI_MODEL.into() });
+    assert!(edit_key(&mut c, "openai", None, usage()).is_err());
+    assert_eq!(c.provider, "local");
+    assert!(!c.verified_keys.openai);
+    record_key_check(&mut c, "openai", "onboarding", KeyStatus::Valid).unwrap();
+    assert!(c.verified_keys.openai);
+    assert!(!c.verified_keys.openrouter);
+    edit_key(&mut c, "openai", None, usage()).unwrap();
+    assert_eq!(c.provider, "openai");
+    let (stored, verified) = provider_key(&mut c, "openai").unwrap();
+    *stored = "replacement".into();
+    *verified = false;
+    assert!(record_key_check(&mut c, "openai", "onboarding", KeyStatus::Valid).is_err());
+    assert!(!c.verified_keys.openai);
+    record_key_check(&mut c, "openai", "replacement", KeyStatus::Valid).unwrap();
+    record_key_check(&mut c, "openai", "replacement", KeyStatus::Unreachable).unwrap();
+    assert!(c.verified_keys.openai);
+    record_key_check(&mut c, "openai", "replacement", KeyStatus::Invalid).unwrap();
+    assert!(!c.verified_keys.openai);
+  }
+
+  #[test]
+  fn polish_refusal_stops_requests_and_preconnect_but_not_shared_transcription() {
+    let mut c = AppConfig::default();
+    let polish = || Some(KeyUse::Polish { model: "luna".into() });
+    edit_key(&mut c, "openai", Some("shared"), polish()).unwrap();
+    let attempted = c.clone();
+    assert!(crate::polish::active_route(&c).is_some());
+    assert!(pause_rejected_polish(&mut c, &attempted));
+    assert!(c.polish_enabled);
+    assert!(c.verified_keys.openai);
+    assert!(crate::polish::active_route(&c).is_none());
+    assert!(crate::polish::preconnect_route(&c, "local").is_none());
+    edit_key(&mut c, "openai", None, Some(KeyUse::Transcription { model: settings::OPENAI_MODEL.into() })).unwrap();
+    assert!(c.polish_paused);
+    assert_eq!(settings::selected_api_key(&c), "shared");
+    let snapshot = SettingsPayload::from_config_with(&c, false);
+    assert!(snapshot.engine_ready && snapshot.polish_paused);
+    edit_key(&mut c, "openai", None, polish()).unwrap();
+    assert!(!c.polish_paused);
+    assert!(crate::polish::active_route(&c).is_some());
+  }
+
+  #[test]
+  fn late_polish_refusal_does_not_pause_a_replaced_key_or_new_model() {
+    let mut c = AppConfig::default();
+    edit_key(&mut c, "openai", Some("old"), Some(KeyUse::Polish { model: "luna".into() })).unwrap();
+    let attempted = c.clone();
+    edit_key(&mut c, "openai", None, Some(KeyUse::Polish { model: "terra".into() })).unwrap();
+    assert!(!pause_rejected_polish(&mut c, &attempted));
+    let attempted = c.clone();
+    edit_key(&mut c, "openai", Some("replacement"), None).unwrap();
+    assert!(!pause_rejected_polish(&mut c, &attempted));
+    assert!(!c.polish_paused);
+  }
+
+  #[test]
+  fn key_use_is_explicit_and_independent() {
+    let mut c = AppConfig::default();
+    c.provider = "local".into();
+    c.model = crate::local_asr::QWEN_MODEL_ID.into();
+    edit_key(&mut c, "openrouter", Some("router"), None).unwrap();
+    assert!(!c.polish_enabled);
+    assert_eq!(c.provider, "local");
+    edit_key(&mut c, "openrouter", None, Some(KeyUse::Polish { model: "terra".into() })).unwrap();
+    assert_eq!(c.provider, "local");
+    assert!(c.polish_enabled);
+    assert_eq!(c.polish_mode, "openrouter");
+    assert_eq!(c.polish_model, "terra");
+    edit_key(&mut c, "openai", Some("direct"), Some(KeyUse::Transcription { model: settings::OPENAI_MODEL.into() })).unwrap();
+    assert_eq!(c.provider, "openai");
+    assert_eq!(c.api_key, "direct");
+    assert_eq!(c.polish_mode, "openrouter");
+    edit_key(&mut c, "openai", Some(""), Some(KeyUse::Remove { fallback: None })).unwrap();
+    assert!(settings::selected_api_key(&c).is_empty());
+    assert!(c.polish_enabled);
+    assert!(edit_key(&mut c, "openai", None, Some(KeyUse::Polish { model: "luna".into() })).is_err());
+    assert!(edit_key(&mut c, "openrouter", None, Some(KeyUse::Transcription { model: settings::OPENAI_MODEL.into() })).is_err());
+  }
+
+  #[test]
+  fn deleting_shared_key_disables_polish_without_rerouting() {
+    let mut c = AppConfig::default();
+    edit_key(&mut c, "openai", Some("direct"), Some(KeyUse::Transcription { model: settings::OPENAI_MODEL.into() })).unwrap();
+    edit_key(&mut c, "openai", None, Some(KeyUse::Polish { model: "luna".into() })).unwrap();
+    edit_key(&mut c, "openrouter", Some("router"), None).unwrap();
+    edit_key(&mut c, "openai", Some(""), Some(KeyUse::Remove { fallback: None })).unwrap();
+    assert!(!c.polish_enabled);
+    assert_eq!(c.provider, "openai");
+    assert_eq!(c.api_key_openrouter, "router");
+    assert!(c.api_key.is_empty());
+  }
+
+  #[test]
+  fn key_removal_is_explicit_and_clears_the_legacy_mirror_while_local() {
+    let mut c = AppConfig::default();
+    c.provider = "local".into();
+    c.api_key_openai = "direct".into();
+    c.api_key = c.api_key_openai.clone();
+    c.polish_mode = "own".into();
+    c.polish_enabled = true;
+    assert!(edit_key(&mut c, "openai", Some(""), None).is_err());
+    assert_eq!(c.api_key_openai, "direct");
+    let usage = serde_json::from_str(r#"{"kind":"remove","fallback":null}"#).unwrap();
+    edit_key(&mut c, "openai", Some(""), Some(usage)).unwrap();
+    assert!(!c.polish_enabled);
+    assert_eq!(c.provider, "local");
+    assert!(c.api_key.is_empty());
+    assert!(c.api_key_openai.is_empty());
+    assert!(!c.verified_keys.openai);
+  }
+
+  #[test]
+  fn invalid_local_fallback_cannot_remove_the_active_key() {
+    let mut c = AppConfig::default();
+    c.provider = "openrouter".into();
+    c.api_key_openrouter = "router".into();
+    let usage = KeyUse::Remove { fallback: Some("unsupported".into()) };
+    assert!(edit_key(&mut c, "openrouter", Some(""), Some(usage)).is_err());
+    assert_eq!(c.provider, "openrouter");
+    assert_eq!(settings::selected_api_key(&c), "router");
   }
 
   // --- Engine switch: model reset + config preservation ---

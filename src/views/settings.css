@@ -119,47 +119,6 @@
   display: none;
 }
 
-/* How AI polish runs: TypeAloud's relay or one of the user's own keys. */
-#settings-page .polish-mode-choices {
-  margin-top: 10px;
-  width: 480px;
-}
-
-#settings-page .polish-mode-choices.hidden {
-  display: none;
-}
-
-#settings-page .polish-sub-group {
-  margin-top: 12px;
-}
-
-#settings-page .polish-sub-group.hidden {
-  display: none;
-}
-
-#settings-page .polish-sub-label {
-  margin-bottom: 6px;
-  color: var(--text-soft);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-#settings-page .polish-sub-choices {
-  width: 480px;
-}
-
-#polishSettingItem .link-btn {
-  display: block;
-  margin-top: 4px;
-  padding: 2px 0;
-  font-size: 12.5px;
-  text-align: left;
-}
-
-#polishSettingItem .link-btn.hidden {
-  display: none;
-}
-
 #settings-page .input:disabled {
   opacity: 0.5;
   cursor: default;
@@ -616,11 +575,6 @@
   font-size: 12.5px;
 }
 
-/* --- Engine cards ---------------------------------------------------------
-   Replaces the provider dropdown. A dropdown could not show what a bare label
-   hides: where the audio goes, what it costs, and whether the choice is even
-   usable yet (key missing, model not downloaded). The <select> stays in the
-   DOM as the value holder and the keyboard path. */
 #settings-page .setting-item-stacked {
   display: block;
 }
@@ -654,228 +608,6 @@
   padding-block: 3px;
 }
 
-/* The select is the accessible fallback, not the visible control. Off-screen
-   rather than display:none so it keeps taking focus and announcing changes. */
-#settings-page .setting-control-fallback {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.engine-cards {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--list-edge);
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-/* Hairlines between rows are drawn on the rows, not by letting the list's
-   background show through a gap: rows are translucent on the dark theme, so
-   that background tinted every row and stacked into a grey fog. */
-.engine-cards > * + * {
-  border-top: 1px solid var(--panel-border);
-}
-
-.engine-card-row {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 11px 15px;
-  border: none;
-  background: var(--list-row-bg);
-  color: var(--app-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.engine-card-row:hover {
-  background: var(--nav-item-hover-bg);
-}
-
-.engine-card-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.engine-card-row.active {
-  background: var(--accent-soft-bg);
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.engine-card-row.experimental {
-  padding-top: 9px;
-  padding-bottom: 9px;
-}
-
-/* Experimental engines recede until chosen; the one in use reads at full
-   strength, or it looks disabled. */
-.engine-card-row.experimental:not(.active) {
-  opacity: 0.75;
-}
-
-/* The row's main control: clicking it switches to a usable engine (see
-   chooseSettingsEngine). The chevron beside it only opens details. */
-.engine-choice {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-/* Marks the engine in use. The 32px box keeps the row's title where the
-   drawer alignment expects it. */
-.engine-check {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
-  color: var(--text-soft);
-}
-.engine-check::before {
-  content: "";
-  position: absolute;
-  box-sizing: border-box;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--panel-border-strong);
-  border-radius: 50%;
-  background: var(--panel-bg);
-}
-.engine-check .material-icons { position: relative; font-size: 14px; opacity: 0; }
-.engine-choice[aria-pressed="true"] .engine-check { color: white; }
-.engine-choice[aria-pressed="true"] .engine-check::before { background: var(--accent); border-color: var(--accent); }
-.engine-choice[aria-pressed="true"] .engine-check .material-icons { opacity: 1; }
-.engine-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
-
-.engine-disclosure {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-soft);
-  cursor: pointer;
-}
-.engine-disclosure:hover { background: var(--icon-btn-hover-bg); color: var(--app-text); }
-.engine-disclosure:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-
-.engine-card-icon {
-  flex: none;
-  font-size: 20px;
-  color: var(--text-soft);
-}
-
-.engine-card-row.active .engine-card-icon {
-  color: var(--accent-text);
-}
-
-.engine-card-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.engine-card-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.engine-card-desc {
-  margin-top: 2px;
-  font-size: 12.5px;
-  line-height: 1.4;
-  color: var(--text-soft);
-}
-
-.engine-tag-ok,
-.engine-tag-muted {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 6px;
-  white-space: nowrap;
-}
-
-.engine-tag-ok {
-  background: var(--pill-ok-bg);
-  color: var(--pill-ok-text);
-}
-
-.engine-tag-muted {
-  background: var(--panel-bg-subtle);
-  color: var(--text-soft);
-}
-
-.engine-card-status {
-  flex: none;
-  font-size: 11.5px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  background: var(--panel-bg-subtle);
-  color: var(--text-soft);
-  white-space: nowrap;
-}
-
-.engine-status-ok {
-  background: var(--pill-ok-bg);
-  color: var(--pill-ok-text);
-}
-
-.engine-status-warn {
-  background: var(--pill-warn-bg);
-  color: var(--pill-warn-text);
-}
-
-/* "More engines": a row of the list, quieter than the engines themselves. */
-.engine-more-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 9px 15px;
-  border: 0;
-  background: var(--list-row-bg);
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-.engine-more-toggle:hover { background: var(--nav-item-hover-bg); color: var(--app-text); }
-.engine-more-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.engine-more-toggle .material-icons { font-size: 18px; transition: transform 0.15s; }
-.engine-more-toggle[aria-expanded="true"] .material-icons { transform: rotate(90deg); }
-.engine-more-label { font-weight: 600; }
-.engine-more-names { color: var(--text-soft); font-size: 12px; }
-
-/* Qwen's two sizes, side by side inside the Qwen drawer. */
 .qwen-size-picker { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
 .qwen-size-label { font-size: 12px; color: var(--text-soft); }
 .qwen-size-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -929,10 +661,6 @@
 @media (max-width: 560px) {
   .qwen-size-options { grid-template-columns: 1fr; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .engine-more-toggle .material-icons { transition: none; }
-}
-
 .setting-summary {
   padding: 14px 20px;
   cursor: pointer;
@@ -953,32 +681,6 @@
   font-size: 13px;
   color: var(--text-soft);
   border-bottom: 1px solid var(--panel-border);
-}
-
-.engine-drawer {
-  background: var(--list-drawer-bg);
-  border-left: 3px solid var(--panel-border);
-  border-bottom: 1px solid var(--panel-border);
-}
-
-.engine-drawer:last-child { border-bottom: none; }
-
-.engine-drawer[hidden] { display: none; }
-
-#settings-page .engine-drawer .setting-group {
-  margin: 0;
-  border: none;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-}
-
-.engine-drawer #engineAdvanced > summary { display: none; }
-
-#settings-page .engine-drawer .setting-item {
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 12px 16px;
 }
 
 #settings-page select[hidden] { display: none; }
@@ -1028,38 +730,16 @@
 .theme-swatch-auto { background: linear-gradient(90deg,#f0ece5 50%,#1a2220 50%); }
 .theme-choices .setting-choice[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
 .theme-choices .setting-choice[aria-pressed="true"] .theme-swatch { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* Drawer content starts where the row's title does, so an engine's settings
-   read as belonging to it: row padding 15 + check 32 + gap 13 + icon 20 +
-   gap 13 = 93px, less the drawer's 3px left border. */
-.engine-drawer { padding: 2px 16px 12px 90px; }
-#settings-page .engine-drawer .setting-item {
-  margin-top: 8px;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  min-height: 0;
-}
-#settings-page .engine-drawer .setting-info { flex: 0 0 auto; }
-#settings-page .engine-drawer .setting-control { flex: 1; min-width: 0; }
 #modelSelectChoices { width: 100%; }
 @media (max-width: 760px) {
   .theme-choices { gap: 8px; }
   .theme-choices .setting-choice { width: 72px; }
-  .engine-drawer { padding-left: 12px; padding-right: 12px; }
 }
 
 #uiLanguageSelectChoices { width: max-content; }
 #uiLanguageSelectChoices .setting-choice { white-space: nowrap; }
 .theme-choices { align-items: flex-start; }
 
-#settings-page .engine-drawer #engineAdvanced {
-  background: transparent;
-  padding: 0;
-  overflow: visible;
-}
-#settings-page .engine-drawer .setting-info { flex: 1 1 180px; min-width: 0; }
-#settings-page .engine-drawer .setting-control { flex: 2 1 240px; min-width: 0; }
-#settings-page .engine-drawer select { max-width: 100%; }
 .model-info { width: 100%; }
 .model-summary { padding: 4px 0; }
 .model-name { font-weight: 600; }
@@ -1069,36 +749,163 @@
 .model-recommended { margin-left: 6px; font-size: 11px; color: var(--pill-ok-text); background: var(--pill-ok-bg); border-radius: 4px; padding: 2px 5px; }
 .model-choice { text-align: left; min-width: 180px; }
 
-.engine-activation {
+.flow-heading, .flow-actions, .flow-saved, #manageKeys, .flow-privacy {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  gap: 10px;
+}
+.flow-heading, .flow-saved { justify-content: space-between; }
+.flow-heading { margin: 20px 2px 12px; }
+.flow-heading h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.flow-card p, .flow-example p, #connectionDialog p { margin: 0; }
+#manageKeys, .flow-privacy { gap: 7px; }
+#settings-page .flow-card .setting-item {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 24px;
+}
+.flow-card .btn, .flow-card .link-btn, .flow-saved button { flex-shrink: 0; }
+#settings-page .flow-card .setting-description { color: var(--text-muted); font-size: 14px; }
+.flow-icon.material-icons {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  color: var(--accent-text);
+  background: var(--accent-soft-bg);
+  border-radius: 12px;
+  font-size: 23px;
+}
+.flow-badge {
+  display: inline-block;
+  margin-left: 9px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pill-ok-text);
+  background: var(--pill-ok-bg);
+  vertical-align: 1px;
+}
+.flow-badge.warn { background: var(--pill-warn-bg); color: var(--pill-warn-text); }
+.flow-badge.inactive { background: var(--button-secondary-bg); color: var(--text-muted); }
+#settings-page .flow-card #polishStyleGroup {
+  flex-wrap: wrap;
+  padding-block: 12px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+#polishStyleChoices .setting-choice { white-space: nowrap; }
+.flow-privacy {
+  margin: 0 3px 20px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+.flow-privacy .material-icons { font-size: 16px; color: var(--accent-text); }
+#settings-page .flow-example { background: var(--panel-bg-subtle); padding: 16px 24px; }
+.flow-example h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+.flow-example div {
+  display: grid;
+  grid-template-columns: 70px 1fr;
   gap: 8px;
-  padding: 10px 0 0;
+  align-items: baseline;
+  line-height: 1.6;
+  font-size: 14px;
 }
-.engine-activation .setting-note { flex-basis: 100%; margin: 0; }
-#engineActivationStatus { font-size: 13px; }
-
-.engine-card-chevron {
-  flex: 0 0 auto;
-  color: var(--text-soft);
-  transition: transform 0.15s ease;
+.flow-example div + div { margin-top: 6px; }
+.flow-example span { color: var(--text-soft); font-size: 13px; }
+#flowResult { color: var(--accent-text); font-weight: 550; }
+#connectionDialog {
+  box-sizing: border-box;
+  margin: auto;
+  color: var(--app-text);
+  background: var(--app-bg);
+  border: 1px solid var(--panel-border-strong);
+  border-radius: 18px;
+  box-shadow: var(--card-shadow);
+  width: min(600px, 94vw);
+  max-height: 92vh;
+  padding: 0 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 14px;
 }
-
-.engine-disclosure[aria-expanded="true"] .engine-card-chevron {
-  transform: rotate(180deg);
+#connectionDialog::backdrop { background: rgba(15, 28, 26, .38); backdrop-filter: blur(4px); }
+#connectionDialog .flow-heading { margin: 20px 0 16px; }
+#connectionTitle { font-size: 20px; outline: none; }
+#closeConnection { font-size: 20px; }
+#connectionContent p, .flow-services small {
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.6;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .engine-card-chevron { transition: none; }
+#connectionContent .segmented-choices { background: var(--button-secondary-bg); }
+#connectionDialog #cloudChoices > *, #connectionDialog #localChoices > *, #polishModelGroup { margin-top: 16px; }
+#connectionDialog #cloudChoices > :first-child { margin-top: 0; }
+#connectionDialog #savedUsage { margin-top: 4px; }
+#connectionImpact:empty { display: none; }
+#connectionDialog .setting-item { flex-wrap: wrap; gap: 10px; padding: 14px 16px; }
+#connectionDialog .setting-info { flex: 1 1 155px; }
+#connectionDialog .setting-control { flex: 2 1 220px; min-width: 0; text-align: left; }
+#connectionDialog select { max-width: 100%; }
+#settings-page #connectionDialog #engineAdvanced { background: transparent; margin-bottom: 0; box-shadow: none; }
+#engineAdvanced > summary { font-size: 13px; padding: 12px 16px; }
+#connectionModels > summary { cursor: pointer; color: var(--accent-text); font-weight: 500; }
+#connectionDialog #modelItem { display: block; border: 0; padding: 12px 0 0; }
+#connectionDialog #modelItem .setting-info { display: none; }
+#connectionDialog .model-choice { min-width: min(200px, 100%); }
+#polishModelLabel { margin-bottom: 6px; }
+.flow-services { display: grid; gap: 10px; }
+.flow-services button {
+  text-align: left;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--app-text);
+  background: var(--panel-bg-subtle);
+  border: 1px solid var(--panel-border-strong);
+  padding: 13px 16px;
+  border-radius: 11px;
 }
-
-.engine-activation[hidden] { display: none; }
-
-/* Measured costs that would crowd the row; shown once its details are open. */
-.engine-drawer-detail {
-  margin: 10px 0 0;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--text-soft);
+.flow-services button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft-bg);
+}
+.flow-services button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.flow-services button:hover { border-color: var(--accent); }
+.flow-services small { display: block; font-weight: normal; margin-top: 3px; }
+.flow-saved { background: var(--accent-soft-bg); border-radius: 10px; padding: 14px 16px; }
+#connectionDialog .api-key-input { box-sizing: border-box; width: 100%; }
+#connectionDialog .key-editor-row .key-input-wrap { flex: 1 1 200px; min-width: 0; }
+#settings-page #connectionDialog .key-saved-text { flex: 1 1 210px; }
+#connectionDialog #apiKeysGroup { background: transparent; box-shadow: none; margin-bottom: 0; }
+#connectionDialog .api-key-row { padding-bottom: 10px; }
+#connectionDialog .api-key-label { font-size: 15px; }
+#connectionError:not(:empty) { font-size: 13px; color: var(--danger-text); margin-top: 12px; }
+.flow-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  justify-content: flex-end;
+  padding: 16px 0 20px;
+  margin-top: 18px;
+  border-top: 1px solid var(--panel-border);
+  background: var(--app-bg);
+}
+#applyConnection, #editPolish:not(.btn-secondary) {
+  color: var(--notification-text);
+  background: var(--accent);
+  padding: 10px 16px;
+  font-size: 13px;
+  font-weight: 550;
+}
+#applyConnection:hover, #editPolish:not(.btn-secondary):hover { filter: brightness(1.08); }
+@media (max-width: 760px) {
+  #settings-page .flow-card .setting-item { gap: 10px; padding: 16px 14px; }
+  .flow-icon.material-icons { display: none; }
+  .flow-example div { grid-template-columns: 54px 1fr; }
+  #polishStyleChoices { order: 1; width: 100%; }
 }

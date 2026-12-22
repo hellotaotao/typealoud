@@ -142,7 +142,7 @@
     "save-dictionary": [["text"]],
     "copy-to-clipboard": [["text"], ["shape"]],
     "save-onboarding-api-key": [["provider"], ["apiKey", "api_key"]],
-    "set-api-key": [["provider"], ["apiKey", "api_key"]],
+    "set-api-key": [["provider"], ["apiKey", "api_key"], ["usage"]],
     "check-api-key": [["provider"], ["apiKey", "api_key"]],
     "set-provider": [["provider"]],
     "set-usage-stats": [["enabled"]],
