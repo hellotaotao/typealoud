@@ -73,6 +73,27 @@ test("linux probe uses probe-native-capture instead of getUserMedia and maps out
   }
 });
 
+test("linux probe retries once for longer when a stream delivers no audio", async () => {
+  const cases = [
+    { samples: [0, 44100], expected: "ok", seconds: [1, 3], warns: 0 },
+    { samples: [0, 0], expected: "error", seconds: [1, 3], warns: 1 },
+    { samples: [44100], expected: "ok", seconds: [1], warns: 0 },
+  ];
+  for (const { samples, expected, seconds, warns: expectedWarns } of cases) {
+    const asked = [];
+    const { mic, ipc, warns } = micHarness(
+      async () => assert.fail("linux probe must not call getUserMedia"),
+      async (_cmd, value) => {
+        asked.push(value);
+        return `device=default in_rate=44100 in_samples=${samples[asked.length - 1]} out_samples=0`;
+      }
+    );
+    assert.equal(await mic.probe(ipc, "linux"), expected);
+    assert.deepEqual(asked, seconds);
+    assert.equal(warns.length, expectedWarns);
+  }
+});
+
 test("settings requestMicrophonePermission skips TypeAloudMicrophone.probe on macOS and probes on linux", async () => {
   let macProbes = 0;
   const macButton = { disabled: false };

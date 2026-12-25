@@ -58,6 +58,8 @@ let expandedEngineProvider = null;
 let pageEventsBound = false;
 let shortcutSyncBound = false;
 let shortcutPicker = null;
+let linuxInputSyncBound = false;
+let linuxTypingPanel = null;
 let themeSyncBound = false;
 let pendingAccessibilityRecheck = false;
 let accessibilityRecheckTimer = null;
@@ -2036,6 +2038,10 @@ function handleUiLanguageChange(event) {
   renderEngineCards();
   renderKeyEditors();
   shortcutPicker?.refresh();
+  if (currentSettings?.os === "linux") {
+    renderRecordShortcut();
+    renderLinuxTypingSetting();
+  }
   if (currentDiagnosticLog) {
     renderDiagnosticLog(currentDiagnosticLog);
   }
@@ -2354,6 +2360,24 @@ function setupShortcutSync() {
 
 function renderRecordShortcut() {
   const host = document.getElementById("shortcutPicker");
+  if (currentSettings?.os === "linux" && window.TypeAloudLinuxInput?.isWayland()) {
+    if (!host) return;
+    if (!renderRecordShortcut.linuxPanel) {
+      shortcutPicker = null;
+      renderRecordShortcut.linuxPanel = window.TypeAloudLinuxInput.createPanel({
+        ipc,
+        translate,
+        parts: ["hotkey"],
+      });
+      host.replaceChildren(renderRecordShortcut.linuxPanel.element);
+    }
+    renderRecordShortcut.linuxPanel.render();
+    return;
+  }
+  if (currentSettings?.os === "linux" && renderRecordShortcut.linuxPanel) {
+    renderRecordShortcut.linuxPanel = null;
+    host?.replaceChildren();
+  }
   const shortcuts = window.TypeAloudShortcuts;
   if (!host || !shortcuts || !currentSettings.shortcut) return;
   if (!shortcutPicker) {
@@ -2366,6 +2390,45 @@ function renderRecordShortcut() {
     host.replaceChildren(shortcutPicker.element);
   }
   shortcutPicker.setValue(currentSettings.shortcut);
+}
+
+function renderLinuxTypingSetting() {
+  if (currentSettings?.os !== "linux") return;
+  const linux = window.TypeAloudLinuxInput;
+  const existing = document.getElementById("linuxTypingSettingItem");
+  // The shortcut panel already explains an unsupported desktop.
+  if (!linux?.isWayland() || linux.isUnsupported()) {
+    if (existing) existing.hidden = true;
+    return;
+  }
+  let item = existing;
+  if (!item) {
+    const axRow = document.getElementById("accessibilityStatus")?.closest(".setting-item");
+    if (!axRow) return;
+    item = document.createElement("div");
+    item.id = "linuxTypingSettingItem";
+    item.className = "setting-item setting-item-stacked linux-input-setting-item";
+    const info = document.createElement("div");
+    info.className = "setting-info";
+    const title = document.createElement("div");
+    title.className = "setting-title";
+    const desc = document.createElement("div");
+    desc.className = "setting-description";
+    info.append(title, desc);
+    linuxTypingPanel = linux.createPanel({
+      ipc,
+      translate,
+      parts: ["typing"],
+    });
+    item.append(info, linuxTypingPanel.element);
+    axRow.after(item);
+  }
+  item.hidden = false;
+  const titleEl = item.querySelector(".setting-title");
+  const descEl = item.querySelector(".setting-description");
+  if (titleEl) titleEl.textContent = translate("linuxInput.typingTitle");
+  if (descEl) descEl.textContent = translate("linuxInput.typingDesc");
+  linuxTypingPanel?.render();
 }
 
 async function saveRecordShortcut(value) {
@@ -2669,7 +2732,20 @@ async function loadSettings() {
     }
     resetKeyEditorStatuses();
 
+    if (currentSettings?.os === "linux" && !linuxInputSyncBound) {
+      linuxInputSyncBound = true;
+      ipc.on("ui-language-updated", () => {
+        renderRecordShortcut();
+        renderLinuxTypingSetting();
+      });
+      void window.TypeAloudLinuxInput?.start(ipc, currentSettings.os, () => {
+        renderRecordShortcut();
+        renderLinuxTypingSetting();
+      });
+    }
+
     renderRecordShortcut();
+    if (currentSettings?.os === "linux") renderLinuxTypingSetting();
     setSelectValue(uiLanguageSelect, currentSettings.uiLanguage || "auto", "auto");
     setSelectValue(themeSelect, normalizeThemePref(currentSettings.uiTheme), "elegant");
     setSelectValue(languageSelect, currentSettings.language || "auto", "auto");

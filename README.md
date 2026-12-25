@@ -11,7 +11,7 @@ Free, open-source dictation for Mac and Windows. Hold a key, speak, and the text
 - **Hold-to-Record Hotkey**: Hold the dictation key to start recording, release to stop and transcribe. Double-tap it to record hands-free; press it once more to finish. New installs use the right Command key on macOS and Ctrl+Win on Windows. Choose another shortcut in Settings, or practice real dictation in the first-use guide
 - **Real-time Audio Visualization**: Waveform animation while recording
 - **Local-first AI Transcription**: Qwen3-ASR runs on-device for batch quality (0.6B by default, 1.7B as a larger option); Nemotron 3.5 adds live local transcription on Apple Silicon and Windows x64. OpenRouter (Qwen3-ASR or Microsoft MAI) and OpenAI remain optional cloud choices
-- **Auto-typing**: Inserts transcribed text into the active application (macOS and Windows; Linux experimental, untested)
+- **Auto-typing**: Inserts transcribed text into the active application (macOS and Windows; on Linux, GNOME 48 or later (Ubuntu 25.10 and up) and X11 desktops, checked only on virtual desktops, not on a real Linux machine)
 - **Background Operation**: Runs silently in the system tray
 - **Automatic Updates**: New releases download in the background; restart from the tray or Settings when you're ready
 - **Customizable Settings**: Configure the engine, API keys, and language
@@ -65,8 +65,19 @@ Releases are built, signed, and published automatically when a `v*` tag is pushe
 3. Hold the dictation key (right Command on macOS, Ctrl+Win on Windows by default) to start recording
 4. Speak while holding it
 5. Release to stop recording and transcribe
-6. Text is inserted into the active application (macOS and Windows; Linux experimental, untested)
+6. Text is inserted into the active application (macOS and Windows; on Linux, GNOME 48 or later (Ubuntu 25.10 and up) and X11 desktops, checked only on virtual desktops, not on a real Linux machine)
 7. Press Escape to cancel recording or an in-progress transcription
+
+### Linux
+
+- **First use on Wayland**: TypeAloud asks you to allow two system dialogs, one for the shortcut and one for typing. In the second, turn on "Allow Remote Interaction", then press Share.
+- **Shortcut on Wayland**: `Ctrl+Shift+Space`. Change it in your system settings.
+- **Ubuntu 24.04**: its Wayland desktop has no global shortcuts for apps. Choose "Ubuntu on Xorg" from the gear menu on the sign-in screen.
+- **Clipboard**: text that is not plain English is pasted through the clipboard. What was there before is put back right after.
+- **Known limits**:
+  - VS Code opens the preview on `Ctrl+Shift+V` in a Markdown file, so the text doesn't arrive and TypeAloud offers Copy.
+  - JetBrains IDEs and LibreOffice use `Ctrl+Shift+V` for something else (not tested).
+  - On Wayland, Escape can't cancel a recording while you are in another app. Use the cancel button on the recording window.
 
 ## Configuration
 
@@ -114,7 +125,7 @@ Project direction: [Product pathway](docs/PRODUCT_PATHWAY.md) · [Reliability ac
 - **按住录音快捷键**:按住说话键开始录音,松开即停止并转写;双击可免按住录音,再按一下结束。新安装时 macOS 默认右 Command,Windows 默认 Ctrl+Win。可在设置里更换快捷键，也可在首次引导中练习实际听写
 - **实时音频可视化**:录音时显示波形动画
 - **本地优先 AI 转写**:Qwen3-ASR 在本机提供高质量批量转写(默认 0.6B,也可选更大的 1.7B);Nemotron 3.5 在 Apple Silicon 和 Windows x64 上提供本地实时转写。OpenRouter(千问或微软 MAI)和 OpenAI 作为可选云端方案
-- **自动输入**:将转写结果插入到当前活动应用(macOS;Windows/Linux 为实验性支持,未经真机验证)
+- **自动输入**:将转写结果插入到当前活动应用(macOS;Windows 为实验性支持,未经真机验证;Linux 支持 GNOME 48 及以上(Ubuntu 25.10 起)和 X11 桌面,只在虚拟桌面验证过,未经真机验收)
 - **后台运行**:静默驻留在系统托盘
 - **自动更新**:新版本后台自动下载,你随时从托盘或设置里重启完成升级
 - **可自定义设置**:配置转写引擎、API key 和语言
@@ -168,8 +179,19 @@ npm run build:linux
 3. 按住说话键开始录音(默认 macOS 为右 Command,Windows 为 Ctrl+Win)
 4. 按住按键的同时说话
 5. 松开按键停止录音并转写
-6. 文字会插入到当前活动应用(macOS;Windows/Linux 为实验性支持,未经真机验证)
+6. 文字会插入到当前活动应用(macOS;Windows 为实验性支持,未经真机验证;Linux 支持 GNOME 48 及以上(Ubuntu 25.10 起)和 X11 桌面,只在虚拟桌面验证过,未经真机验收)
 7. 按 Escape 取消录音或正在进行的转写
+
+### Linux
+
+- **Wayland 首次使用**:TypeAloud 会请你允许两个系统弹窗,一个管快捷键,一个管输入文字。第二个弹窗里要先打开“允许远程交互”,再点“共享”。
+- **Wayland 快捷键**:`Ctrl+Shift+空格`,在系统设置里更改。
+- **Ubuntu 24.04**:它的 Wayland 桌面不给应用提供全局快捷键。请在登录界面右下角的齿轮里选“Ubuntu on Xorg”。
+- **剪贴板**:中文等非英文文字通过剪贴板粘贴,粘贴后马上放回原来的内容。
+- **已知限制**:
+  - 在 VS Code 里编辑 Markdown 文件时,`Ctrl+Shift+V` 会打开预览,文字进不去,TypeAloud 会提示你复制。
+  - JetBrains 系列和 LibreOffice 的 `Ctrl+Shift+V` 是别的功能(没测过)。
+  - Wayland 下在其他应用里按 Escape 不能取消录音,请点录音窗口上的取消按钮。
 
 ## 配置
 

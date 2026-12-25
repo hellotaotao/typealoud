@@ -15,6 +15,10 @@ app makes and exactly what the anonymous usage statistics contain.
 
 TypeAloud has no account and no sign-up.
 
+On Linux, inserting text that is not plain English borrows the clipboard for a moment and then
+puts back what was there; nothing from the clipboard is written to disk or sent. On Wayland, the permission
+token from the desktop is kept in `linux-portal.json` in the app data folder.
+
 ## Connections the app makes
 
 | When | Where | What is sent |
@@ -148,6 +152,8 @@ TypeAloud 的设计原则是声音留在你的电脑上。本页列出 App 发�
 - **你填写的 API key**：只发给它所属的服务商。
 
 TypeAloud 没有账号，也不需要注册。
+
+在 Linux 上，输入中文等非英文文字时会短暂借用剪贴板，随后放回原来的内容；剪贴板里的内容不会被存盘，也不会被发送。Wayland 桌面发给 App 的授权凭证保存在应用数据目录的 `linux-portal.json` 里。
 
 ## App 会发起的连接
 

@@ -108,9 +108,11 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   handlers; configures logging.
 - `commands.rs` — all Tauri commands: settings, window control, `transcribe_audio` (routes to local
   or cloud), `cancel_transcription`, `type_text`, permissions, history, dictionary and recovery.
-  - `type_text` delegates to `platform::insert_text`. **There is no clipboard fallback, by design.**
-    A failed insert points the user to History, where every transcription is already saved, and the
-    prompt offers a manual Copy (`copy_to_clipboard`).
+  - `type_text` delegates to `platform::insert_text`. **There is no clipboard fallback, by
+    design,** and macOS and Windows never touch the clipboard when inserting. On Linux, text that is not plain ASCII is
+    pasted through the clipboard, which is restored right after, and there is still no fallback that
+    leaves text on the clipboard. A failed insert points the user to History, where every
+    transcription is already saved, and the prompt offers a manual Copy (`copy_to_clipboard`).
   - **Recovery invariants** (reasons and the complete rules: `docs/dictation-recovery.md`):
     - A failed transcription writes **one** History row carrying both reason and clip
       (`record_failed_transcription`, `pending: true`), in release builds too. Three cases belong to
@@ -169,7 +171,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   `tauri.updater-e2e.conf.json` (localhost harness), so local builds never need the key. Design:
   `docs/superpowers/specs/2026-07-13-auto-update-design.md`.
 - `hotkey.rs` — global hold-to-record: a CGEventTap on macOS (only when Accessibility is trusted),
-  a keyboard-only Win32 hook on Windows, and `rdev::listen` on Linux. The Windows hook forwards
+  a keyboard-only Win32 hook on Windows, and on Linux `rdev::listen` on X11 or the
+  GlobalShortcuts portal on Wayland in `hotkey/linux_listener.rs` (needs one ordinary key such as
+  `CTRL+SHIFT+space`; portal key repeats are dropped; no global Escape cancel from other apps). The Windows hook forwards
   key edges without translating keystrokes or attaching to the focused app's input queue (which
   can also be TypeAloud's own WebView2). Parses the modifier-only record shortcut: two or more modifiers
   (`Ctrl+Meta`) or one right-hand Ctrl/Alt/Meta (`RightAlt`); left and right keys are told apart
@@ -318,18 +322,25 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   Set the glass appearance on the views, never on the window: a window appearance also pins the
   webview's `prefers-color-scheme` and breaks the "auto" theme.
 - `tray.rs`, `state.rs` — system tray and shared app state.
-- `platform/` — the platform abstraction (`mod.rs` contract + `macos.rs` / `fallback.rs`, plus the
+- `platform/` — the platform abstraction (`mod.rs` contract + `macos.rs` / `fallback.rs` /
+  `linux.rs`, plus the
   macOS-only `activation.rs`, `drag_cloud.rs` and `macos_insert_guard.rs`, the pure policy that decides
   whether the focused element can take text; add an app that draws its own text there only after
   testing it on a real machine). It owns text insertion, permission checks,
   clipboard write and autostart. Non-macOS (`fallback.rs`, shared by Windows/Linux): insertion via
-  `enigo`, Accessibility requires no separate grant, and Linux autostart is a stub. Windows delegates
+  `enigo`, Accessibility requires no separate grant. Windows delegates
   explicit clipboard copy, microphone Settings and autostart (the Store package's `StartupTask`,
   otherwise the per-user `Run` key) to `windows.rs`, which also checks for the WebView2 runtime
   before any window opens; microphone status is the
   last capture observation (`microphone.rs`); only a success is saved (`microphone_capture_ok`), so
-  a restart or update starts `granted` after a working capture and `unknown` otherwise. Linux microphone status
-  and clipboard remain stubs. Other
+  a restart or update starts `granted` after a working capture and `unknown` otherwise. Linux
+  (`linux.rs`, `linux/paste.rs`, `linux/portal.rs`) handles GTK clipboard copy, XDG autostart,
+  Wayland portal integration (one shared tokio runtime for `ashpd`, single-use RemoteDesktop
+  restore token persisted in `linux-portal.json`), non-ASCII clipboard paste+restore,
+  `GDK_BACKEND=x11` on Wayland (so the floating prompt does not steal focus and clipboard access
+  works; stripped from `xdg-open` for external browsers), and writing an AppImage desktop file
+  named after the app id (`com.tao.typealoud.desktop`) for portal registration; Linux microphone
+  status remains a stub (`granted`). Other
   platform-specific code keeps its own `#[cfg]` gates beside the feature: the hotkey event sources
   (`hotkey.rs`), native capture (`native_capture.rs`), runtime archives and GPU (`local_asr.rs`),
   Nemotron runtimes (`nemotron_asr.rs`) and the drag-cloud window (`ax_cloud.rs`). See
@@ -351,6 +362,7 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   `invoke(channel, ...args)` and `on(channel, handler)`, mapping renderer channel names
   (e.g. `transcribe-audio`) to Tauri commands (`transcribe_audio`) and event listeners.
 - `i18n.js` — all UI strings (add new copy here), including the `RETRY_*` renderer.
+- `linux-input.js` — Linux Wayland portal status, shortcut labels, and permission UI panels (`os === "linux"` only).
 
 ### Polish relay (in the website repository)
 
@@ -421,9 +433,9 @@ still the natural default for events more than one window may want.
 - **Windows**: global hotkey, capture and insertion (`enigo`) work end to end, checked by hand on one
   old, slow Windows machine (reported 2026-11-02); expect slow local transcription on weak CPUs.
 - **Linux**: recording uses native capture (ALSA through cpal), because WebKitGTK's
-  `MediaRecorder` supports no format. Hotkey, capture and the cloud upload were checked in an
-  Ubuntu 22.04 container with a virtual microphone (2026-12-14); nothing has been tried on a real
-  Linux machine, and insertion is unverified. CI builds its installers.
+  `MediaRecorder` supports no format. GNOME 48+ Wayland (GlobalShortcuts + RemoteDesktop portals)
+  and X11 input, capture and insertion have been verified only on virtual desktops, not on a real
+  Linux machine. CI builds its installers.
 - **macOS-only native APIs must be `#[cfg(target_os = "macos")]`-gated**, or the Windows/Linux CI and
   release legs fail to compile. Release builds are universal, so macOS-gated code must also cover
   `x86_64`; `cargo check --target x86_64-apple-darwin` reproduces that leg locally.

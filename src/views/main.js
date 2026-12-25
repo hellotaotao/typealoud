@@ -47,6 +47,10 @@ function watchSystemTheme() {
 // (Ctrl/Shift/Alt/Win|Super) elsewhere, "Right ⌥" for a right-hand key.
 // Driven by the backend `os` field, with a navigator fallback before settings load.
 function shortcutKeycaps(shortcut) {
+  if (cachedSettings?.os === "linux") {
+    const caps = window.TypeAloudLinuxInput?.shortcutCaps();
+    if (caps) return caps;
+  }
   return window.TypeAloudShortcuts.keycaps(shortcut, cachedSettings?.os, t);
 }
 
@@ -68,6 +72,18 @@ async function initializeMainPage() {
     cachedSettings = await ipc.invoke("get-settings");
   } catch (error) {
     console.error("Failed to load settings for i18n:", error);
+  }
+
+  if (cachedSettings?.os === "linux") {
+    void window.TypeAloudLinuxInput?.start(ipc, cachedSettings.os, () => {
+      renderObKeycaps();
+      if (onboardingVisible()) {
+        renderObShortcut();
+        renderObFooter();
+        renderObFinal();
+      }
+      void refreshReadiness();
+    });
   }
 
   initI18n(cachedSettings?.uiLanguage);
@@ -342,6 +358,7 @@ async function refreshReadiness() {
   if (onboardingVisible()) {
     renderObAx();
     renderObLocal();
+    if (cachedSettings?.os === "linux") renderObShortcut();
     renderObFooter();
     renderObFinal();
   }
@@ -535,7 +552,9 @@ function renderReadiness({ hasKey, micOk, axOk, recordShortcut }) {
   if (!card) {
     return;
   }
-  const allReady = hasKey && micOk && axOk;
+  const linux = cachedSettings?.os === "linux" ? window.TypeAloudLinuxInput : null;
+  const wayland = !!linux?.isWayland();
+  const allReady = hasKey && micOk && axOk && (!wayland || linux.ready());
   card.replaceChildren();
   // With nothing to fix, the card is one line: the full layout said "ready" five
   // ways and pushed Recent halfway down the window.
@@ -625,7 +644,35 @@ function renderReadiness({ hasKey, micOk, axOk, recordShortcut }) {
       },
     })
   );
+  if (wayland && !linux.isUnsupported()) {
+    const linuxStatus = linux.status();
+    pills.appendChild(
+      buildPill({
+        label: t("linuxInput.shortcutPill"),
+        ok: linuxStatus?.hotkey === "ready",
+        onFix: () => {
+          void linux.requestHotkey(ipc);
+        },
+      })
+    );
+    pills.appendChild(
+      buildPill({
+        label: t("linuxInput.typingPill"),
+        ok: linuxStatus?.typing === "ready",
+        onFix: () => {
+          void linux.requestTyping(ipc);
+        },
+      })
+    );
+  }
   card.appendChild(pills);
+
+  if (wayland && linux.isUnsupported()) {
+    const unsupported = document.createElement("p");
+    unsupported.className = "linux-input-unsupported";
+    unsupported.textContent = t("linuxInput.unsupported");
+    card.appendChild(unsupported);
+  }
 
   if (!axOk) {
     card.appendChild(buildAxGuide());
@@ -1433,6 +1480,35 @@ function syncHotkeyProbe() {
 }
 
 function renderObShortcut() {
+  if (cachedSettings?.os === "linux") {
+    const linux = window.TypeAloudLinuxInput;
+    const page = document.querySelector('.onboard-page[data-ob-step="shortcut"]');
+    const title = page?.querySelector("h1");
+    const lead = page?.querySelector(".ob-lead");
+    if (linux?.isWayland()) {
+      if (title) title.textContent = t("linuxInput.obTitle");
+      if (lead) lead.textContent = t("linuxInput.obLead");
+      const host = document.getElementById("obShortcutPicker");
+      if (!host) return;
+      if (!renderObShortcut.linuxPanel) {
+        obShortcutPicker = null;
+        renderObShortcut.linuxPanel = linux.createPanel({
+          ipc,
+          translate: t,
+          parts: ["hotkey", "typing"],
+        });
+        host.replaceChildren(renderObShortcut.linuxPanel.element);
+      }
+      renderObShortcut.linuxPanel.render();
+      return;
+    }
+    if (renderObShortcut.linuxPanel) {
+      renderObShortcut.linuxPanel = null;
+      document.getElementById("obShortcutPicker")?.replaceChildren();
+    }
+    if (title) title.textContent = t("onboarding.shortcut.title");
+    if (lead) lead.textContent = t("onboarding.shortcut.lead");
+  }
   if (!obShortcutPicker) {
     const host = document.getElementById("obShortcutPicker");
     if (!host || !window.TypeAloudShortcuts) return;
@@ -1912,6 +1988,20 @@ function renderObFinal() {
     // has not been checked, still let real dictation try to open the mic.
     { step: "microphone", icon: "mic", label: t("readiness.microphone"), ok: ["granted", "unknown"].includes(obMicState) },
     ...(obSteps().includes("accessibility") ? [{ step: "accessibility", icon: "accessibility_new", label: t("readiness.accessibility"), ok: obAxGranted }] : []),
+    ...(cachedSettings?.os === "linux" && window.TypeAloudLinuxInput?.isWayland() ? [
+      {
+        step: "shortcut",
+        icon: "keyboard",
+        label: window.TypeAloudLinuxInput.isUnsupported() ? t("linuxInput.unsupported") : t("linuxInput.shortcutPill"),
+        ok: window.TypeAloudLinuxInput.status()?.hotkey === "ready",
+      },
+      {
+        step: "shortcut",
+        icon: "edit_note",
+        label: t("linuxInput.typingPill"),
+        ok: window.TypeAloudLinuxInput.status()?.typing === "ready",
+      },
+    ] : []),
   ];
   const ready = steps.every(({ ok }) => ok);
   renderObReadySummary(steps, ready);

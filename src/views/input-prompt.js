@@ -672,6 +672,11 @@ class VoiceInputPrompt {
       this.currentProvider = settings.provider || "local";
       this.currentModel = settings.model || "";
       this.currentMicrophone = settings.microphone || "default";
+      if (this.osName === "linux") {
+        void window.TypeAloudLinuxInput?.start(ipc, this.osName, () => {
+          this.updateShortcutHint(this.recordShortcut);
+        });
+      }
       this.updateShortcutHint(settings.shortcut || DEFAULT_RECORD_SHORTCUT);
       this.updateModelBadge();
     } catch (error) {
@@ -683,6 +688,17 @@ class VoiceInputPrompt {
   formatShortcutLabel(shortcut) {
     if (typeof shortcut !== "string") {
       return "";
+    }
+    if (this.osName === "linux") {
+      const label = window.TypeAloudLinuxInput?.shortcutLabel();
+      if (label) {
+        return label
+          .split("+")
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join(" + ")
+          .replace(/ /g, "\u00a0") || label.replace(/ /g, "\u00a0");
+      }
     }
     // Platform words ("Option" on macOS, "Win" on Windows, "Right Option" for a
     // right-hand key), from the backend `os` field once settings have loaded.

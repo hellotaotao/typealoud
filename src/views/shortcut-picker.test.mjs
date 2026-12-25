@@ -165,3 +165,84 @@ test("Settings saves a clicked card, with no right-hand confirmation or rollback
   assert.deepEqual(statuses, [["ok", "settings.saved"], ["error", "settings.saveError"]]);
   assert.deepEqual(timers, []);
 });
+
+test("golden outputs for macos and windows options, keycaps, and labels", () => {
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(shortcuts.options("macos"))),
+    [
+      { value: "RightMeta", recommended: true, note: "rightMeta" },
+      { value: "RightAlt", note: "rightAlt" },
+      { value: "Ctrl+Shift", note: "ctrlShift" },
+      { value: "Ctrl+Alt", more: true },
+      { value: "Ctrl+Meta", more: true },
+      { value: "Alt+Meta", more: true },
+    ]
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(shortcuts.options("macos", "Ctrl+Shift+Alt"))),
+    [
+      { value: "Ctrl+Shift+Alt", note: "current" },
+      { value: "RightMeta", recommended: true, note: "rightMeta" },
+      { value: "RightAlt", note: "rightAlt" },
+      { value: "Ctrl+Shift", note: "ctrlShift" },
+      { value: "Ctrl+Alt", more: true },
+      { value: "Ctrl+Meta", more: true },
+      { value: "Alt+Meta", more: true },
+    ]
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(shortcuts.options("windows"))),
+    [
+      { value: "Ctrl+Meta", recommended: true, note: "ctrlWin" },
+      { value: "RightCtrl", note: "rightCtrl" },
+      { value: "Ctrl+Shift", note: "ctrlShiftWindows" },
+      { value: "Ctrl+Alt", more: true, note: "ctrlAltWindows" },
+    ]
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(shortcuts.options("windows", "Ctrl+Shift+Alt"))),
+    [
+      { value: "Ctrl+Shift+Alt", note: "current" },
+      { value: "Ctrl+Meta", recommended: true, note: "ctrlWin" },
+      { value: "RightCtrl", note: "rightCtrl" },
+      { value: "Ctrl+Shift", note: "ctrlShiftWindows" },
+      { value: "Ctrl+Alt", more: true, note: "ctrlAltWindows" },
+    ]
+  );
+
+  const macosGolden = {
+    "RightMeta": { caps: ["Right ⌘"], label: "Right Command" },
+    "RightAlt": { caps: ["Right ⌥"], label: "Right Option" },
+    "RightCtrl": { caps: ["Right ⌃"], label: "Right Control" },
+    "Ctrl+Shift": { caps: ["⌃", "⇧"], label: "Control + Shift" },
+    "Ctrl+Alt": { caps: ["⌃", "⌥"], label: "Control + Option" },
+    "Ctrl+Meta": { caps: ["⌃", "⌘"], label: "Control + Command" },
+    "Alt+Meta": { caps: ["⌥", "⌘"], label: "Option + Command" },
+    "Shift+Alt": { caps: ["⇧", "⌥"], label: "Shift + Option" },
+    "Shift+Meta": { caps: ["⇧", "⌘"], label: "Shift + Command" },
+    "Ctrl+Shift+Alt": { caps: ["⌃", "⇧", "⌥"], label: "Control + Shift + Option" },
+    "Ctrl+Shift+Meta": { caps: ["⌃", "⇧", "⌘"], label: "Control + Shift + Command" },
+  };
+  for (const [shortcut, expected] of Object.entries(macosGolden)) {
+    assert.deepEqual([...shortcuts.keycaps(shortcut, "macos", translate)], expected.caps, `macos keycaps: ${shortcut}`);
+    assert.equal(shortcuts.label(shortcut, "macos", translate), expected.label, `macos label: ${shortcut}`);
+  }
+
+  const windowsGolden = {
+    "Ctrl+Meta": { caps: ["Ctrl", "Win"], label: "Ctrl + Win" },
+    "RightCtrl": { caps: ["Right Ctrl"], label: "Right Ctrl" },
+    "RightAlt": { caps: ["Right Alt"], label: "Right Alt" },
+    "RightMeta": { caps: ["Right Win"], label: "Right Win" },
+    "Ctrl+Shift": { caps: ["Ctrl", "Shift"], label: "Ctrl + Shift" },
+    "Ctrl+Alt": { caps: ["Ctrl", "Alt"], label: "Ctrl + Alt" },
+    "Alt+Meta": { caps: ["Alt", "Win"], label: "Alt + Win" },
+    "Shift+Alt": { caps: ["Shift", "Alt"], label: "Shift + Alt" },
+    "Shift+Meta": { caps: ["Shift", "Win"], label: "Shift + Win" },
+    "Ctrl+Shift+Alt": { caps: ["Ctrl", "Shift", "Alt"], label: "Ctrl + Shift + Alt" },
+    "Ctrl+Shift+Meta": { caps: ["Ctrl", "Shift", "Win"], label: "Ctrl + Shift + Win" },
+  };
+  for (const [shortcut, expected] of Object.entries(windowsGolden)) {
+    assert.deepEqual([...shortcuts.keycaps(shortcut, "windows", translate)], expected.caps, `windows keycaps: ${shortcut}`);
+    assert.equal(shortcuts.label(shortcut, "windows", translate), expected.label, `windows label: ${shortcut}`);
+  }
+});

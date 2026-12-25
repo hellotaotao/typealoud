@@ -29,11 +29,17 @@
   }
 
   // WebKitGTK cannot record, and ALSA always lists a "default" device, so a
-  // missing one shows up only when it is opened.
+  // missing one shows up only when it is opened. A stream that opens but never
+  // delivers audio is not a pass; a sound server can take over a second to start,
+  // so silence gets one longer try.
   async function probeLinux(ipc) {
     try {
-      await ipc.invoke("probe-native-capture", 1);
-      return "ok";
+      for (const seconds of [1, 3]) {
+        const summary = await ipc.invoke("probe-native-capture", seconds);
+        if (!/\bin_samples=0\b/.test(summary)) return "ok";
+      }
+      console.warn("Linux microphone probe got no audio");
+      return "error";
     } catch (error) {
       const message = error?.message || String(error);
       if (/no default input device|no longer available|unplugged|no such (file|device)/i.test(message)) {

@@ -909,3 +909,8 @@
   .flow-example div { grid-template-columns: 54px 1fr; }
   #polishStyleChoices { order: 1; width: 100%; }
 }
+
+#shortcutPicker .linux-input-panel,
+.linux-input-setting-item .linux-input-panel {
+  margin-top: 0;
+}
