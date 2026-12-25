@@ -10,6 +10,7 @@
 //!                AVFoundation permission checks, pbcopy, LaunchAgent).
 //! * `fallback` — Windows/Linux insertion and permission behavior, with Windows
 //!                clipboard and Settings integration in `windows`.
+//! * `linux`    — Linux GTK clipboard and XDG autostart desktop entry.
 //!
 //! ## Contract
 //!
@@ -48,9 +49,15 @@ mod drag_cloud;
 pub use macos::*;
 
 #[cfg(not(target_os = "macos"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod fallback;
 #[cfg(not(target_os = "macos"))]
 pub use fallback::*;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{copy_to_clipboard, set_auto_launch};
 
 #[cfg(any(windows, test))]
 mod windows;

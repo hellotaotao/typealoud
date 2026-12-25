@@ -33,8 +33,8 @@ test('Windows probe reports permission, absent device and general failures separ
     assert.equal(await mic.probe(ipc,'windows'),outcome);assert.deepEqual(calls,[['report-microphone-capture',outcome]]);
  }
 });
-test('macOS and Linux probes return the capture result without changing native permission state',async()=>{
- for(const os of ['macos','linux']){
+test('macOS probe returns the capture result without changing native permission state',async()=>{
+ for(const os of ['macos']){
     let stopped=false;
     const success=micHarness(async()=>({getTracks:()=>[{stop:()=>{stopped=true;}}]}));
     const failure=micHarness(async()=>{throw new Error('capture unavailable');});

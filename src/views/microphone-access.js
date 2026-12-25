@@ -28,7 +28,24 @@
     }
   }
 
+  // WebKitGTK cannot record, and ALSA always lists a "default" device, so a
+  // missing one shows up only when it is opened.
+  async function probeLinux(ipc) {
+    try {
+      await ipc.invoke("probe-native-capture", 1);
+      return "ok";
+    } catch (error) {
+      const message = error?.message || String(error);
+      if (/no default input device|no longer available|unplugged|no such (file|device)/i.test(message)) {
+        return "no-device";
+      }
+      console.warn("Linux microphone probe failed:", error);
+      return "error";
+    }
+  }
+
   async function probe(ipc, os) {
+    if (os === "linux") return probeLinux(ipc);
     let stream;
     let outcome = "ok";
     try {

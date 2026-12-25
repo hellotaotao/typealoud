@@ -69,12 +69,14 @@
     "linux": {
       "deb": {
         "depends": [
-          "libasound2t64 | libasound2"
+          "libasound2t64 | libasound2",
+          "libxdo3"
         ]
       },
       "rpm": {
         "depends": [
-          "alsa-lib"
+          "alsa-lib",
+          "libxdo.so.3()(64bit)"
         ]
       }
     },

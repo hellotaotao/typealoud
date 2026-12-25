@@ -5365,6 +5365,7 @@ dependencies = [
  "enigo",
  "flate2",
  "futures-util",
+ "gtk",
  "iana-time-zone",
  "log",
  "objc",

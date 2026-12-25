@@ -2228,6 +2228,7 @@ function bindEventHandlers() {
 const permissionState = { microphone: null, accessibility: null };
 let microphoneProbeBusy = false;
 let microphoneRefreshVersion = 0;
+let linuxMicrophoneOutcome = null;
 
 function renderPermissionSummary() {
   const allGranted =
@@ -2409,7 +2410,7 @@ async function recheckPermissions() {
   feedback.setAttribute("aria-busy", "true");
   try {
     const [microphone, accessibility] = await Promise.all([
-      currentSettings?.os === "windows" ? requestMicrophonePermission() : checkMicrophonePermissionStatus(), checkAccessibilityStatus(),
+      currentSettings?.os === "windows" || currentSettings?.os === "linux" ? requestMicrophonePermission() : checkMicrophonePermissionStatus(), checkAccessibilityStatus(),
     ]);
     const failed = microphone == null || accessibility == null;
     const granted = microphone && (accessibility?.granted || accessibility?.status === "not_required");
@@ -2457,6 +2458,10 @@ async function checkMicrophonePermissionStatus() {
       }
       const settingsButton = document.getElementById("openWindowsMicrophoneSettings");
       if (settingsButton) settingsButton.hidden = value !== "denied";
+    } else if (currentSettings?.os === "linux" && (linuxMicrophoneOutcome === "no-device" || linuxMicrophoneOutcome === "error")) {
+      // Backend permission is always "granted" on Linux; surface a failed capture probe instead.
+      statusElement.textContent = translate(linuxMicrophoneOutcome === "no-device" ? "microphoneAccess.unavailable" : "microphoneAccess.error");
+      statusElement.className = "permission-status denied";
     } else if (status === "granted") {
       statusElement.textContent = translate("settings.permission.granted");
       statusElement.className = "permission-status granted";
@@ -2495,6 +2500,8 @@ async function requestMicrophonePermission() {
   try {
     if (currentSettings?.os === "windows") {
       await window.TypeAloudMicrophone.probe(ipc, "windows");
+    } else if (currentSettings?.os === "linux") {
+      linuxMicrophoneOutcome = await window.TypeAloudMicrophone.probe(ipc, "linux");
     } else {
       const current = await ipc.invoke("check-microphone-permission");
       if (current?.status === "denied" || current?.status === "restricted") {
