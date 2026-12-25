@@ -86,7 +86,6 @@ pub async fn register_app() {
 pub enum SessionKind {
   X11,
   Wayland,
-  #[allow(dead_code)]
   WaylandUnsupported,
 }
 
@@ -95,9 +94,7 @@ pub enum SessionKind {
 pub enum HotkeyStatus {
   Ready,
   Pending,
-  #[allow(dead_code)]
   Declined,
-  #[allow(dead_code)]
   Unavailable,
 }
 
@@ -181,9 +178,16 @@ pub fn request_hotkey() -> InputStatus {
   status()
 }
 
-#[allow(dead_code)]
 pub async fn hotkey_requested() {
   HOTKEY_REQUEST.notified().await;
+}
+
+pub fn hotkey_bound() -> bool {
+  load().hotkey_bound
+}
+
+pub fn set_hotkey_bound(bound: bool) {
+  modify(|saved| saved.hotkey_bound = bound);
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -386,19 +390,55 @@ async fn open(
   })
 }
 
-fn handle_open_outcome(res: &std::result::Result<Remote, RemoteError>) {
-  match res {
-    Ok(_) => update_status(|s| s.typing = TypingStatus::Ready),
-    Err(RemoteError::NotGranted | RemoteError::TimedOut) => {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenOutcome {
+  Ready,
+  ClearAndNotGranted,
+  KeepReady,
+  Unavailable,
+  KeepCurrent,
+}
+
+fn decide_open_outcome(
+  err: Option<&RemoteError>,
+  is_user_request: bool,
+  has_saved_token: bool,
+  was_ready: bool,
+) -> OpenOutcome {
+  match err {
+    None => OpenOutcome::Ready,
+    Some(RemoteError::NotGranted | RemoteError::TimedOut)
+      if is_user_request && has_saved_token && was_ready =>
+    {
+      OpenOutcome::KeepReady
+    }
+    Some(RemoteError::NotGranted | RemoteError::TimedOut) => OpenOutcome::ClearAndNotGranted,
+    Some(RemoteError::Unavailable) => OpenOutcome::Unavailable,
+    Some(RemoteError::Failed(_)) => OpenOutcome::KeepCurrent,
+  }
+}
+
+fn handle_open_outcome(
+  res: &std::result::Result<Remote, RemoteError>,
+  is_user_request: bool,
+  has_saved_token: bool,
+  was_ready: bool,
+) {
+  match decide_open_outcome(res.as_ref().err(), is_user_request, has_saved_token, was_ready) {
+    OpenOutcome::Ready => update_status(|s| s.typing = TypingStatus::Ready),
+    OpenOutcome::KeepReady => {}
+    OpenOutcome::ClearAndNotGranted => {
       // Clear stale tokens so subsequent dictations do not re-flash a prompt.
       modify(|saved| saved.restore_token = None);
       update_status(|s| s.typing = TypingStatus::NotGranted);
     }
-    Err(RemoteError::Unavailable) => {
+    OpenOutcome::Unavailable => {
       update_status(|s| s.typing = TypingStatus::Unavailable);
     }
-    Err(RemoteError::Failed(msg)) => {
-      log::debug!("portal open failed: {msg}");
+    OpenOutcome::KeepCurrent => {
+      if let Err(RemoteError::Failed(msg)) = res {
+        log::warn!("linux-typing: portal session failed: {msg}");
+      }
     }
   }
 }
@@ -410,15 +450,16 @@ pub async fn open_for_insert() -> std::result::Result<Remote, RemoteError> {
     None => Err(RemoteError::NotGranted),
     Some(tok) => open(guard, Some(tok), Duration::from_secs(8)).await,
   };
-  handle_open_outcome(&res);
+  handle_open_outcome(&res, false, false, false);
   res
 }
 
 pub async fn request_typing() -> InputStatus {
   let guard = REMOTE_LOCK.lock().await;
-  let token = load().restore_token;
-  let res = open(guard, token, Duration::from_secs(120)).await;
-  handle_open_outcome(&res);
+  let was_ready = status().typing == TypingStatus::Ready;
+  let res = open(guard, None, Duration::from_secs(120)).await;
+  let has_saved_token = load().restore_token.is_some();
+  handle_open_outcome(&res, true, has_saved_token, was_ready);
   if let Ok(remote) = res {
     remote.close().await;
   }
@@ -688,6 +729,39 @@ mod tests {
         ('b' as i32, KeyState::Pressed),
         ('b' as i32, KeyState::Released),
       ]
+    );
+  }
+
+  #[test]
+  fn decide_open_outcome_preserves_ready_when_user_cancels_reauth() {
+    assert_eq!(decide_open_outcome(None, true, false, false), OpenOutcome::Ready);
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::NotGranted), true, true, true),
+      OpenOutcome::KeepReady
+    );
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::TimedOut), true, true, true),
+      OpenOutcome::KeepReady
+    );
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::NotGranted), false, true, true),
+      OpenOutcome::ClearAndNotGranted
+    );
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::NotGranted), true, false, true),
+      OpenOutcome::ClearAndNotGranted
+    );
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::NotGranted), true, true, false),
+      OpenOutcome::ClearAndNotGranted
+    );
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::Unavailable), true, true, true),
+      OpenOutcome::Unavailable
+    );
+    assert_eq!(
+      decide_open_outcome(Some(&RemoteError::Failed("boom".into())), true, true, true),
+      OpenOutcome::KeepCurrent
     );
   }
 }
