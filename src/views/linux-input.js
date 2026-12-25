@@ -7,6 +7,18 @@
 
   const SUGGESTED_SHORTCUT = "Ctrl+Shift+Space";
   const HOTKEY_TIMEOUT_MS = 5000;
+  const PORTAL_MODIFIER_TAGS = {
+    control: "Ctrl",
+    ctrl: "Ctrl",
+    primary: "Ctrl",
+    shift: "Shift",
+    alt: "Alt",
+    mod1: "Alt",
+    super: "Super",
+    mod4: "Super",
+    meta: "Super",
+  };
+  const PORTAL_MODIFIER_ORDER = ["Ctrl", "Shift", "Alt", "Super"];
 
   let currentStatus = null;
   let started = false;
@@ -31,10 +43,32 @@
     return currentStatus?.hotkey === "ready" && currentStatus?.typing === "ready";
   }
 
+  function parsePortalShortcut(text) {
+    const match = text.match(/((?:<[^<>]+>)+)([A-Za-z0-9_]+)/);
+    if (!match) return text;
+    const mods = new Set();
+    for (const tag of match[1].matchAll(/<([^<>]+)>/g)) {
+      const mod = PORTAL_MODIFIER_TAGS[tag[1].toLowerCase()];
+      if (!mod) return text;
+      mods.add(mod);
+    }
+    const rawKey = match[2];
+    let key;
+    if (/^[A-Za-z]$/.test(rawKey)) key = rawKey.toUpperCase();
+    else if (rawKey === "Return") key = "Enter";
+    else if (rawKey === "Escape") key = "Esc";
+    else {
+      const spaced = rawKey.replace(/_/g, " ");
+      key = spaced.charAt(0).toUpperCase() + spaced.slice(1);
+    }
+    const ordered = PORTAL_MODIFIER_ORDER.filter((mod) => mods.has(mod));
+    return [...ordered, key].join("+");
+  }
+
   function shortcutLabel() {
     if (!isWayland()) return null;
     const label = String(currentStatus?.hotkeyLabel || "").trim();
-    return label || SUGGESTED_SHORTCUT;
+    return label ? parsePortalShortcut(label) : SUGGESTED_SHORTCUT;
   }
 
   function shortcutCaps() {

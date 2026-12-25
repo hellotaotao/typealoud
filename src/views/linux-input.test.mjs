@@ -267,6 +267,37 @@ test("Wayland status states, label splitting, panel buttons and safety timeout",
   assert.equal(panel.element.children[0].textContent, "linuxInput.unsupported");
 });
 
+test("shortcutLabel normalizes GNOME portal tag descriptions and leaves unparseable labels as-is", async () => {
+  const h = linuxHarness();
+  h.setInvoke(async () => ({ session: "wayland", hotkey: "ready", hotkeyLabel: "", typing: "ready" }));
+  await h.linux.start(h.ipc, "linux", () => {});
+
+  const cases = [
+    ["Press <Shift><Control>space", "Ctrl+Shift+Space", ["Ctrl", "Shift", "Space"]],
+    ["按<Shift><Control>space键", "Ctrl+Shift+Space", ["Ctrl", "Shift", "Space"]],
+    ["<Shift><Control>spaceを押す", "Ctrl+Shift+Space", ["Ctrl", "Shift", "Space"]],
+    ["<Primary><Alt>r", "Ctrl+Alt+R", ["Ctrl", "Alt", "R"]],
+    ["<Super>Page_Up", "Super+Page Up", ["Super", "Page Up"]],
+    ["<mod4><mod1>Return", "Alt+Super+Enter", ["Alt", "Super", "Enter"]],
+    ["<meta><ctrl>Escape", "Ctrl+Super+Esc", ["Ctrl", "Super", "Esc"]],
+    ["<control>F9", "Ctrl+F9", ["Ctrl", "F9"]],
+    ["<shift>XF86AudioRecord", "Shift+XF86AudioRecord", ["Shift+XF86AudioRecord"]],
+    ["Press <Hyper><Control>space", "Press <Hyper><Control>space", ["Press <Hyper><Control>space"]],
+    ["Press <Shift><Control>", "Press <Shift><Control>", ["Press <Shift><Control>"]],
+    ["<Shift><Control> ", "<Shift><Control>", ["<Shift><Control>"]],
+    ["<Control>+", "<Control>+", ["<Control>+"]],
+    ["Super+Alt+Space", "Super+Alt+Space", ["Super", "Alt", "Space"]],
+    ["XF86AudioRecord", "XF86AudioRecord", ["XF86AudioRecord"]],
+    ["Ctrl+", "Ctrl+", ["Ctrl+"]],
+  ];
+
+  for (const [raw, expectedLabel, expectedCaps] of cases) {
+    h.emitStatus({ session: "wayland", hotkey: "ready", hotkeyLabel: raw, typing: "ready" });
+    assert.equal(h.linux.shortcutLabel(), expectedLabel, `label for ${JSON.stringify(raw)}`);
+    assert.deepEqual([...h.linux.shortcutCaps()], expectedCaps, `caps for ${JSON.stringify(raw)}`);
+  }
+});
+
 test("a late initial answer does not overwrite a newer event, and rejections log to console.error", async () => {
   const h = linuxHarness();
   let resolveInitial;
