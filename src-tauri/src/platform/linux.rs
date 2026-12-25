@@ -6,6 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+// Re-export the full platform contract; attach_app_drag_source has no Linux call sites.
+#[allow(unused_imports)]
+pub use super::fallback::{
+  accessibility_granted, accessibility_required, app_bundle_path, attach_app_drag_source,
+  focused_window_center, insert_text, microphone_status, migrate_legacy_login_item,
+  open_accessibility_settings, open_microphone_settings, open_url, reveal_app_in_finder,
+  supports_local_first, watch_app_activation,
+};
+
 const AUTOSTART_FILE_NAME: &str = "com.tao.typealoud.desktop";
 
 fn on_main<T: Send + 'static>(

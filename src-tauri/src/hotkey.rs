@@ -14,6 +14,8 @@ use tauri::LogicalPosition;
 
 #[cfg(windows)]
 mod windows_listener;
+#[cfg(target_os = "linux")]
+mod linux_listener;
 
 // Recording starts the instant the modifier combo is down — there is no startup
 // gate. A press shorter than this is treated as a mis-trigger and discarded
@@ -718,21 +720,7 @@ fn spawn_os_listener(handle: HotkeyHandle) {
 fn spawn_os_listener(handle: HotkeyHandle) {
   thread::Builder::new()
     .name("hotkey-rdev".into())
-    .spawn(move || {
-      if let Err(error) = rdev::listen(move |event| {
-        let key_event = match event.event_type {
-          rdev::EventType::KeyPress(key) => Some(KeyEvent::Press(key)),
-          rdev::EventType::KeyRelease(key) => Some(KeyEvent::Release(key)),
-          _ => None,
-        };
-
-        if let Some(key_event) = key_event {
-          let _ = handle.tx.send(HotkeyMsg::KeyEvent(key_event, None));
-        }
-      }) {
-        log::error!("global hotkey listener exited: {error:?}");
-      }
-    })
+    .spawn(move || linux_listener::listen(handle.tx))
     .expect("failed to spawn hotkey listener thread");
 }
 

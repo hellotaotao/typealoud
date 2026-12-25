@@ -8,9 +8,10 @@
 //!
 //! * `macos`    — the real macOS implementation (CGEvent insertion, AX /
 //!                AVFoundation permission checks, pbcopy, LaunchAgent).
-//! * `fallback` — Windows/Linux insertion and permission behavior, with Windows
-//!                clipboard and Settings integration in `windows`.
-//! * `linux`    — Linux GTK clipboard and XDG autostart desktop entry.
+//! * `fallback` — Windows module (with clipboard and Settings integration in
+//!                `windows`) plus shared typing code.
+//! * `linux`    — Linux implementation (GTK clipboard, XDG autostart, and
+//!                shared fallback behavior).
 //!
 //! ## Contract
 //!
@@ -51,13 +52,13 @@ pub use macos::*;
 #[cfg(not(target_os = "macos"))]
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 mod fallback;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use fallback::*;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{copy_to_clipboard, set_auto_launch};
+pub use linux::*;
 
 #[cfg(any(windows, test))]
 mod windows;
