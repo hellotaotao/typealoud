@@ -19,6 +19,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod paste;
+pub mod portal;
 
 // Re-export the remaining platform contract; attach_app_drag_source has no Linux call sites.
 #[allow(unused_imports)]
@@ -200,10 +201,78 @@ fn press_x11(chord: paste::Chord) -> Result<(), String> {
   })
 }
 
+fn wayland_typeable_ascii(text: &str) -> bool {
+  text.chars().all(|ch| matches!(ch, '\x20'..='\x7e'))
+}
+
+fn insert_text_wayland(text: &str) -> InsertResult {
+  let remote = match portal::run(Duration::from_secs(12), portal::open_for_insert()) {
+    Ok(Ok(remote)) => Arc::new(remote),
+    Ok(Err(err)) => {
+      log::warn!("wayland_insert open_failed reason={}", err.label());
+      return InsertResult::Failed;
+    }
+    Err(_) => {
+      log::warn!("wayland_insert open_failed reason=run_error");
+      return InsertResult::Failed;
+    }
+  };
+
+  let result = if wayland_typeable_ascii(text) {
+    let timeout = Duration::from_secs(10)
+      + Duration::from_millis(25).saturating_mul(text.chars().count() as u32);
+    let remote_for_type = Arc::clone(&remote);
+    let owned = text.to_string();
+    match portal::run(timeout, async move {
+      remote_for_type.type_ascii(&owned).await
+    }) {
+      Ok(Ok(())) => InsertResult::Inserted {
+        method: "portal_keysym",
+      },
+      Ok(Err(_)) => {
+        log::warn!("wayland_insert type_ascii_failed");
+        InsertResult::Failed
+      }
+      Err(_) => {
+        log::warn!("wayland_insert type_ascii_timed_out");
+        InsertResult::Failed
+      }
+    }
+  } else {
+    let remote_for_press = Arc::clone(&remote);
+    paste::paste_text(text, |chord| {
+      let remote_ref = Arc::clone(&remote_for_press);
+      match portal::run(Duration::from_secs(2), async move {
+        remote_ref.press_chord(chord).await
+      }) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(err),
+        Err(err) => Err(err.to_string()),
+      }
+    })
+  };
+
+  // Always close the session, even if typing timed out mid-key, so the
+  // compositor releases any held keys.
+  let remote_for_close = Arc::clone(&remote);
+  let _ = portal::run(Duration::from_secs(2), async move {
+    remote_for_close.close().await;
+  });
+
+  result
+}
+
+pub fn init(app: &tauri::AppHandle) {
+  portal::init(app);
+}
+
 pub fn insert_text(text: &str, check_focus: bool) -> InsertResult {
   let _guard = INSERT_LOCK
     .lock()
     .unwrap_or_else(|poisoned| poisoned.into_inner());
+  if is_wayland_session() {
+    return insert_text_wayland(text);
+  }
   if typeable_ascii(text) {
     super::fallback::insert_text(text, check_focus)
   } else {
@@ -278,6 +347,46 @@ fn resolve_exec_path() -> Result<String> {
     .into_os_string()
     .into_string()
     .map_err(|_| anyhow!("executable path is not valid UTF-8"))
+}
+
+fn portal_desktop_entry(exec: &str) -> Result<String> {
+  if exec.is_empty() {
+    return Err(anyhow!("desktop entry executable path is empty"));
+  }
+  if exec.chars().any(char::is_control) {
+    return Err(anyhow!("desktop entry executable path contains control characters"));
+  }
+  Ok(format!(
+    "[Desktop Entry]\nType=Application\nName=TypeAloud\nExec={}\nIcon=typealoud\nTerminal=false\nNoDisplay=true\n",
+    exec_quote(exec)
+  ))
+}
+
+fn ensure_desktop_entry_at(path: &Path, appimage: Option<&str>) -> Result<bool> {
+  let Some(exec) = appimage.filter(|v| !v.is_empty()) else {
+    return Ok(false);
+  };
+  let desired = portal_desktop_entry(exec)?;
+  if std::fs::read_to_string(path).ok().as_deref() == Some(desired.as_str()) {
+    return Ok(false);
+  }
+  crate::settings::atomic_write(path, &desired)?;
+  Ok(true)
+}
+
+fn ensure_desktop_entry() -> bool {
+  let Some(data_dir) = dirs::data_dir() else {
+    return false;
+  };
+  let appimage = std::env::var("APPIMAGE").ok();
+  let path = data_dir.join("applications").join(AUTOSTART_FILE_NAME);
+  match ensure_desktop_entry_at(&path, appimage.as_deref()) {
+    Ok(wrote) => wrote,
+    Err(err) => {
+      log::warn!("failed to write AppImage desktop entry: {err}");
+      false
+    }
+  }
 }
 
 pub fn set_auto_launch(enabled: bool) -> Result<()> {
@@ -409,5 +518,41 @@ mod tests {
     assert!(!wants_x11_backend(true, Some(""), None));
     assert!(!wants_x11_backend(true, Some(":0"), Some("wayland")));
     assert!(!wants_x11_backend(true, Some(":0"), Some("x11")));
+  }
+
+  #[test]
+  fn ensure_desktop_entry_at_writes_once_and_rewrites_on_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("applications").join(AUTOSTART_FILE_NAME);
+
+    assert!(!ensure_desktop_entry_at(&path, None).unwrap());
+    assert!(!ensure_desktop_entry_at(&path, Some("")).unwrap());
+    assert!(!path.exists());
+
+    assert!(ensure_desktop_entry_at(&path, Some("/tmp/TypeAloud.AppImage")).unwrap());
+    let first = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+      first,
+      "[Desktop Entry]\nType=Application\nName=TypeAloud\nExec=\"/tmp/TypeAloud.AppImage\"\nIcon=typealoud\nTerminal=false\nNoDisplay=true\n"
+    );
+
+    // Identical content reports unchanged without rewriting.
+    assert!(!ensure_desktop_entry_at(&path, Some("/tmp/TypeAloud.AppImage")).unwrap());
+
+    // Changed AppImage path rewrites the desktop file.
+    assert!(ensure_desktop_entry_at(&path, Some("/opt/New Dir/TypeAloud.AppImage")).unwrap());
+    let second = std::fs::read_to_string(&path).unwrap();
+    assert!(second.contains("Exec=\"/opt/New Dir/TypeAloud.AppImage\""));
+  }
+
+  #[test]
+  fn wayland_typeable_ascii_accepts_single_line_printable_ascii_only() {
+    assert!(wayland_typeable_ascii("Hello, TypeAloud 123! ~"));
+    assert!(wayland_typeable_ascii(""));
+    assert!(!wayland_typeable_ascii("Line 1\nLine 2"));
+    assert!(!wayland_typeable_ascii("Line 1\r"));
+    assert!(!wayland_typeable_ascii("Tab\there"));
+    assert!(!wayland_typeable_ascii("你好"));
+    assert!(!wayland_typeable_ascii("Hello 🎙️"));
   }
 }

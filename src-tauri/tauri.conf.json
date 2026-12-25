@@ -71,13 +71,19 @@
         "depends": [
           "libasound2t64 | libasound2",
           "libxdo3"
-        ]
+        ],
+        "files": {
+          "/usr/share/applications/com.tao.typealoud.desktop": "linux/com.tao.typealoud.desktop"
+        }
       },
       "rpm": {
         "depends": [
           "alsa-lib",
           "libxdo.so.3()(64bit)"
-        ]
+        ],
+        "files": {
+          "/usr/share/applications/com.tao.typealoud.desktop": "linux/com.tao.typealoud.desktop"
+        }
       }
     },
     "icon": [

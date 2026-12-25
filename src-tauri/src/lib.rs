@@ -230,6 +230,8 @@ pub fn run() {
       let accessibility = commands::current_accessibility_granted();
       *app.state::<state::AppState>().accessibility.lock().unwrap() = Some(accessibility);
 
+      #[cfg(target_os = "linux")]
+      platform::init(app.handle());
       let hotkey_handle = hotkey::start_listener(&app.handle(), config.shortcut.clone());
       *app.state::<state::AppState>().hotkey.lock().unwrap() = Some(hotkey_handle);
 
@@ -326,6 +328,9 @@ pub fn run() {
       commands::check_accessibility_permission,
       commands::request_accessibility_permission,
       commands::recheck_accessibility_permission,
+      commands::get_linux_input_status,
+      commands::request_linux_typing,
+      commands::request_linux_hotkey,
       commands::get_recent_activities,
       commands::read_debug_audio,
       commands::delete_history_item,

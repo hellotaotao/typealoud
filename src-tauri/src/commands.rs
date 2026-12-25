@@ -2180,6 +2180,39 @@ fn sync_accessibility_status(
 }
 
 #[tauri::command]
+pub fn get_linux_input_status() -> Option<Value> {
+  #[cfg(target_os = "linux")]
+  return serde_json::to_value(platform::portal::status()).ok();
+  #[cfg(not(target_os = "linux"))]
+  None
+}
+
+#[tauri::command]
+pub async fn request_linux_typing() -> Option<Value> {
+  #[cfg(target_os = "linux")]
+  {
+    let status = match platform::portal::spawn(platform::portal::request_typing()).await {
+      Ok(status) => status,
+      Err(err) => {
+        log::warn!("request_linux_typing task failed: {err}");
+        platform::portal::status()
+      }
+    };
+    serde_json::to_value(status).ok()
+  }
+  #[cfg(not(target_os = "linux"))]
+  None
+}
+
+#[tauri::command]
+pub fn request_linux_hotkey() -> Option<Value> {
+  #[cfg(target_os = "linux")]
+  return serde_json::to_value(platform::portal::request_hotkey()).ok();
+  #[cfg(not(target_os = "linux"))]
+  None
+}
+
+#[tauri::command]
 pub fn get_recent_activities() -> Result<Vec<Value>, String> {
   history::read_history_entries().map_err(stringify_error)
 }

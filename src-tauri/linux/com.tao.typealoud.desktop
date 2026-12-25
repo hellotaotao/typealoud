@@ -1,0 +1,9 @@
+# Portals identify the app by its ID (com.tao.typealoud), while Tauri's bundler
+# names its own desktop entry TypeAloud.desktop.
+[Desktop Entry]
+Type=Application
+Name=TypeAloud
+Exec=typealoud
+Icon=typealoud
+Terminal=false
+NoDisplay=true
