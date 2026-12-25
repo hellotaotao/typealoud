@@ -15,7 +15,7 @@ use gtk::gdk;
 use gtk::glib;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod paste;
@@ -25,12 +25,62 @@ mod paste;
 pub use super::fallback::{
   accessibility_granted, accessibility_required, app_bundle_path, attach_app_drag_source,
   focused_window_center, microphone_status, migrate_legacy_login_item,
-  open_accessibility_settings, open_microphone_settings, open_url, reveal_app_in_finder,
+  open_accessibility_settings, open_microphone_settings, reveal_app_in_finder,
   supports_local_first, watch_app_activation,
 };
 
 const AUTOSTART_FILE_NAME: &str = "com.tao.typealoud.desktop";
 static INSERT_LOCK: Mutex<()> = Mutex::new(());
+static WAYLAND_SESSION: OnceLock<bool> = OnceLock::new();
+static FORCED_X11_BACKEND: AtomicBool = AtomicBool::new(false);
+
+fn wayland_session(session_type: Option<&str>, wayland_display: Option<&str>) -> bool {
+  if let Some(session) = session_type {
+    if session.eq_ignore_ascii_case("x11") {
+      return false;
+    }
+    if session.eq_ignore_ascii_case("wayland") {
+      return true;
+    }
+  }
+  wayland_display.is_some_and(|v| !v.is_empty())
+}
+
+pub fn is_wayland_session() -> bool {
+  *WAYLAND_SESSION.get_or_init(|| {
+    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    wayland_session(session_type.as_deref(), wayland_display.as_deref())
+  })
+}
+
+fn wants_x11_backend(wayland: bool, display: Option<&str>, gdk_backend: Option<&str>) -> bool {
+  wayland
+    && display.is_some_and(|v| !v.is_empty())
+    && gdk_backend.map_or(true, str::is_empty)
+}
+
+pub fn prepare_environment() {
+  let wayland = is_wayland_session();
+  let display = std::env::var("DISPLAY").ok();
+  let gdk_backend = std::env::var("GDK_BACKEND").ok();
+  if wants_x11_backend(wayland, display.as_deref(), gdk_backend.as_deref()) {
+    // Native Wayland lets the floating prompt steal focus and restricts clipboard access.
+    std::env::set_var("GDK_BACKEND", "x11");
+    FORCED_X11_BACKEND.store(true, Ordering::SeqCst);
+  }
+}
+
+pub fn open_url(url: &str) -> Result<()> {
+  let mut cmd = std::process::Command::new("xdg-open");
+  cmd.arg(url);
+  if FORCED_X11_BACKEND.load(Ordering::SeqCst) {
+    // Do not force child browsers onto XWayland just because we set it for ourselves.
+    cmd.env_remove("GDK_BACKEND");
+  }
+  cmd.status()?;
+  Ok(())
+}
 
 pub(super) fn on_main_cancellable<T: Send + 'static>(
   timeout: Duration,
@@ -328,5 +378,36 @@ mod tests {
         (Key::Control, Direction::Release),
       ]
     );
+  }
+
+  #[test]
+  fn wayland_session_detects_wayland_and_respects_x11_override() {
+    assert!(wayland_session(Some("wayland"), None));
+    assert!(wayland_session(Some("Wayland"), None));
+    assert!(wayland_session(Some("WAYLAND"), Some("")));
+    assert!(wayland_session(None, Some("wayland-0")));
+    assert!(wayland_session(Some(""), Some("wayland-0")));
+    assert!(wayland_session(Some("tty"), Some("wayland-1")));
+
+    assert!(!wayland_session(Some("x11"), None));
+    assert!(!wayland_session(Some("x11"), Some("wayland-0")));
+    assert!(!wayland_session(Some("X11"), Some("wayland-0")));
+    assert!(!wayland_session(None, None));
+    assert!(!wayland_session(None, Some("")));
+    assert!(!wayland_session(Some(""), Some("")));
+    assert!(!wayland_session(Some("mir"), None));
+  }
+
+  #[test]
+  fn wants_x11_backend_requires_wayland_display_and_unset_gdk_backend() {
+    assert!(wants_x11_backend(true, Some(":0"), None));
+    assert!(wants_x11_backend(true, Some(":0"), Some("")));
+
+    assert!(!wants_x11_backend(false, Some(":0"), None));
+    assert!(!wants_x11_backend(false, Some(":0"), Some("")));
+    assert!(!wants_x11_backend(true, None, None));
+    assert!(!wants_x11_backend(true, Some(""), None));
+    assert!(!wants_x11_backend(true, Some(":0"), Some("wayland")));
+    assert!(!wants_x11_backend(true, Some(":0"), Some("x11")));
   }
 }

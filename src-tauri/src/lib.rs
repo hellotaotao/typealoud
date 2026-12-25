@@ -48,6 +48,9 @@ const LAUNCH_ACTIVATION_GRACE: std::time::Duration = std::time::Duration::from_s
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  // Picks XWayland on Wayland desktops; must come before any thread or window.
+  #[cfg(target_os = "linux")]
+  platform::prepare_environment();
   // Before anything resolves the data directory under the current identifier.
   settings::migrate_legacy_app_data();
   // Without WebView2 no window can open and the app would exit silently.
