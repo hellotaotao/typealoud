@@ -1,43 +1,70 @@
+//! Platform implementation for Linux.
+//!
+//! * Clipboard writes and XDG autostart use GTK and desktop entries directly.
+//! * Text insertion serializes through a mutex: printable ASCII (plus newline,
+//!   carriage return, and tab) goes through `fallback::insert_text` (`enigo`),
+//!   while everything else (CJK, emoji, etc.) goes through clipboard-backed
+//!   paste (`paste::paste_text`) because XTEST/libxdo drops non-ASCII characters
+//!   and stalls the desktop.
+//! * All other contract functions delegate to `super::fallback`.
+
+use super::InsertResult;
 use anyhow::{anyhow, Context, Result};
+use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use gtk::gdk;
 use gtk::glib;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-// Re-export the full platform contract; attach_app_drag_source has no Linux call sites.
+mod paste;
+
+// Re-export the remaining platform contract; attach_app_drag_source has no Linux call sites.
 #[allow(unused_imports)]
 pub use super::fallback::{
   accessibility_granted, accessibility_required, app_bundle_path, attach_app_drag_source,
-  focused_window_center, insert_text, microphone_status, migrate_legacy_login_item,
+  focused_window_center, microphone_status, migrate_legacy_login_item,
   open_accessibility_settings, open_microphone_settings, open_url, reveal_app_in_finder,
   supports_local_first, watch_app_activation,
 };
 
 const AUTOSTART_FILE_NAME: &str = "com.tao.typealoud.desktop";
+static INSERT_LOCK: Mutex<()> = Mutex::new(());
 
-fn on_main<T: Send + 'static>(
+pub(super) fn on_main_cancellable<T: Send + 'static>(
   timeout: Duration,
-  f: impl FnOnce() -> T + Send + 'static,
+  f: impl FnOnce(&Arc<AtomicBool>) -> T + Send + 'static,
+  on_late: impl FnOnce(T) + Send + 'static,
 ) -> Result<T> {
   if gtk::is_initialized_main_thread() {
-    return Ok(f());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    return Ok(f(&cancelled));
   }
 
   // Do NOT use MainContext::invoke: when no thread owns the context at that
   // instant it runs the closure on the calling worker thread, and GTK then
   // panics. idle_source_new always dispatches on the main context loop.
+  let started = Arc::new(AtomicBool::new(false));
+  let started_flag = Arc::clone(&started);
   let cancelled = Arc::new(AtomicBool::new(false));
   let cancelled_flag = Arc::clone(&cancelled);
+  let delivered = Arc::new(AtomicBool::new(false));
+  let delivered_flag = Arc::clone(&delivered);
   let (tx, rx) = mpsc::sync_channel(1);
   let mut task = Some(f);
+  let mut late_cleanup = Some(on_late);
 
   let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
-    // If the wait timed out, the closure must not run later.
-    if !cancelled_flag.swap(true, Ordering::SeqCst) {
+    // If the wait timed out before starting, the closure must not run later.
+    if !started_flag.swap(true, Ordering::SeqCst) {
       if let Some(f) = task.take() {
-        let _ = tx.send(f());
+        let value = f(&cancelled_flag);
+        if !delivered_flag.swap(true, Ordering::SeqCst) {
+          let _ = tx.send(value);
+        } else if let Some(cleanup) = late_cleanup.take() {
+          cleanup(value);
+        }
       }
     }
     glib::ControlFlow::Break
@@ -47,9 +74,90 @@ fn on_main<T: Send + 'static>(
   match rx.recv_timeout(timeout) {
     Ok(value) => Ok(value),
     Err(error) => {
+      started.store(true, Ordering::SeqCst);
       cancelled.store(true, Ordering::SeqCst);
+      if delivered.swap(true, Ordering::SeqCst) {
+        if let Ok(value) = rx.recv() {
+          return Ok(value);
+        }
+      }
       Err(anyhow!("GTK main-thread dispatch failed: {error}"))
     }
+  }
+}
+
+pub(super) fn on_main<T: Send + 'static>(
+  timeout: Duration,
+  f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+  on_main_cancellable(timeout, move |_| f(), |_| {})
+}
+
+fn typeable_ascii(text: &str) -> bool {
+  text
+    .chars()
+    .all(|ch| matches!(ch, ' '..='~' | '\n' | '\r' | '\t'))
+}
+
+fn record_err(first_err: &mut Option<String>, res: Result<(), String>) -> bool {
+  match res {
+    Ok(()) => true,
+    Err(err) => {
+      if first_err.is_none() {
+        *first_err = Some(err);
+      }
+      false
+    }
+  }
+}
+
+fn press_chord_with(
+  chord: paste::Chord,
+  mut send: impl FnMut(Key, Direction) -> Result<(), String>,
+) -> Result<(), String> {
+  let mut first_err: Option<String> = None;
+  let mut ctrl_pressed = false;
+  let mut shift_pressed = false;
+
+  if record_err(&mut first_err, send(Key::Control, Direction::Press)) {
+    ctrl_pressed = true;
+    if matches!(chord, paste::Chord::CtrlShiftV) {
+      shift_pressed = record_err(&mut first_err, send(Key::Shift, Direction::Press));
+    }
+    if first_err.is_none() {
+      record_err(&mut first_err, send(Key::Unicode('v'), Direction::Click));
+    }
+  }
+
+  // Always attempt every release in reverse order so modifiers never stay stuck.
+  if shift_pressed {
+    record_err(&mut first_err, send(Key::Shift, Direction::Release));
+  }
+  if ctrl_pressed {
+    record_err(&mut first_err, send(Key::Control, Direction::Release));
+  }
+
+  match first_err {
+    Some(err) => Err(err),
+    None => Ok(()),
+  }
+}
+
+fn press_x11(chord: paste::Chord) -> Result<(), String> {
+  let mut enigo = Enigo::new(&Settings::default()).map_err(|err| err.to_string())?;
+  press_chord_with(chord, |key, dir| {
+    enigo.key(key, dir).map_err(|err| err.to_string())
+  })
+}
+
+pub fn insert_text(text: &str, check_focus: bool) -> InsertResult {
+  let _guard = INSERT_LOCK
+    .lock()
+    .unwrap_or_else(|poisoned| poisoned.into_inner());
+  if typeable_ascii(text) {
+    super::fallback::insert_text(text, check_focus)
+  } else {
+    paste::paste_text(text, press_x11)
   }
 }
 
@@ -184,5 +292,41 @@ mod tests {
     // Removing a missing file succeeds.
     write_autostart(&autostart_dir, None).unwrap();
     assert!(!desktop_file.exists());
+  }
+
+  #[test]
+  fn typeable_ascii_accepts_printable_ascii_and_whitespace_only() {
+    assert!(typeable_ascii("Hello, TypeAloud 123! ~"));
+    assert!(typeable_ascii("Line 1\nLine 2\r\n\tIndented"));
+    assert!(typeable_ascii(""));
+    assert!(!typeable_ascii("你好世界"));
+    assert!(!typeable_ascii("Hello 🎙️"));
+    assert!(!typeable_ascii("“curly quotes”"));
+  }
+
+  #[test]
+  fn press_chord_with_releases_in_reverse_order_even_on_errors() {
+    let mut events = Vec::new();
+    let res = press_chord_with(paste::Chord::CtrlShiftV, |key, dir| {
+      events.push((key, dir));
+      if key == Key::Unicode('v') {
+        Err("click failed".into())
+      } else if key == Key::Shift && dir == Direction::Release {
+        Err("shift release failed".into())
+      } else {
+        Ok(())
+      }
+    });
+    assert_eq!(res, Err("click failed".into()));
+    assert_eq!(
+      events,
+      vec![
+        (Key::Control, Direction::Press),
+        (Key::Shift, Direction::Press),
+        (Key::Unicode('v'), Direction::Click),
+        (Key::Shift, Direction::Release),
+        (Key::Control, Direction::Release),
+      ]
+    );
   }
 }
