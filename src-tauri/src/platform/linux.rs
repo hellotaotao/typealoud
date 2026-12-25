@@ -281,6 +281,9 @@ fn keep_prompt_unfocusable(app: &tauri::AppHandle) {
 pub fn init(app: &tauri::AppHandle) {
   keep_prompt_unfocusable(app);
   portal::init(app);
+  if let Err(err) = sync_autostart_on_init() {
+    log::warn!("failed to sync Linux autostart entry: {err}");
+  }
 }
 
 pub fn insert_text(text: &str, check_focus: bool) -> InsertResult {
@@ -406,10 +409,40 @@ fn ensure_desktop_entry() -> bool {
   }
 }
 
+fn autostart_dir() -> Result<std::path::PathBuf> {
+  Ok(
+    dirs::config_dir()
+      .ok_or_else(|| anyhow!("cannot determine XDG config directory"))?
+      .join("autostart"),
+  )
+}
+
+fn ensure_autostart_if_missing(dir: &Path, enabled: bool, exec: &str) -> Result<()> {
+  if !enabled {
+    return Ok(());
+  }
+  let path = dir.join(AUTOSTART_FILE_NAME);
+  // symlink_metadata does not follow targets, so a dangling symlink counts as existing.
+  match std::fs::symlink_metadata(&path) {
+    Ok(_) => return Ok(()),
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+    Err(err) => return Err(err).with_context(|| format!("failed to inspect {}", path.display())),
+  }
+  write_autostart(dir, Some(exec))
+}
+
+fn sync_autostart_on_init() -> Result<()> {
+  let config = crate::settings::read_config()?;
+  if !config.auto_launch {
+    return Ok(());
+  }
+  let dir = autostart_dir()?;
+  let exec = resolve_exec_path()?;
+  ensure_autostart_if_missing(&dir, config.auto_launch, &exec)
+}
+
 pub fn set_auto_launch(enabled: bool) -> Result<()> {
-  let dir = dirs::config_dir()
-    .ok_or_else(|| anyhow!("cannot determine XDG config directory"))?
-    .join("autostart");
+  let dir = autostart_dir()?;
   if enabled {
     let exec = resolve_exec_path()?;
     write_autostart(&dir, Some(&exec))
@@ -571,5 +604,38 @@ mod tests {
     assert!(!wayland_typeable_ascii("Tab\there"));
     assert!(!wayland_typeable_ascii("你好"));
     assert!(!wayland_typeable_ascii("Hello 🎙️"));
+  }
+
+  #[test]
+  fn ensure_autostart_if_missing_handles_enabled_existing_and_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let autostart_dir = dir.path().join("autostart");
+    let desktop_file = autostart_dir.join(AUTOSTART_FILE_NAME);
+
+    // Setting off + missing: writes nothing.
+    ensure_autostart_if_missing(&autostart_dir, false, "/usr/bin/typealoud").unwrap();
+    assert!(!desktop_file.exists());
+
+    // Setting on + missing: writes the autostart entry.
+    ensure_autostart_if_missing(&autostart_dir, true, "/usr/bin/typealoud").unwrap();
+    let written = std::fs::read_to_string(&desktop_file).unwrap();
+    assert!(written.contains("Exec=\"/usr/bin/typealoud\""));
+
+    // Setting on + existing (even disabled / different content): leaves untouched.
+    let disabled_entry = "[Desktop Entry]\nType=Application\nHidden=true\n";
+    std::fs::write(&desktop_file, disabled_entry).unwrap();
+    ensure_autostart_if_missing(&autostart_dir, true, "/opt/other/typealoud").unwrap();
+    assert_eq!(std::fs::read_to_string(&desktop_file).unwrap(), disabled_entry);
+
+    // Setting on + dangling symlink: leaves untouched.
+    std::fs::remove_file(&desktop_file).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/target", &desktop_file).unwrap();
+    ensure_autostart_if_missing(&autostart_dir, true, "/usr/bin/typealoud").unwrap();
+    let meta = std::fs::symlink_metadata(&desktop_file).unwrap();
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(
+      std::fs::read_link(&desktop_file).unwrap(),
+      Path::new("/nonexistent/target")
+    );
   }
 }
