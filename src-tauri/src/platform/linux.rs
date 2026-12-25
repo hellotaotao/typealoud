@@ -262,7 +262,24 @@ fn insert_text_wayland(text: &str) -> InsertResult {
   result
 }
 
+/// GNOME asks every shown window to take the keyboard focus. The toolkit makes
+/// the prompt accept it after its first draw, and dictated text would then land
+/// in the prompt instead of the user's window. This handler runs right after
+/// the toolkit's own one.
+fn keep_prompt_unfocusable(app: &tauri::AppHandle) {
+  use gtk::prelude::{GtkWindowExt, WidgetExt};
+  use tauri::Manager;
+  let Some(Ok(prompt)) = app.get_webview_window("input-prompt").map(|w| w.gtk_window()) else {
+    return;
+  };
+  prompt.connect_draw(|window, _| {
+    window.set_accept_focus(false);
+    glib::Propagation::Proceed
+  });
+}
+
 pub fn init(app: &tauri::AppHandle) {
+  keep_prompt_unfocusable(app);
   portal::init(app);
 }
 
