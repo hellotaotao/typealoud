@@ -28,25 +28,62 @@
     }
   }
 
+  const LINUX_PROBE_TIMEOUT_MS = 8000;
+
   // WebKitGTK cannot record, and ALSA always lists a "default" device, so a
   // missing one shows up only when it is opened. A stream that opens but never
   // delivers audio is not a pass; a sound server can take over a second to start,
   // so silence gets one longer try.
   async function probeLinux(ipc) {
+    let settled = false;
+    let timedOut = false;
+    let timerId = null;
+    const timeoutPromise = new Promise((resolve) => {
+      timerId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        timedOut = true;
+        console.warn("Linux microphone probe timed out");
+        resolve("error");
+      }, LINUX_PROBE_TIMEOUT_MS);
+    });
+
+    const runProbe = async () => {
+      try {
+        let sawSamples = false;
+        for (const seconds of [1, 3]) {
+          if (timedOut) return "error";
+          const summary = await ipc.invoke("probe-native-capture", seconds);
+          if (timedOut) return "error";
+          const text = String(summary || "");
+          const hasSamples = !/\bin_samples=0\b/.test(text);
+          const peakMatch = text.match(/\bpeak=([^\s]+)/);
+          const peak = peakMatch ? Number(peakMatch[1]) : Number.NaN;
+          // Summaries without a parseable peak (older format) count by in_samples alone.
+          const hasSignal = Number.isFinite(peak) ? peak !== 0 : true;
+          if (hasSamples) sawSamples = true;
+          if (hasSamples && hasSignal) return "ok";
+        }
+        if (sawSamples) return "silent";
+        console.warn("Linux microphone probe got no audio");
+        return "error";
+      } catch (error) {
+        if (timedOut) return "error";
+        const message = error?.message || String(error);
+        if (/no default input device|no longer available|unplugged|no such (file|device)/i.test(message)) {
+          return "no-device";
+        }
+        console.warn("Linux microphone probe failed:", error);
+        return "error";
+      } finally {
+        settled = true;
+      }
+    };
+
     try {
-      for (const seconds of [1, 3]) {
-        const summary = await ipc.invoke("probe-native-capture", seconds);
-        if (!/\bin_samples=0\b/.test(summary)) return "ok";
-      }
-      console.warn("Linux microphone probe got no audio");
-      return "error";
-    } catch (error) {
-      const message = error?.message || String(error);
-      if (/no default input device|no longer available|unplugged|no such (file|device)/i.test(message)) {
-        return "no-device";
-      }
-      console.warn("Linux microphone probe failed:", error);
-      return "error";
+      return await Promise.race([runProbe(), timeoutPromise]);
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
     }
   }
 

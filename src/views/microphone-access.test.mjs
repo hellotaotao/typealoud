@@ -3,17 +3,32 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function micHarness(getUserMedia, invoke = async () => ({ status: "granted" })) {
+function micHarness(getUserMedia, invoke = async () => ({ status: "granted" }), { timers } = {}) {
   const warns = [];
+  const scheduled = [];
+  let nextTimerId = 1;
+  const fakeSetTimeout = timers
+    ? (fn, ms) => {
+        const id = nextTimerId++;
+        scheduled.push({ id, fn, ms, cleared: false });
+        return id;
+      }
+    : setTimeout;
+  const fakeClearTimeout = timers
+    ? (id) => {
+        const entry = scheduled.find((item) => item.id === id);
+        if (entry) entry.cleared = true;
+      }
+    : clearTimeout;
   const context = vm.createContext({
     window: {},
     navigator: { mediaDevices: { getUserMedia } },
     console: { warn: (...args) => warns.push(args) },
-    setTimeout,
-    clearTimeout,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
   });
   vm.runInContext(readFileSync(new URL("./microphone-access.js", import.meta.url), "utf8"), context);
-  return { mic: context.window.TypeAloudMicrophone, ipc: { invoke }, warns };
+  return { mic: context.window.TypeAloudMicrophone, ipc: { invoke }, warns, scheduled };
 }
 
 function extractFunction(file, name) {
@@ -94,6 +109,138 @@ test("linux probe retries once for longer when a stream delivers no audio", asyn
   }
 });
 
+test("linux probe distinguishes silent zero-peak streams from active audio and empty captures", async () => {
+  const cases = [
+    {
+      summaries: [
+        "device=default in_rate=44100 in_samples=44100 out_samples=16000 peak=0.0000 env_db=-96",
+        "device=default in_rate=44100 in_samples=132300 out_samples=48000 peak=0.0000 env_db=-96",
+      ],
+      expected: "silent",
+      seconds: [1, 3],
+      warns: 0,
+    },
+    {
+      summaries: [
+        "device=default in_rate=44100 in_samples=44100 out_samples=16000 peak=0.0000 env_db=-96",
+        "device=default in_rate=44100 in_samples=132300 out_samples=48000 peak=0.0123 env_db=-40",
+      ],
+      expected: "ok",
+      seconds: [1, 3],
+      warns: 0,
+    },
+    {
+      summaries: [
+        "device=default in_rate=44100 in_samples=0 out_samples=0 peak=0.0000 env_db=-96",
+        "device=default in_rate=44100 in_samples=0 out_samples=0 peak=0.0000 env_db=-96",
+      ],
+      expected: "error",
+      seconds: [1, 3],
+      warns: 1,
+    },
+    {
+      summaries: [
+        "device=default in_rate=44100 in_samples=44100 out_samples=16000 peak=0.0000 env_db=-96",
+        "device=default in_rate=44100 in_samples=0 out_samples=0 peak=0.0000 env_db=-96",
+      ],
+      expected: "silent",
+      seconds: [1, 3],
+      warns: 0,
+    },
+  ];
+  for (const { summaries, expected, seconds, warns: expectedWarns } of cases) {
+    const asked = [];
+    const { mic, ipc, warns } = micHarness(
+      async () => assert.fail("linux probe must not call getUserMedia"),
+      async (_cmd, value) => {
+        asked.push(value);
+        return summaries[asked.length - 1];
+      }
+    );
+    assert.equal(await mic.probe(ipc, "linux"), expected);
+    assert.deepEqual(asked, seconds);
+    assert.equal(warns.length, expectedWarns);
+  }
+});
+
+test("linux probe clears timer on completion and times out at 8s without second try or late rejection leak", async () => {
+  // Clears timer when probe resolves first.
+  {
+    const { mic, ipc, warns, scheduled } = micHarness(
+      async () => assert.fail("linux probe must not call getUserMedia"),
+      async () => "device=default in_rate=44100 in_samples=44100 out_samples=16000 peak=0.0123 env_db=-40",
+      { timers: true }
+    );
+    assert.equal(await mic.probe(ipc, "linux"), "ok");
+    assert.equal(warns.length, 0);
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].ms, 8000);
+    assert.equal(scheduled[0].cleared, true);
+  }
+
+  // Hanging invoke times out once with one warning and never starts the second try.
+  {
+    let resolveFirst;
+    const asked = [];
+    const { mic, ipc, warns, scheduled } = micHarness(
+      async () => assert.fail("linux probe must not call getUserMedia"),
+      (_cmd, seconds) => {
+        asked.push(seconds);
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      },
+      { timers: true }
+    );
+    const pending = mic.probe(ipc, "linux");
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].ms, 8000);
+    scheduled[0].fn();
+    assert.equal(await pending, "error");
+    assert.equal(warns.length, 1);
+    assert.equal(scheduled[0].cleared, true);
+    assert.deepEqual(asked, [1]);
+
+    // Resolving the stale first invoke after timeout must not start the 3s retry.
+    resolveFirst("device=default in_rate=44100 in_samples=0 out_samples=0 peak=0.0000");
+    await new Promise(setImmediate);
+    assert.deepEqual(asked, [1]);
+    assert.equal(warns.length, 1);
+  }
+
+  // Late rejection after timeout is swallowed without unhandledRejection or extra warning.
+  {
+    let rejectFirst;
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const asked = [];
+      const { mic, ipc, warns, scheduled } = micHarness(
+        async () => assert.fail("linux probe must not call getUserMedia"),
+        (_cmd, seconds) => {
+          asked.push(seconds);
+          return new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        },
+        { timers: true }
+      );
+      const pending = mic.probe(ipc, "linux");
+      scheduled[0].fn();
+      assert.equal(await pending, "error");
+      assert.equal(warns.length, 1);
+      rejectFirst(new Error("sound server died"));
+      await new Promise(setImmediate);
+      assert.deepEqual(asked, [1]);
+      assert.equal(warns.length, 1);
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  }
+});
+
 test("settings requestMicrophonePermission skips TypeAloudMicrophone.probe on macOS and probes on linux", async () => {
   let macProbes = 0;
   const macButton = { disabled: false };
@@ -140,6 +287,7 @@ test("settings requestMicrophonePermission skips TypeAloudMicrophone.probe on ma
 test("linux Settings displays failed probe outcomes without hiding the check button", async () => {
   for (const [outcome, expectedKey, expectedOk] of [
     ["no-device", "microphoneAccess.unavailable", false],
+    ["silent", "microphoneAccess.silent", false],
     ["error", "microphoneAccess.error", false],
     ["ok", "settings.permission.granted", true],
     [null, "settings.permission.granted", true],

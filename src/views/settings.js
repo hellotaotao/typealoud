@@ -2521,9 +2521,17 @@ async function checkMicrophonePermissionStatus() {
       }
       const settingsButton = document.getElementById("openWindowsMicrophoneSettings");
       if (settingsButton) settingsButton.hidden = value !== "denied";
-    } else if (currentSettings?.os === "linux" && (linuxMicrophoneOutcome === "no-device" || linuxMicrophoneOutcome === "error")) {
+    } else if (
+      currentSettings?.os === "linux" &&
+      (linuxMicrophoneOutcome === "no-device" || linuxMicrophoneOutcome === "silent" || linuxMicrophoneOutcome === "error")
+    ) {
       // Backend permission is always "granted" on Linux; surface a failed capture probe instead.
-      statusElement.textContent = translate(linuxMicrophoneOutcome === "no-device" ? "microphoneAccess.unavailable" : "microphoneAccess.error");
+      const key = linuxMicrophoneOutcome === "no-device"
+        ? "microphoneAccess.unavailable"
+        : linuxMicrophoneOutcome === "silent"
+          ? "microphoneAccess.silent"
+          : "microphoneAccess.error";
+      statusElement.textContent = translate(key);
       statusElement.className = "permission-status denied";
     } else if (status === "granted") {
       statusElement.textContent = translate("settings.permission.granted");
