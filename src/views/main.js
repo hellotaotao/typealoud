@@ -125,7 +125,7 @@ async function initializeMainPage() {
   // First launch (or the flag was never set): take over with the onboarding
   // wizard. Strictly `=== false` so a settings-load error doesn't flash it.
   if (cachedSettings?.onboardingCompleted === false) {
-    showOnboarding();
+    openUnfinishedOnboarding();
   } else if (cachedSettings?.shortcutPromptDue) {
     showShortcutIntro();
   }
@@ -173,6 +173,7 @@ function bindEvents() {
     }
   });
   document.getElementById("obLocalManualBtn")?.addEventListener("click", () => void obManualInstall());
+  document.getElementById("obDownloadStopBtn")?.addEventListener("click", () => void obStopDownload());
   document.getElementById("obMoreToggle")?.addEventListener("click", () => {
     obMoreExpanded = !obMoreExpanded;
     renderObLocal();
@@ -208,6 +209,9 @@ function bindEvents() {
     };
     obLocalErrors[model] = payload.state === "error" ? (payload.message || t("onboarding.key.downloadFailed")) : "";
     if (payload.state === "error" && model !== NEMOTRON_LOCAL_MODEL) obLocalDownloadFailed.add(model);
+    // A download the user stopped must not start by itself on the next launch.
+    if (payload.state === "cancelled") saveObProgress({ declined: true });
+    else if (payload.state === "downloading") saveObProgress({ declined: false });
     renderHomeLocalReadiness();
     renderObLocal();
     renderObFooter();
@@ -1335,6 +1339,48 @@ let obPracticeAttempt = null;
 let obPracticePassed = false;
 let obTryFocused = false;
 let obShortcutPicker = null;
+// The model setup started downloading by itself, at most once per run.
+let obAutoDownloadModel = "";
+
+// How far an unfinished guide got: `step` last shown, `deferred` once it was
+// skipped before dictation could work, `declined` once a download was stopped.
+const OB_PROGRESS_KEY = "typealoud.onboardingProgress";
+
+function obProgress() {
+  try {
+    return JSON.parse(window.localStorage?.getItem(OB_PROGRESS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveObProgress(patch) {
+  if (cachedSettings?.onboardingCompleted !== false) return;
+  const current = obProgress();
+  if (Object.keys(patch).every((key) => current[key] === patch[key])) return;
+  try {
+    window.localStorage?.setItem(OB_PROGRESS_KEY, JSON.stringify({ ...current, ...patch }));
+  } catch (error) {
+    console.error("Failed to save setup progress:", error);
+  }
+}
+
+// A new install starts at the first page; one that quit or skipped before it
+// could dictate continues where it was.
+function openUnfinishedOnboarding() {
+  const progress = obProgress();
+  const dictated = cachedActivities.some((item) => item.pending !== true && item.success !== false);
+  if (progress.deferred && cachedSettings.engineReady && dictated) {
+    void finishOnboarding();
+    return;
+  }
+  const local = cachedSettings.provider === "local" && cachedSettings.localCapable === true;
+  showOnboarding(onboardingPolicy.onboardingResumeStep(obSteps(), {
+    step: progress.step,
+    engineReady: cachedSettings.engineReady === true,
+    downloads: local && !progress.declined,
+  }));
+}
 
 function obSteps() {
   const os = cachedSettings?.os || (/Mac/i.test(navigator.platform || "") ? "macos" : "windows");
@@ -1399,6 +1445,15 @@ function renderObResume() {
 }
 
 async function finishOnboarding() {
+  // Leaving before dictation can work postpones the guide once: Home keeps its
+  // "continue" link and the next launch reopens it. A second skip is final.
+  if (cachedSettings?.onboardingCompleted === false && onboardingVisible() &&
+      !obProgress().deferred && !obSetupItems().every(({ ok }) => ok)) {
+    saveObProgress({ deferred: true });
+    pauseOnboarding();
+    void refreshReadiness();
+    return;
+  }
   const overlay = document.getElementById("onboarding");
   if (overlay) overlay.hidden = true;
   obPaused = false;
@@ -1427,6 +1482,7 @@ function obMove(delta, { skip = false } = {}) {
   obCurrent = steps[Math.min(steps.length - 1, Math.max(0, steps.indexOf(obCurrent) + delta))];
   renderOnboarding();
   if (obCurrent === "microphone") void obRefreshMicState();
+  obMaybeAutoDownload();
 }
 
 function obScheduleAdvance(fromStep) {
@@ -1451,6 +1507,7 @@ function renderOnboarding() {
     }));
   }
   obRecordStep(obCurrent);
+  saveObProgress({ step: obCurrent });
   const usageCheck = document.getElementById("obUsageStatsCheck");
   if (usageCheck && cachedSettings) usageCheck.checked = cachedSettings.usageStats !== false;
   const polishCheck = document.getElementById("obPolishCheck");
@@ -1683,6 +1740,30 @@ async function obRefreshLocalStatus() {
   renderObLocal();
   renderObFooter();
   renderObFinal();
+  obMaybeAutoDownload();
+}
+
+// Starts the chosen local model by itself, once per run. The page names the
+// size and offers to stop; picking a cloud engine stops it too.
+function obMaybeAutoDownload() {
+  const model = cachedSettings?.model;
+  if (!onboardingVisible() || obAutoDownloadModel || obSelectionPending) return;
+  if (Object.values(obLocalStatuses).some((status) => status?.state === "downloading")) return;
+  if (!onboardingPolicy.onboardingAutoDownload(cachedSettings, obLocalStatuses[model], {
+    step: obCurrent,
+    steps: obSteps(),
+    declined: obProgress().declined === true,
+  })) return;
+  obAutoDownloadModel = model;
+  void obStartLocalDownload(model, { automatic: true });
+}
+
+async function obStopDownload() {
+  try {
+    await ipc.invoke("cancel-local-model-download");
+  } catch (error) {
+    console.error("Failed to stop the model download:", error);
+  }
 }
 
 async function obSelectLocal(model) {
@@ -1708,8 +1789,10 @@ async function obSelectLocal(model) {
   }
 }
 
-async function obStartLocalDownload(model) {
-  if (!await obSelectLocal(model)) return;
+async function obStartLocalDownload(model, { automatic = false } = {}) {
+  // An automatic start is for the engine already saved, and leaves the user on
+  // the page to read what is happening.
+  if (!automatic && !await obSelectLocal(model)) return;
   obLocalErrors[model] = "";
   const currentStatus = obLocalStatuses[model];
   obLocalVersions[model] = (obLocalVersions[model] || 0) + 1;
@@ -1722,8 +1805,10 @@ async function obStartLocalDownload(model) {
   renderObFooter();
   try {
     // The command resolves when the download finishes. Advance while it runs.
-    const download = ipc.invoke("download-local-model", model);
-    obScheduleAdvance("engine");
+    const download = automatic
+      ? ipc.invoke("download-local-model", model, false, true)
+      : ipc.invoke("download-local-model", model);
+    if (!automatic) obScheduleAdvance("engine");
     await download;
   } catch (error) {
     obLocalErrors[model] = String(error?.message || error);
@@ -1752,6 +1837,8 @@ async function obChooseCloud(provider) {
       const saved = await ipc.invoke("set-provider", provider);
       if (saved === false) throw new Error("Engine switch was not saved");
     });
+    // Nobody asked for a download that setup started by itself.
+    if (obLocalStatuses[obAutoDownloadModel]?.state === "downloading") void obStopDownload();
     await refreshReadiness();
     if (obEngineState().ready) obScheduleAdvance("engine");
   } catch (error) {
@@ -1848,7 +1935,11 @@ function renderObLocalCard(card, model) {
   const desc = card.querySelector(".ob-provider-desc");
   if (!desc) return;
   if (obLocalErrors[model]) desc.textContent = t("onboarding.key.localError", { reason: obLocalErrors[model] });
-  else if (state === "downloading") desc.textContent = obDownloadLabel(model);
+  else if (state === "downloading") {
+    desc.textContent = status.totalBytes
+      ? t("onboarding.key.localDownloading", { done: obFormatGB(status.downloadedBytes || 0), total: obFormatGB(status.totalBytes) })
+      : obDownloadLabel(model);
+  }
   else if (state === "ready") desc.textContent = t(selected ? "onboarding.key.localSelected" : "onboarding.key.localReady");
   else if (state === "partial") desc.textContent = t("onboarding.key.localResume");
   else desc.textContent = t("onboarding.key.localAbsent", { total: status?.totalBytes ? obFormatGB(status.totalBytes) : model === QWEN_LARGE_LOCAL_MODEL ? "~2.5 GB" : "~1.0 GB" });
@@ -1873,7 +1964,14 @@ function renderObLocal() {
   const title = document.getElementById("obKeyTitle");
   if (title) title.textContent = t("onboarding.key.titleLocalFirst");
   const lead = document.getElementById("obKeyLead");
-  if (lead) lead.textContent = t(tier === "cloud-default" ? "onboarding.key.leadCloudDefault" : "onboarding.key.leadLocalFirst");
+  const autoStatus = obLocalStatuses[obAutoDownloadModel];
+  if (lead) {
+    lead.textContent = autoStatus?.state === "downloading" && cachedSettings?.provider === "local"
+      ? t("onboarding.key.leadDownloading")
+      : t(tier === "cloud-default" ? "onboarding.key.leadCloudDefault" : "onboarding.key.leadLocalFirst");
+  }
+  const stop = document.getElementById("obDownloadStopBtn");
+  if (stop) stop.hidden = !Object.values(obLocalStatuses).some((status) => status?.state === "downloading");
   more.hidden = !obMoreExpanded;
   toggle.hidden = !available(layout.more).length;
   toggle.setAttribute("aria-expanded", String(obMoreExpanded));
@@ -1975,14 +2073,9 @@ function renderObFooter() {
   renderObDownloadFooter();
 }
 
-function renderObFinal() {
-  if (!onboardingVisible() || obCurrent !== "practice") {
-    obTryFocused = false;
-    obPracticeAttempt = null;
-    if (obCurrent !== "practice") obPracticePassed = false;
-    return;
-  }
-  const steps = [
+// What dictation needs before it can work, in page order.
+function obSetupItems() {
+  return [
     { step: "engine", icon: "graphic_eq", label: t("readiness.engine"), ok: obEngineState().ready },
     // Skipping the microphone test is not a verdict on capture. If permission
     // has not been checked, still let real dictation try to open the mic.
@@ -2003,6 +2096,16 @@ function renderObFinal() {
       },
     ] : []),
   ];
+}
+
+function renderObFinal() {
+  if (!onboardingVisible() || obCurrent !== "practice") {
+    obTryFocused = false;
+    obPracticeAttempt = null;
+    if (obCurrent !== "practice") obPracticePassed = false;
+    return;
+  }
+  const steps = obSetupItems();
   const ready = steps.every(({ ok }) => ok);
   renderObReadySummary(steps, ready);
   const title = document.getElementById("obTryTitle");

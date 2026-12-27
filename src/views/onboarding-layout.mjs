@@ -26,3 +26,25 @@ export function onboardingEngineState(settings, statuses) {
   const downloading = settings?.provider === "local" && statuses[settings.model]?.state === "downloading";
   return { selected: ready || downloading, ready };
 }
+
+// Setup downloads the chosen Qwen model without a click: a new install otherwise
+// leaves the guide with nothing that can transcribe. A machine that defaults to
+// the cloud has another provider here, so nothing starts until its user picks
+// local. `declined` means the user stopped a download; that stands.
+export function onboardingAutoDownload(settings, status, { step, steps, declined }) {
+  return settings?.onboardingCompleted === false &&
+    settings.localCapable === true &&
+    settings.provider === "local" &&
+    /^qwen/.test(settings.model || "") &&
+    ["absent", "partial"].includes(status?.state) &&
+    steps.indexOf(step) >= steps.indexOf("engine") &&
+    !declined;
+}
+
+// Where an unfinished guide reopens: the step it was left on, or the engine step
+// when that was passed without an engine and no download will fix it by itself.
+export function onboardingResumeStep(steps, { step, engineReady, downloads }) {
+  if (!steps.includes(step)) return "welcome";
+  const pastEngine = steps.indexOf(step) > steps.indexOf("engine");
+  return pastEngine && !engineReady && !downloads ? "engine" : step;
+}

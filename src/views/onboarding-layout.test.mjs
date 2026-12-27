@@ -36,3 +36,31 @@ test("selected downloading local engine permits Next but never unlocks practice"
   assert.deepEqual(module.onboardingEngineState({...settings, engineReady:true}, {qwen:{state:"ready"}}), {selected:true,ready:true});
   assert.deepEqual(module.onboardingEngineState({provider:"openrouter",engineReady:false}, {qwen:{state:"downloading"}}), {selected:false,ready:false});
 });
+
+const steps = module.onboardingSteps("windows", false);
+const fresh = { onboardingCompleted: false, localCapable: true, provider: "local", model: "qwen3-asr-0.6b-q8_0", engineReady: false };
+
+test("setup downloads the chosen local model by itself, but only once the user could have read why", () => {
+  const auto = (settings = {}, status = { state: "absent" }, at = {}) =>
+    module.onboardingAutoDownload({ ...fresh, ...settings }, status, { step: "engine", steps, declined: false, ...at });
+  assert.equal(auto(), true);
+  assert.equal(auto({}, { state: "partial" }, { step: "practice" }), true, "an interrupted download resumes on a later step");
+  for (const step of ["welcome", "privacy"]) assert.equal(auto({}, { state: "absent" }, { step }), false, step);
+  for (const state of ["ready", "downloading", "error"]) assert.equal(auto({}, { state }), false, state);
+  assert.equal(auto({}, null), false, "an unknown status must not start anything");
+  assert.equal(auto({ provider: "openrouter", model: "qwen/qwen3-asr-1.7b" }), false, "weak machines default to the cloud");
+  assert.equal(auto({ model: "nemotron-3.5" }), false);
+  assert.equal(auto({ localCapable: false }), false);
+  assert.equal(auto({ onboardingCompleted: true }), false, "Help replays the guide without downloading");
+  assert.equal(auto({}, { state: "partial" }, { declined: true }), false, "a stopped download stays stopped");
+});
+
+test("an unfinished guide reopens where it was left, or at the engine when that is what is missing", () => {
+  const resume = (state) => module.onboardingResumeStep(steps, { engineReady: false, downloads: false, ...state });
+  assert.equal(resume({ step: undefined }), "welcome");
+  assert.equal(resume({ step: "accessibility" }), "welcome", "a step this platform does not have");
+  assert.equal(resume({ step: "privacy" }), "privacy");
+  assert.equal(resume({ step: "practice" }), "engine");
+  assert.equal(resume({ step: "practice", downloads: true }), "practice");
+  assert.equal(resume({ step: "shortcut", engineReady: true }), "shortcut");
+});

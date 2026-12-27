@@ -8,12 +8,16 @@ download event on an older version says nothing about whether the install was ne
 | Event | When | Properties |
 |---|---|---|
 | `setup_baseline` | First launch of each version, once per install | `install_context` (`fresh` / `upgrade` / `unknown`), `previous_version` (upgrades with a known version), `model_state` (`ready` / `needs_download` / `needs_key` / `unknown`), `engine` |
-| `model_download_started` | The user starts a download | `model`, `trigger` |
+| `model_download_started` | A download starts: a click, or the setup guide itself (`trigger` = `automatic`, versions after 1.28.0) | `model`, `trigger` |
 | `model_download` | That download ends, once | `result` (`ok` / `error` / `cancelled`) and the diagnostics in `download_diag.rs` |
 | `first_success` | First dictation that works on a version | `engine` |
 | `first_dictation` | The very first dictation of the install, whatever its result | `result`, `engine` |
 | `daily_usage` | Each finished day | `dictations`, `failures`, ... (`app_version` is the version that ran that day) |
 | `app_active` | Each day the app runs, sent that day | `date` |
+
+After 1.28.0 `onboarding_completed` is sent when the guide is finished, or skipped a second time.
+Skipping it before dictation can work only postpones it to the next launch, so for those versions
+the event is no longer sent on that first skip.
 
 Every event's `app_version` is the version that recorded it, not the one that uploaded it. An install
 with no `setup_baseline` for a version had statistics off at that version's first launch (or ran it

@@ -220,8 +220,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   only the host of a failing URL, never its path or signed query. Each attempt records exactly one result, and a mirror that succeeds after a failed
   source is still `ok`. The same event carries `source_attempts` (every source tried per file, the
   cache included: who answered after redirects as origin/cdn/other/unknown, Range asked and honoured,
-  outcome), `duration_ms` and `trigger` (`user_retry` only when an earlier attempt is provable,
-  otherwise `unknown`). A mirror switch inside one attempt is never a new attempt.
+  outcome), `duration_ms` and `trigger` (`automatic` when setup started
+  it, `user_retry` only when an earlier attempt is provable, otherwise `unknown`). A mirror switch inside one attempt is never a new attempt.
 - `http.rs` — the only place HTTP clients are built (`client_builder`, `client`; a test fails on
   any other `reqwest::Client::builder()`/`new()`). reqwest 0.13, the one version in the app and the
   updater's too, verifies certificates through the operating system, so an antivirus or company
@@ -386,6 +386,12 @@ and its prompt and model parameters are fixed on the server; keep both true when
   readiness independently from provider/model intent. Download completion does not switch engines,
   with one exception: a download requested with `switchWhenReady` (Settings' "Download 1.7B" while
   Qwen is in use) switches to that model only if the engine is still the one in use at the request.
+- Setup starts the chosen Qwen model's download by itself once the privacy page is passed
+  (`onboardingAutoDownload`), and resumes an interrupted one on the next launch. It never does so
+  while a cloud provider is selected (weak machines), after the user stopped a download, or once
+  setup is complete. Picking a cloud engine stops a download that setup started. Skipping the guide
+  before dictation can work postpones it once: the next launch reopens it at the step it was left on,
+  and a second skip completes it. The progress lives in the main window's `localStorage`.
 - Qwen is one engine with two sizes. Home and Settings show Qwen and OpenRouter; OpenAI and Nemotron
   sit behind "More" unless one is in use. `qwenModel` (config `qwen_model`) remembers the last Qwen size,
   so returning to Qwen restores it. The 1.7B suggestion comes from this machine's measured 0.6B

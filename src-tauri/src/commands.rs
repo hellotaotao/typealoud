@@ -2274,6 +2274,7 @@ pub async fn download_local_model(
   state: State<'_, AppState>,
   model: Option<String>,
   switch_when_ready: Option<bool>,
+  automatic: Option<bool>,
 ) -> Result<bool, String> {
   let model = crate::local_asr::normalize_local_model_id(model.as_deref().unwrap_or(""));
   let switch_when_ready = switch_when_ready.unwrap_or(false);
@@ -2293,7 +2294,9 @@ pub async fn download_local_model(
     });
   }
 
-  let trigger = crate::download_diag::user_trigger(model, crate::local_asr::earlier_download_on_disk(model));
+  // Always classified, so a later click in this run counts as a retry.
+  let user_trigger = crate::download_diag::user_trigger(model, crate::local_asr::earlier_download_on_disk(model));
+  let trigger = if automatic.unwrap_or(false) { crate::download_diag::Trigger::Automatic } else { user_trigger };
   let trace = crate::download_diag::DownloadTrace::new(crate::local_asr::total_bytes_for(model))
     .with_trigger(trigger)
     .with_network(crate::local_asr::prefers_cn_mirrors(), platform::system_proxy_kind());

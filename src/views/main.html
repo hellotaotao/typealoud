@@ -52,7 +52,7 @@
           <p class="ob-lead" data-i18n="onboarding.privacy.lead">With a local model, speech becomes text on this computer — without uploading audio.</p>
           <div class="ob-privacy-lines">
             <div class="ob-privacy-line"><span class="material-icons" aria-hidden="true">person_outline</span><span data-i18n="onboarding.privacy.noAccount">No sign-up needed for local dictation</span></div>
-            <div class="ob-privacy-line"><span class="material-icons" aria-hidden="true">wifi_off</span><span data-i18n="onboarding.privacy.offline">Download the model once, then dictate offline</span></div>
+            <div class="ob-privacy-line"><span class="material-icons" aria-hidden="true">wifi_off</span><span data-i18n="onboarding.privacy.offline">Download the model once (about 1 GB), then dictate offline</span></div>
             <div class="ob-privacy-line"><span class="material-icons" aria-hidden="true">history</span><span data-i18n="onboarding.privacy.line2">History is stored only on this computer</span></div>
           </div>
           <label class="ob-usage-stats">
@@ -71,6 +71,7 @@
           <h1 id="obKeyTitle" data-i18n="onboarding.key.titleLocalFirst">Choose your transcription engine</h1>
           <p class="ob-lead" id="obKeyLead"></p>
           <div class="ob-engine-grid" id="obEngineMain"></div>
+          <button type="button" class="link-btn ob-cloud-toggle" id="obDownloadStopBtn" data-i18n="onboarding.key.stopDownload" hidden>Stop the download</button>
           <p class="ob-lead ob-manual-install" id="obLocalManual" hidden>
             <span id="obLocalManualHint"></span>
             <button type="button" class="link-btn" id="obLocalManualBtn" data-i18n="settings.localModel.manualInstall">Install from files…</button>

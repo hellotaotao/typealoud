@@ -157,7 +157,7 @@
     "open-release-page": [["version"]],
     "set-local-model": [["model"]],
     "open-local-model-panel": [["model"]],
-    "download-local-model": [["model"], ["switchWhenReady", "switch_when_ready"]],
+    "download-local-model": [["model"], ["switchWhenReady", "switch_when_ready"], ["automatic"]],
     "install-local-model-files": [["model"]],
     "get-manual-install-files": [["model"]],
     "get-local-model-status": [["model"]],

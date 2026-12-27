@@ -609,7 +609,7 @@ test("renderReadiness, renderObFinal and settings typing row handle Wayland and 
     t: (k) => k,
     renderObPracticeFeedback() {},
   });
-  vm.runInContext(`${extractFunction(mainSource, "renderObReadySummary")}\n${extractFunction(mainSource, "renderObFinal")}`, finalCtx);
+  vm.runInContext(`${extractFunction(mainSource, "renderObReadySummary")}\n${extractFunction(mainSource, "obSetupItems")}\n${extractFunction(mainSource, "renderObFinal")}`, finalCtx);
   finalCtx.renderObFinal();
   assert.equal(finalNodes.obTryBox.hidden, true);
   assert.ok(flatten(finalNodes.obChecklist).some((n) => n.textContent === "linuxInput.unsupported"));

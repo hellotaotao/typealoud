@@ -292,15 +292,17 @@ impl Endpoint {
   }
 }
 
-/// What started a download attempt, as far as the app can prove it. Every
-/// current caller is a click (Settings or onboarding); nothing retries a
-/// download on its own. A first attempt cannot be told apart from one after an
+/// What started a download attempt, as far as the app can prove it: a click in
+/// Settings or onboarding, or the setup guide itself, which starts the chosen
+/// model once per run while setup is unfinished. A first click cannot be told apart from one after an
 /// earlier run that left nothing on disk, so that case stays unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
   /// The user started it again after an earlier attempt for the same model:
   /// one in this run of the app, or one that left files on disk.
   UserRetry,
+  /// The setup guide started or resumed it without a click.
+  Automatic,
   Unknown,
 }
 
@@ -308,6 +310,7 @@ impl Trigger {
   pub fn label(self) -> &'static str {
     match self {
       Self::UserRetry => "user_retry",
+      Self::Automatic => "automatic",
       Self::Unknown => "unknown",
     }
   }
@@ -934,6 +937,8 @@ mod tests {
     let trace = DownloadTrace::new(10).with_trigger(Trigger::UserRetry);
     let properties = event_properties(&Ok(()), &trace);
     assert_eq!(properties["trigger"], "user_retry");
+    let automatic = DownloadTrace::new(10).with_trigger(Trigger::Automatic);
+    assert_eq!(event_properties(&Ok(()), &automatic)["trigger"], "automatic");
     assert!(properties["duration_ms"].is_u64());
     assert!(!properties.contains_key("source_attempts"), "no source was tried");
   }

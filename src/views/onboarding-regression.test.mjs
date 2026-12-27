@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 const source = readFileSync(new URL("./main.js", import.meta.url), "utf8");
 const html = readFileSync(new URL("./main.html", import.meta.url), "utf8");
+const policy = await import("./onboarding-layout.mjs");
 const css = readFileSync(new URL("./main.css", import.meta.url), "utf8");
 function extract(name) {
   const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
@@ -67,7 +68,7 @@ function microphoneHarness() {
     ipc: { invoke: async () => ({ status: "granted" }) },
     window: { TypeAloudMicrophone: { probe: () => new Promise(resolve => { probeCalls++; finishProbe = resolve; }) } },
     obSteps: () => ["microphone", "shortcut", "practice"], t: key => key,
-    renderObDownloadFooter() {}, renderObFinal() {},
+    renderObDownloadFooter() {}, renderObFinal() {}, obMaybeAutoDownload() {},
     renderOnboarding() { context.renderObFooter(); },
     obActionHint: label => ({ label }), obActionButton: (label, click) => ({ label, click }), obStatusPill: label => ({ label }),
     obScheduleAdvance() { assert.fail("the microphone step must not auto-advance"); },
@@ -265,7 +266,7 @@ test("ready practice hides the checklist and focuses without scrolling away the 
     document:{getElementById:id=>nodes[id]||null,querySelector:()=>page,createElement:testNode},
     makeIcon:name=>({...testNode(),textContent:name}),obDownloadLabel:()=>"Ready",renderObPracticeFeedback(){},
   });
-  vm.runInContext(extract("renderObReadySummary")+"\n"+extract("renderObFinal"),context);
+  vm.runInContext(["renderObReadySummary","obSetupItems","renderObFinal"].map(extract).join("\n"),context);
   context.renderObFinal();
   assert.equal(nodes.obChecklist.hidden,true);
   assert.equal(nodes.obChecklist.children.length,0);
@@ -553,4 +554,94 @@ test("only the one-time shortcut prompt uses a tester; Settings and onboarding l
   assert.deepEqual(invoked,[
     ["set-hotkey-probe",true],["set-hotkey-probe",false],
   ]);
+});
+
+function setupHarness({ progress = {}, settings = {}, status = "absent", step = "privacy", activities = [] } = {}) {
+  const stored = new Map([["typealoud.onboardingProgress", JSON.stringify(progress)]]);
+  const calls = [];
+  const overlay = { hidden: false };
+  const context = vm.createContext({
+    OB_PROGRESS_KEY: "typealoud.onboardingProgress",
+    cachedSettings: { onboardingCompleted: false, localCapable: true, provider: "local", model: "qwen-small", engineReady: false, os: "windows", ...settings },
+    cachedActivities: activities, onboardingPolicy: policy, console,
+    window: { localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) }, clearTimeout() {},
+      TypeAloudSettings: { runEngineChange: run => run() } },
+    document: { getElementById: id => id === "onboarding" ? overlay : null },
+    navigator: { platform: "Win32" }, t: key => key,
+    obCurrent: step, obPaused: false, obAdvanceTimer: null, obPracticeAttempt: null, obAxGranted: true, obMicState: "granted",
+    obKeyProvider: "openrouter", obKeyStatus: "idle", obKeyError: "",
+    obLocalStatuses: { "qwen-small": { state: status } }, obLocalErrors: {}, obLocalVersions: {}, obLocalDownloadFailed: new Set(),
+    obAutoDownloadModel: "", obSelectionPending: false, NEMOTRON_LOCAL_MODEL: "nemotron",
+    renderObResume() {}, renderObLocal() {}, renderObFooter() {}, renderObFinal() {}, renderObKey() {}, renderOnboarding() {},
+    syncHotkeyProbe() {}, refreshReadiness: async () => {}, obRefreshLocalStatus() {}, obRefreshMicState() {},
+    obStepSatisfied: () => true, obSelectLocal: async () => { calls.push(["select"]); return true; },
+    obScheduleAdvance: from => calls.push(["advance", from]),
+    showOnboarding: at => calls.push(["show", at]),
+    ipc: { invoke: async (...args) => { calls.push(args); return true; } },
+  });
+  vm.runInContext([
+    "obSteps", "onboardingVisible", "obProgress", "saveObProgress", "openUnfinishedOnboarding", "pauseOnboarding", "finishOnboarding",
+    "obMove", "obMaybeAutoDownload", "obStopDownload", "obStartLocalDownload", "obChooseCloud", "obEngineState", "obSetupItems",
+  ].map(extract).join("\n"), context);
+  return { context, calls, overlay, progress: () => JSON.parse(stored.get("typealoud.onboardingProgress")) };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("passing the privacy page starts the model download and stays on the engine page", async () => {
+  const { context, calls } = setupHarness();
+  context.obMaybeAutoDownload();
+  assert.deepEqual(calls, [], "nothing downloads before the privacy page is passed");
+  context.obMove(1);
+  await settle();
+  assert.equal(context.obCurrent, "engine");
+  assert.deepEqual(calls, [["download-local-model", "qwen-small", false, true]]);
+  context.obLocalStatuses["qwen-small"] = { state: "partial" };
+  context.obMaybeAutoDownload();
+  assert.equal(calls.length, 1, "it starts by itself at most once per run");
+});
+
+test("choosing a cloud engine stops a download setup started, and leaves one the user started", async () => {
+  for (const automatic of [true, false]) {
+    const { context, calls } = setupHarness({ step: "engine", status: "downloading" });
+    if (automatic) context.obAutoDownloadModel = "qwen-small";
+    await context.obChooseCloud("openrouter");
+    assert.equal(calls.some(([name]) => name === "cancel-local-model-download"), automatic);
+  }
+});
+
+test("skipping before dictation can work postpones the guide once, and the second skip completes it", async () => {
+  const { context, calls, overlay, progress } = setupHarness({ step: "practice", status: "downloading" });
+  await context.finishOnboarding();
+  assert.equal(overlay.hidden, true);
+  assert.equal(context.obPaused, true, "Home offers to continue");
+  assert.equal(progress().deferred, true);
+  assert.deepEqual(calls, []);
+  overlay.hidden = false;
+  await context.finishOnboarding();
+  assert.deepEqual(calls, [["set-onboarding-completed"]]);
+  assert.equal(context.obPaused, false);
+
+  const done = setupHarness({ step: "practice", status: "ready", settings: { engineReady: true } });
+  await done.context.finishOnboarding();
+  assert.deepEqual(done.calls, [["set-onboarding-completed"]], "a working setup completes at once");
+});
+
+test("the next launch reopens an unfinished guide, unless a postponed one is already dictating", async () => {
+  const first = setupHarness();
+  first.context.openUnfinishedOnboarding();
+  assert.deepEqual(first.calls, [["show", "welcome"]]);
+
+  const interrupted = setupHarness({ progress: { step: "microphone" }, status: "partial" });
+  interrupted.context.openUnfinishedOnboarding();
+  assert.deepEqual(interrupted.calls, [["show", "microphone"]]);
+
+  const stopped = setupHarness({ progress: { step: "practice", declined: true }, status: "partial" });
+  stopped.context.openUnfinishedOnboarding();
+  assert.deepEqual(stopped.calls, [["show", "engine"]]);
+
+  const working = setupHarness({ progress: { step: "practice", deferred: true }, settings: { engineReady: true }, activities: [{ text: "hi" }] });
+  working.overlay.hidden = true;
+  working.context.openUnfinishedOnboarding();
+  await settle();
+  assert.deepEqual(working.calls, [["set-onboarding-completed"]]);
 });
