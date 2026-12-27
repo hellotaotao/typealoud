@@ -253,7 +253,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   `app_active` event on each day the app runs (sent that day, so active days don't depend on a later
   launch), plus a few one-off onboarding events. `PRIVACY.md`
   is the public promise, so a change to what is recorded or sent must update it in the same commit.
-  Only counts and fixed labels, never text, audio, paths, device names or keys. Sends only from
+  Only counts, fixed labels and the time zone name, never text, audio, paths, device names or keys.
+  Sends only from
   official builds with `TYPEALOUD_POSTHOG_KEY` compiled in, and only after the onboarding privacy page
   was passed or onboarding completed. Turning `usage_stats` off deletes the file, ID included.
   Setup funnel (queries in `docs/setup-funnel.md`): `setup_baseline` once per install and version

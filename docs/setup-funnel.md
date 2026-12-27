@@ -79,3 +79,29 @@ How to read it:
   missing from it.
 - To count installs that ran on a day, including the current day and an install's last day, count
   distinct `distinct_id` of `app_active` by `properties.date` (versions after 1.26.1).
+
+## Where installs are
+
+Versions after 1.28.0 send `time_zone` (an IANA name such as `Asia/Shanghai`, or `unknown`) on every
+event. It is the computer's setting when the event is uploaded, not a location. Windows can report
+`Asia/Shanghai` for Hong Kong too, so read that zone as mainland China or Hong Kong there. Older
+versions only hint at it, through `prefer_cn` on `model_download` and `app_update`.
+
+```sql
+SELECT
+  zone,
+  count() AS installs,
+  countIf(dictations > 0) AS installs_dictating
+FROM (
+  SELECT
+    distinct_id,
+    argMax(properties.time_zone, timestamp) AS zone,
+    sumIf(toInt(properties.dictations), event = 'daily_usage') AS dictations
+  FROM events
+  WHERE properties.time_zone IS NOT NULL
+    AND timestamp > now() - INTERVAL 60 DAY
+  GROUP BY distinct_id
+)
+GROUP BY zone
+ORDER BY installs DESC
+```

@@ -184,7 +184,7 @@
           line2: "History is stored only on this computer",
           usageTitle: "Share anonymous usage counts",
           usageDesc:
-            "Once a day: how many dictations and characters, which engine, app and system version. Never audio, text or anything that identifies you. You can turn this off in Settings any time.",
+            "Once a day: how many dictations and characters, which engine, app and system version, and your time zone. Never audio, text or anything that identifies you. You can turn this off in Settings any time.",
         },
         polish: {
           title: "Turn on AI polish?",
@@ -563,7 +563,7 @@
         usageStats: {
           title: "Anonymous usage statistics",
           description:
-            "Once a day, send how many dictations and characters, which engine, app and system version. Never audio or text. Turning this off also deletes the counts not yet sent.",
+            "Once a day, send how many dictations and characters, which engine, app and system version, and your time zone. Never audio or text. Turning this off also deletes the counts not yet sent.",
           previewTitle: "View what is sent",
           previewDescription: "The exact content of the next upload, including today's running count.",
           previewAria: "Usage statistics preview",
@@ -1038,7 +1038,7 @@
           line2: "历史记录只保存在这台电脑上",
           usageTitle: "发送匿名使用统计",
           usageDesc:
-            "每天一次：听写了几次、多少字，用的哪个引擎、软件和系统版本。不含录音、文字，也没有能认出你的信息。随时可以在设置里关掉。",
+            "每天一次：听写了几次、多少字，用的哪个引擎、软件和系统版本，以及电脑的时区。不含录音、文字，也没有能认出你的信息。随时可以在设置里关掉。",
         },
         polish: {
           title: "要开 AI 润色吗？",
@@ -1413,7 +1413,7 @@
         },
         usageStats: {
           title: "匿名使用统计",
-          description: "每天发送一次：听写了几次、多少字，用的哪个引擎、软件和系统版本。不含录音和文字。关闭后，还没发出的统计也会一并删除。",
+          description: "每天发送一次：听写了几次、多少字，用的哪个引擎、软件和系统版本，以及电脑的时区。不含录音和文字。关闭后，还没发出的统计也会一并删除。",
           previewTitle: "查看发送的内容",
           previewDescription: "下一次上传的原始内容，包括今天到目前为止的计数。",
           previewAria: "使用统计预览",

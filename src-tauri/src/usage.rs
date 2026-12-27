@@ -5,6 +5,8 @@
 //! event on each day the app runs (sent that day), plus a handful of
 //! one-off onboarding events. Only counts and fixed labels ever enter this
 //! file: never transcript text, audio, dictionary entries, paths or API keys.
+//! Every row also carries the computer's time zone name, a rough hint about
+//! where TypeAloud is used (IP geolocation stays off).
 //!
 //! Only official builds with a compiled-in PostHog key send anything, and only
 //! after the user has passed the onboarding privacy page (or finished
@@ -454,6 +456,20 @@ pub fn delete_local_data() {
   }
 }
 
+/// The time zone as sent: an IANA name such as `Asia/Shanghai`, or `unknown`.
+/// On Linux it can come from a hand-edited file, so anything that doesn't look
+/// like a zone name (a path, free text) is not passed on. Windows can report
+/// `Asia/Shanghai` for Hong Kong too.
+fn time_zone_label(zone: Option<String>) -> String {
+  zone
+    .filter(|name| {
+      name.len() <= 64
+        && name.starts_with(|first: char| first.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+    })
+    .unwrap_or_else(|| "unknown".into())
+}
+
 fn common_properties() -> Map<String, Value> {
   let mut properties = Map::new();
   properties.insert("app_version".into(), json!(app_version()));
@@ -463,6 +479,7 @@ fn common_properties() -> Map<String, Value> {
     json!(sysinfo::System::os_version().unwrap_or_default()),
   );
   properties.insert("arch".into(), json!(std::env::consts::ARCH));
+  properties.insert("time_zone".into(), json!(time_zone_label(iana_time_zone::get_timezone().ok())));
   // No person profiles and no IP geolocation: events stay anonymous rows.
   properties.insert("$process_person_profile".into(), json!(false));
   properties.insert("$geoip_disable".into(), json!(true));
@@ -691,7 +708,7 @@ mod tests {
     keys.sort();
     assert_eq!(
       keys,
-      ["$geoip_disable", "$process_person_profile", "app_version", "arch", "date", "os", "os_version"]
+      ["$geoip_disable", "$process_person_profile", "app_version", "arch", "date", "os", "os_version", "time_zone"]
     );
   }
 
@@ -731,9 +748,21 @@ mod tests {
       keys,
       [
         "$geoip_disable", "$process_person_profile", "app_version", "arch", "date", "dictations",
-        "engine", "failures", "inserted_chars", "os", "os_version",
+        "engine", "failures", "inserted_chars", "os", "os_version", "time_zone",
       ]
     );
+  }
+
+  #[test]
+  fn only_a_time_zone_name_is_sent_as_the_time_zone() {
+    for zone in ["Asia/Shanghai", "America/Argentina/Buenos_Aires", "Etc/GMT+8", "America/Port-au-Prince", "UTC"] {
+      assert_eq!(time_zone_label(Some(zone.into())), zone);
+    }
+    for other in ["", "/home/someone/zone", "my own zone", "C:\\zone"] {
+      assert_eq!(time_zone_label(Some(other.into())), "unknown", "{other}");
+    }
+    assert_eq!(time_zone_label(Some("A".repeat(65))), "unknown");
+    assert_eq!(time_zone_label(None), "unknown");
   }
 
   #[test]
