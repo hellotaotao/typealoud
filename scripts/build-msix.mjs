@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   PLACEHOLDER_IDENTITY,
+  VC_RUNTIME_FILES,
+  isX64Pe,
   packageFileName,
   renderManifest,
   taskbarIconFiles,
@@ -77,6 +79,18 @@ fs.rmSync(layoutDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(layoutDir, "Assets"), { recursive: true });
 fs.writeFileSync(path.join(layoutDir, "AppxManifest.xml"), manifest);
 fs.copyFileSync(exePath, path.join(layoutDir, executable));
+fs.mkdirSync(path.join(layoutDir, "vc-runtime"));
+for (const name of VC_RUNTIME_FILES) {
+  const staged = path.join(targetDir, "vc-runtime", name);
+  if (fs.existsSync(staged) && isX64Pe(fs.readFileSync(staged))) {
+    fs.copyFileSync(staged, path.join(layoutDir, "vc-runtime", name));
+  } else if (process.platform === "win32" || !layoutOnly) {
+    console.error(`[build-msix] no 64-bit ${name} at ${staged} — src-tauri/build.rs stages it`);
+    process.exit(1);
+  } else {
+    console.warn(`[build-msix] not on Windows: the layout has no ${name}`);
+  }
+}
 for (const [, logo] of manifest.matchAll(/Assets\\([A-Za-z0-9]+\.png)/g)) {
   fs.copyFileSync(
     path.join(repoRoot, "src-tauri", "icons", logo),

@@ -5,6 +5,8 @@ import test from "node:test";
 import {
   PLACEHOLDER_IDENTITY,
   STARTUP_TASK_ID,
+  VC_RUNTIME_FILES,
+  isX64Pe,
   msixVersion,
   packageFileName,
   renderManifest,
@@ -107,4 +109,29 @@ test("every unplated taskbar icon exists at the size its name promises", () => {
     assert.ok(targets.some((name) => name.endsWith("_altform-unplated.png")));
     assert.ok(targets.some((name) => name.endsWith("_altform-lightunplated.png")));
   }
+});
+
+test("the Windows bundle carries every C++ runtime file under vc-runtime", () => {
+  const { bundle } = JSON.parse(
+    fs.readFileSync(new URL("../src-tauri/tauri.windows.conf.json", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(
+    Object.entries(bundle.resources).sort(),
+    VC_RUNTIME_FILES.map((name) => [`target/vc-runtime/${name}`, `vc-runtime/${name}`]).sort(),
+  );
+});
+
+test("only a 64-bit x86 Windows file passes as a runtime DLL", () => {
+  const pe = (machine) => {
+    const bytes = Buffer.alloc(0x80);
+    bytes.write("MZ");
+    bytes.writeUInt32LE(0x40, 0x3c);
+    bytes.write("PE\0\0", 0x40, "latin1");
+    bytes.writeUInt16LE(machine, 0x44);
+    return bytes;
+  };
+  assert.equal(isX64Pe(pe(0x8664)), true);
+  assert.equal(isX64Pe(pe(0x14c)), false);
+  assert.equal(isX64Pe(pe(0xaa64)), false);
+  assert.equal(isX64Pe(Buffer.from("not a DLL")), false);
 });

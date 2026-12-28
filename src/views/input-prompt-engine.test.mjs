@@ -195,6 +195,37 @@ test("missing local model blocks capture with a model-settings action", async ()
   assert.equal(h.prompt.localModelBtn.hidden, true);
 });
 
+test("a local engine that cannot start blocks capture until a new check passes", async () => {
+  let starts = false;
+  const h = harness({ invoke: async (command) => {
+    if (command === "get-settings") return { engineReady: false, engineBlocker: "local-engine-broken", model: "m" };
+    if (command === "check-local-engine") return starts;
+    return null;
+  } });
+  await h.prompt.startRecording();
+  assert.equal(h.microphones, 0);
+  assert.equal(h.prompt.promptText.textContent, "inputPrompt.localEngineBrokenTitle");
+  assert.equal(h.prompt.statusText.textContent, "inputPrompt.localEngineBroken");
+  assert.equal(h.prompt.localModelBtn.hidden, false);
+  starts = true;
+  await h.prompt.startRecording();
+  assert.equal(h.microphones, 1);
+});
+
+test("an engine that fails to start is named on the prompt and on the saved recording", async () => {
+  const h = harness({ invoke: async (command) => {
+    if (command === "transcribe-audio") throw "RETRY_LOCAL_ENGINE";
+    return null;
+  } });
+  h.prompt.recordingSessionId = 1;
+  await h.prompt.processRecording({
+    id: 1, provider: "local", mimeType: "audio/wav",
+    chunks: [new Blob([new Uint8Array([1])])],
+  });
+  assert.equal(h.prompt.statusText.textContent, "inputPrompt.localEngineBroken");
+  assert.equal(h.calls.filter(([command]) => command === "transcribe-audio").length, 1, "no automatic retry");
+});
+
 test("missing Nemotron opens its own model panel instead of the Qwen default", async () => {
   const model = "nemotron-3.5-asr-streaming-0.6b-q8_0";
   const h = harness({ invoke: async (command) => command === "get-settings"
@@ -235,6 +266,22 @@ test("LOCAL_MODEL_MISSING transcription errors reuse the local-model preflight m
   });
   assert.equal(h.prompt.statusText.textContent, "inputPrompt.localModelMissing");
   assert.equal(h.prompt.localModelBtn.hidden, false);
+});
+
+test("a pending recording carries its known cause only when there is one", async () => {
+  const calls = [];
+  const context = vm.createContext({
+    window: { __TAURI__: { core: { invoke: async (...args) => calls.push(args) }, event: { listen() {} } } },
+    document: { documentElement: { setAttribute() {} } },
+    Headers, Uint8Array, ArrayBuffer,
+  });
+  vm.runInContext(read("./ipc-bridge.js"), context);
+  const { invoke } = context.window.__TYPEALOUD_IPC__;
+  await invoke("save-pending-transcription", new Uint8Array([1]), "audio/wav", "pending-1", "RETRY_LOCAL_ENGINE");
+  await invoke("save-pending-transcription", new Uint8Array([1]), "audio/wav", "pending-2", undefined);
+  const code = ([, , options]) => new Headers(options.headers).get("failure-code");
+  assert.equal(code(calls[0]), "RETRY_LOCAL_ENGINE");
+  assert.equal(code(calls[1]), null);
 });
 
 test("raw-audio IPC uses session-provider at argument six", async () => {

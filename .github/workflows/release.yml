@@ -200,6 +200,12 @@ jobs:
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
 
+      # The installers are already in the draft here, but a failed leg keeps the
+      # draft unpublished.
+      - name: Check that the Windows installers carry the C++ runtime
+        if: matrix.label == 'Windows'
+        run: node scripts/check-windows-bundle.mjs
+
   release-notes:
     # Fills the release body with AI-generated bilingual notes covering
     # <previous v* tag>..<this tag>. Missing secret or any failure -> warning,

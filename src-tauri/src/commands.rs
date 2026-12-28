@@ -542,6 +542,14 @@ pub async fn prewarm_qwen_worker(
   Ok(outcome.is_ready())
 }
 
+/// Starts the local engine once and returns whether it can start. The recording
+/// window asks before refusing a dictation over an earlier failure, so a
+/// computer that has been fixed since works on the next press.
+#[tauri::command]
+pub async fn check_local_engine() -> bool {
+  crate::local_asr::engine_start::check().await
+}
+
 #[tauri::command]
 pub fn finish_qwen_worker_session(
   window: tauri::WebviewWindow,
@@ -1097,6 +1105,8 @@ pub(crate) fn sync_local_runtime(app: &AppHandle, config: &AppConfig) {
     crate::nemotron_asr::shutdown();
     if config.provider != crate::local_asr::LOCAL_PROVIDER {
       crate::local_asr::shutdown_resident_worker();
+    } else {
+      crate::local_asr::engine_start::check_in_background(app);
     }
   }
 }
@@ -1756,7 +1766,7 @@ pub async fn transcribe_audio(
         record_failed_transcription(
           &app,
           failure_id.as_deref(),
-          &error,
+          RetryFailure::Engine(&error),
           &audio_buffer,
           &mime,
         );
@@ -1855,14 +1865,16 @@ pub async fn transcribe_audio(
 
       // Only local recovery is persisted by the frontend.
       if !frontend_owns_hang_recovery(&error, session_provider) && !frontend_owns_recovery {
+        let error_text = error.to_string();
+        let failure = retry_failure(&error, &error_text);
         if let Some(audio) = audio_for_recovery.as_deref() {
           record_failed_transcription(
-            &app, failure_id.as_deref(), &error.to_string(), audio, &mime,
+            &app, failure_id.as_deref(), failure, audio, &mime,
           );
         } else {
           log::error!("recovery audio missing for a backend-owned failure");
-          let message = transcription_failure_message(&error.to_string());
-          if let Err(write_error) = append_activity(&message, false, Some(error.to_string())) {
+          let (message, error) = failure_row_text(failure);
+          if let Err(write_error) = append_activity(&message, false, Some(error.to_owned())) {
             log::warn!("failed to record transcription error: {write_error:#}");
           }
           let _ = app.emit("activity-updated", ());
@@ -2314,7 +2326,8 @@ pub async fn download_local_model(
     Ok(()) => {
       // Switch before announcing "ready", so a window that re-reads settings on
       // that event already sees the new engine.
-      if switch_when_ready {
+      let broken = status.state == "broken";
+      if switch_when_ready && !broken {
         let engine_now = settings::read_config().ok().map(|config| (config.provider, config.model));
         if engine_unchanged_since_request(&engine_at_request, &engine_now) {
           if let Err(error) = apply_local_model_change(&app, model) {
@@ -2328,7 +2341,7 @@ pub async fn download_local_model(
       }
       let _ = app.emit(
         "local-model-download-progress",
-        json!({ "model": model, "state": "ready", "downloadedBytes": status.downloaded_bytes, "totalBytes": status.total_bytes }),
+        json!({ "model": model, "state": if broken { "broken" } else { "ready" }, "downloadedBytes": status.downloaded_bytes, "totalBytes": status.total_bytes }),
       );
       Ok(true)
     }
@@ -2825,11 +2838,11 @@ fn append_activity(text: &str, success: bool, error: Option<String>) -> Result<(
 fn record_failed_transcription(
   app: &AppHandle,
   failure_id: Option<&str>,
-  error: &str,
+  failure: RetryFailure<'_>,
   audio: &[u8],
   mime: &str,
 ) {
-  let message = transcription_failure_message(error);
+  let (message, error) = failure_row_text(failure);
   match history::append_failed_audio(failure_id, &message, error, audio, mime) {
     Ok(saved) => {
       for audio_id in saved.dropped_audio_ids {
@@ -2852,6 +2865,22 @@ fn transcription_failure_message(error: &str) -> String {
   format!("Transcription failed: {error}")
 }
 
+/// The built-in reason an error carries, or its own text.
+fn retry_failure<'a>(error: &anyhow::Error, text: &'a str) -> RetryFailure<'a> {
+  match error.downcast_ref::<RetryError>() {
+    Some(code) => RetryFailure::BuiltIn(*code),
+    None => RetryFailure::Engine(text),
+  }
+}
+
+/// A History row's `text` and `error` for a failure.
+fn failure_row_text(failure: RetryFailure<'_>) -> (String, &str) {
+  match failure {
+    RetryFailure::BuiltIn(error) => (error.code().to_owned(), error.code()),
+    RetryFailure::Engine(error) => (transcription_failure_message(error), error),
+  }
+}
+
 // Re-records why a stored clip still has no text, after EVERY failure that gets
 // past loading its row — a missing key, an unreadable format and a dead network
 // all reach the user through this one path. A row left blaming a cause the user
@@ -2866,10 +2895,7 @@ fn refresh_failed_row(
   failure: RetryFailure<'_>,
   retryable: bool,
 ) -> String {
-  let (message, error) = match failure {
-    RetryFailure::BuiltIn(error) => (error.code().to_owned(), error.code()),
-    RetryFailure::Engine(error) => (transcription_failure_message(error), error),
-  };
+  let (message, error) = failure_row_text(failure);
   if let Err(write_error) = history::refresh_pending_failure(
     id, &message, error, retryable,
   ) {
@@ -2946,7 +2972,11 @@ pub async fn save_pending_transcription(
     if audio.len() > MAX_AUDIO_SIZE_BYTES {
       return Err("pending recovery audio exceeds the size limit".into());
     }
-    let saved = history::save_pending_audio(&recovery_id, &audio, &mime)
+    // The one failure the window can name; any other keeps the generic label.
+    let reason = request.headers().get("failure-code")
+      .is_some_and(|value| value.as_bytes() == RetryError::LocalEngine.code().as_bytes())
+      .then_some(RetryError::LocalEngine);
+    let saved = history::save_pending_audio(&recovery_id, &audio, &mime, reason)
       .map_err(stringify_error)?;
     for audio_id in saved.dropped_audio_ids {
       let _ = history::delete_debug_audio(&audio_id);
@@ -3044,7 +3074,7 @@ pub async fn retranscribe_pending(
   let raw = match result {
     Ok(raw) => raw,
     Err(error) => {
-      return Err(refresh_failed_row(&app, &id, RetryFailure::Engine(&error.to_string()), true))
+      return Err(refresh_failed_row(&app, &id, retry_failure(&error, &error.to_string()), true))
     }
   };
   let text = prepare_final_transcription(&raw);

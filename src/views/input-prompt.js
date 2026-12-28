@@ -352,6 +352,10 @@ function nativeCaptureError(error) {
   });
 }
 
+// The backend's code for a local engine whose program cannot start
+// (retry_error.rs). History shows its translation.
+const LOCAL_ENGINE_BROKEN = "RETRY_LOCAL_ENGINE";
+
 // Whether a failed transcription is worth one automatic retry. A hung/timed-out
 // decode is transient — the local watchdog (local_asr.rs) aborts a wedged
 // subprocess with a "treating as hung" message, and a network/hard timeout is
@@ -1424,10 +1428,10 @@ class VoiceInputPrompt {
     }
   }
 
-  preserveRecoveryAudio(session, { blob = null, wav = null, waitingRecorder = false } = {}) {
+  preserveRecoveryAudio(session, { blob = null, wav = null, waitingRecorder = false, failureCode } = {}) {
     this.recoverableAudioSessions ||= new Map();
     session.audioRecovery ||= {
-      id: `pending-${Date.now()}-${session.id}`, blob, wav, waitingRecorder,
+      id: `pending-${Date.now()}-${session.id}`, blob, wav, waitingRecorder, failureCode,
     };
     this.recoverableAudioSessions.set(session.id, session);
     void this.persistRecoveryAudio(session);
@@ -1470,7 +1474,8 @@ class VoiceInputPrompt {
       }
       this.assertSessionActive(session);
       await this.waitForSessionStage(session, "recovery", () =>
-        Promise.resolve(ipc.invoke("save-pending-transcription", recovery.wav, "audio/wav", recovery.id))
+        Promise.resolve(ipc.invoke("save-pending-transcription", recovery.wav, "audio/wav", recovery.id,
+          recovery.failureCode))
           .then((historyId) => {
             if (typeof historyId !== "string" || !historyId.trim()) {
               throw new Error("Missing audio recovery acknowledgment");
@@ -1726,6 +1731,12 @@ class VoiceInputPrompt {
       // can still be waiting for its model download. No API keys leave Rust.
       this.engineBlocker = settings.engineBlocker || "";
       this.engineBlockerModel = settings.model || null;
+      // An earlier failure to start may have been fixed since; ask again
+      // rather than refuse this dictation on an old verdict.
+      if (this.engineBlocker === "local-engine-broken" && await ipc.invoke("check-local-engine")) {
+        this.engineBlocker = "";
+        return true;
+      }
       return settings.engineReady !== false;
     } catch (error) {
       console.error("Failed to check engine readiness before recording:", error);
@@ -1759,6 +1770,12 @@ class VoiceInputPrompt {
       this.localModelBtn.hidden = false;
     }
     this.scheduleHidePrompt(15000);
+  }
+
+  showLocalEngineBroken(model = this.currentModel) {
+    this.showLocalModelMissing(model);
+    this.promptText.textContent = t("inputPrompt.localEngineBrokenTitle");
+    this.statusText.textContent = t("inputPrompt.localEngineBroken");
   }
 
   shouldUseNemotronLive(recordingSession) {
@@ -2742,6 +2759,7 @@ class VoiceInputPrompt {
       if (!(await this.hasReadyEngine())) {
         reportStartup("startup", "fallback");
         if (this.engineBlocker === "local-model-missing") this.showLocalModelMissing(this.engineBlockerModel);
+        else if (this.engineBlocker === "local-engine-broken") this.showLocalEngineBroken(this.engineBlockerModel);
         else this.showApiKeyRequired();
         return;
       }
@@ -3547,12 +3565,14 @@ class VoiceInputPrompt {
 
       // Audio/text recovery is background content custody, never pending FIFO
       // work. Keep source bytes until a real persistence ACK releases them.
+      const failureCode = message === LOCAL_ENGINE_BROKEN ? message : undefined;
       const wantsRecoveryAudio = !isCancelled && recordingSession.provider === "local" &&
         (useNemotronLive || useChunkedLocal || isRetryableTranscriptionError(message));
       if (wantsRecoveryAudio && (audioBlob || uploadBuffer)) {
         this.preserveRecoveryAudio(recordingSession, {
           blob: audioBlob,
           wav: uploadMime === "audio/wav" ? uploadBuffer : null,
+          failureCode,
         });
       } else if (wantsRecoveryAudio && !recordingSession.lifecycle.stopSeen) {
         // Failing before the recorder delivered anything at all — a chunk that
@@ -3560,7 +3580,7 @@ class VoiceInputPrompt {
         // hotkey is released. Register the session so the container that is
         // still on its way is saved for a manual retry.
         recordingSession.lifecycle.recoverLateRecorder = true;
-        this.preserveRecoveryAudio(recordingSession, { waitingRecorder: true });
+        this.preserveRecoveryAudio(recordingSession, { waitingRecorder: true, failureCode });
       }
 
       isCancelled ||= this.isSessionCancelled(recordingSession);
@@ -3577,6 +3597,8 @@ class VoiceInputPrompt {
         } else if (message.startsWith("LOCAL_MODEL_MISSING")) {
           this.showLocalModelMissing(this.currentProvider === "local"
             ? this.currentModel : recordingSession.captureModel);
+        } else if (message === LOCAL_ENGINE_BROKEN) {
+          this.showLocalEngineBroken(recordingSession.captureModel);
         } else if (/api key not configured/i.test(message) || /no api key/i.test(message)) {
           this.statusText.textContent = t("inputPrompt.noApiKey");
           this.statusText.style.color = "var(--status-warning-strong)";

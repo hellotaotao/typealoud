@@ -277,6 +277,7 @@ pub fn total_download_bytes() -> u64 {
   MODEL_ASSETS.iter().map(|a| a.size).sum::<u64>() + llama_zip_asset().size
 }
 
+pub(crate) mod engine_start;
 pub(crate) mod runtime_upgrade;
 #[cfg(test)]
 mod download_tests;
@@ -490,7 +491,10 @@ fn models_ready_at(dir: &Path) -> bool {
   qwen_files_present(dir, QWEN_MODEL_ID) == [true, true]
 }
 
+/// Every start of the engine goes through here.
 fn local_asr_command(program: PathBuf) -> tokio::process::Command {
+  #[cfg(windows)]
+  engine_start::ensure_vc_runtime(&program);
   let command = tokio::process::Command::new(program);
   #[cfg(target_os = "windows")]
   {
@@ -534,6 +538,12 @@ pub fn assets_ready_for(model: &str) -> bool {
       qwen_ready_at(&dir, model)
     }).unwrap_or(false),
   }
+}
+
+/// Whether this model's engine is installed but was found unable to start.
+pub fn engine_broken_for(model: &str) -> bool {
+  normalize_local_model_id(model) != NEMOTRON_MODEL_ID
+    && local_asr_dir().is_ok_and(|dir| engine_start::is_broken(&dir))
 }
 
 // ---------------------------------------------------------------------------
@@ -1441,13 +1451,16 @@ impl ResidentWorker {
     model: &'static str,
   ) -> Result<Self> {
     let runtime = selected_runtime(base);
-    match Self::spawn(base, ctx_size, session_id, runtime, model).await {
-      Ok(worker) => Ok(worker),
+    let started = match Self::spawn(base, ctx_size, session_id, runtime, model).await {
       Err(error) if runtime == Runtime::Gpu => {
         disable_gpu_for_process(&format!("worker start failed: {error:#}"));
         Self::spawn(base, ctx_size, session_id, Runtime::Cpu, model).await
       }
-      Err(error) => Err(error),
+      started => started,
+    };
+    match started {
+      Ok(worker) => Ok(worker),
+      Err(error) => Err(engine_start::explain(base, error).await),
     }
   }
 
@@ -2052,6 +2065,8 @@ async fn transcribe_wav_inner_for(
       resident_spawn_ms = Some(spawn_started.elapsed().as_millis());
       match result {
         Ok(worker) => Some(worker),
+        // The same program would fail the same way one-shot.
+        Err(error) if error.is::<crate::retry_error::RetryError>() => return Err(error),
         Err(error) => {
           log::warn!("local-asr: resident worker could not start, falling back to one-shot: {error:#}");
           None
@@ -2510,6 +2525,9 @@ fn qwen_status_at(dir: &Path, model: &str, downloading: bool) -> ModelStatus {
   }
   let state = if downloading {
     "downloading"
+  } else if complete && engine_start::is_broken(dir) {
+    // Everything is on disk, but the engine cannot start.
+    "broken"
   } else if complete {
     "ready"
   } else if downloaded > 0 {
@@ -2566,7 +2584,11 @@ async fn download_qwen_model(
   }
 
   ensure_bundled_runtime_at(&dir)?;
-  runtime_upgrade::install(&dir, Runtime::Cpu, &client, &cancel, &report, done, trace).await
+  runtime_upgrade::install(&dir, Runtime::Cpu, &client, &cancel, &report, done, trace).await?;
+  // Known before "ready" is announced. The files arrived either way, so an
+  // engine that still cannot start is not a failed download.
+  engine_start::check_at(&dir).await;
+  Ok(())
 }
 
 /// Extract the archive into bin/<LLAMA_BUILD>/, flattening every entry to its

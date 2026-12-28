@@ -13,6 +13,19 @@ export const PLACEHOLDER_IDENTITY = {
 // same string (STARTUP_TASK_ID there); msix-lib.test.mjs keeps them equal.
 export const STARTUP_TASK_ID = "TypeAloudStartup";
 
+// Microsoft's C++ runtime, staged by src-tauri/build.rs next to the app and
+// copied beside the local engine at run time (local_asr/engine_start.rs).
+export const VC_RUNTIME_FILES = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+
+// Whether a file's bytes are a 64-bit x86 Windows program or library.
+export function isX64Pe(bytes) {
+  if (bytes.length < 0x40 || bytes.toString("latin1", 0, 2) !== "MZ") return false;
+  const header = bytes.readUInt32LE(0x3c);
+  return bytes.length >= header + 6 &&
+    bytes.toString("latin1", header, header + 4) === "PE\0\0" &&
+    bytes.readUInt16LE(header + 4) === 0x8664;
+}
+
 // Taskbar and Start icon sizes. Windows draws the Square44x44 logo on a
 // coloured plate unless resources.pri offers an "unplated" image at the size it
 // wants; build/msix/Assets holds one per size, and each is also published as the

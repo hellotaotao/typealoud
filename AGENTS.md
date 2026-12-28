@@ -137,6 +137,10 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Chunks stay ≤ 75 s so every chunk maps to ctx 2048 and one worker serves the whole session.
   - Drain stdout and stderr concurrently. Partial text is visible progress, not streaming ASR.
   - Trust an extracted runtime only when its `.typealoud-runtime-sha256` stamp matches.
+  - Every engine process is created by `local_asr_command`. On Windows it first copies the bundled
+    Visual C++ runtime files missing from the engine's folder, since upstream's archives lack them; don't
+    start the CLI any other way. An engine that cannot start (`engine_start.rs`) is reported as model
+    state `broken`, blocker `local-engine-broken` and `RETRY_LOCAL_ENGINE`, never as ready.
   - Local ASR models and runtimes try upstreams first, then Cloudflare R2
     (`models.typealoud.app`), then Vercel (`typealoud.app/download`). The two Qwen
     upstreams keep their existing regional order. R2 and Vercel use the same object

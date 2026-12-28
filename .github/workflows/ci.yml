@@ -110,6 +110,10 @@ jobs:
       - name: Build (bundles for this host)
         run: npm run tauri -- build --target ${{ matrix.target }}
 
+      - name: Check that the Windows installers carry the C++ runtime
+        if: matrix.label == 'Windows'
+        run: node scripts/check-windows-bundle.mjs
+
       - name: Upload installers
         uses: actions/upload-artifact@v7
         with:

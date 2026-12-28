@@ -63,7 +63,7 @@ pub use linux::*;
 #[cfg(any(windows, test))]
 mod windows;
 #[cfg(windows)]
-pub use windows::{ensure_webview2_runtime, log_startup_task_state};
+pub use windows::{disable_missing_dll_boxes, ensure_webview2_runtime, log_startup_task_state};
 
 pub fn attach_child_to_job(_child: &tokio::process::Child) {
   #[cfg(windows)]

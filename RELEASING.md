@@ -301,6 +301,10 @@ the first run downloads the speech model and its inference runtime.
   `scripts/build-msix.mjs` copies them (also as the light-theme variant) and runs `makepri` to
   write `resources.pri`, failing if the index lacks them. Without it Windows draws the icon on a
   coloured plate.
+- *Visual C++ runtime*: the package carries the three files the downloaded engine needs in `vc-runtime/`,
+  and the app copies them beside the engine (`docs/local-asr.md`). The manifest declares no VCLibs
+  dependency; the engine is extracted outside the package, and whether VCLibs would reach it there is
+  untested.
 - *WebView2*: an MSIX can't install the runtime, and some Windows 10 machines lack it. Every Windows
   build checks for it before opening a window; when it's missing, a system dialog says so and offers
   Microsoft's download.
@@ -541,6 +545,8 @@ GitHub 匿名 API 限额(每小时 60 次)按访客 IP 计算,下载按钮碰不
 - *任务栏图标*:`build/msix/Assets` 放着 44×44 图标在各目标尺寸下的无底板版本。`scripts/build-msix.mjs`
   把它们复制进包(同时复制一份作浅色主题版),再用 `makepri` 生成 `resources.pri`,索引里缺了它们就直接报错。
   没有这个文件,Windows 会把图标画在一块彩色底板上。
+- *Visual C++ 运行库*:包里的 `vc-runtime/` 带着引擎需要的三个文件,应用会把它们复制到引擎旁边
+  (见 `docs/local-asr.md`)。清单没有声明 VCLibs 依赖:引擎解压在包外面,VCLibs 对它有没有用还没测过。
 - *WebView2*:MSIX 没法替用户装运行时,有些 Windows 10 机器上没有。所有 Windows 版本都在开窗口之前检查;缺了就弹系统
   对话框说明,并提供微软的下载链接。
 

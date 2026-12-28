@@ -167,22 +167,25 @@ pub fn save_pending_audio(
   recovery_id: &str,
   bytes: &[u8],
   mime: &str,
+  reason: Option<crate::retry_error::RetryError>,
 ) -> Result<RecoveryWrite> {
   save_pending_audio_in(
     &settings::history_path()?, &settings::debug_audio_dir()?, recovery_id, bytes, mime,
-    HISTORY_CAP,
+    reason, HISTORY_CAP,
   )
 }
 
 // The stable-id path is for late recorder audio. An IPC acknowledgement can
 // time out after native persistence succeeds, so retries must compare the
 // actual stored audio and must never overwrite a different clip with that id.
+#[allow(clippy::too_many_arguments)]
 pub fn save_pending_audio_in(
   path: &Path,
   audio_dir: &Path,
   recovery_id: &str,
   bytes: &[u8],
   mime: &str,
+  reason: Option<crate::retry_error::RetryError>,
   cap: usize,
 ) -> Result<RecoveryWrite> {
   anyhow::ensure!(cap > 0, "recovery history capacity must be positive");
@@ -219,10 +222,10 @@ pub fn save_pending_audio_in(
   }
   entries.insert(0, json!({
     "id": recovery_id,
-    "text": "",
+    "text": reason.map_or("", |reason| reason.code()),
     "timestamp": chrono::Utc::now().to_rfc3339(),
     "success": false,
-    "error": null,
+    "error": reason.map(|reason| reason.code()),
     "pending": true,
     "audioId": recovery_id,
     "audioMime": mime,
@@ -816,7 +819,7 @@ mod tests {
     let audio_dir = temp.path().join("audio");
     for _ in 0..2 {
       let saved = save_pending_audio_in(
-        &path, &audio_dir, "pending-100-1", &[1, 2, 3], "audio/mp4", 100,
+        &path, &audio_dir, "pending-100-1", &[1, 2, 3], "audio/mp4", None, 100,
       ).unwrap();
       assert_eq!(saved.entry_id, "pending-100-1");
     }
@@ -829,17 +832,31 @@ mod tests {
   }
 
   #[test]
+  fn pending_audio_recovery_keeps_the_reason_it_was_given() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("history.json");
+    save_pending_audio_in(
+      &path, &temp.path().join("audio"), "pending-100-4", &[1], "audio/wav",
+      Some(crate::retry_error::RetryError::LocalEngine), 100,
+    ).unwrap();
+    let entries = read_history_entries_from(&path).unwrap();
+    assert_eq!(entries[0]["text"], "RETRY_LOCAL_ENGINE");
+    assert_eq!(entries[0]["error"], "RETRY_LOCAL_ENGINE");
+    assert_eq!(entries[0]["pending"], true);
+  }
+
+  #[test]
   fn pending_audio_recovery_rejects_different_bytes_and_mime_for_the_same_id() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("history.json");
     let audio_dir = temp.path().join("audio");
-    save_pending_audio_in(&path, &audio_dir, "pending-100-2", &[1], "audio/wav", 100)
+    save_pending_audio_in(&path, &audio_dir, "pending-100-2", &[1], "audio/wav", None, 100)
       .unwrap();
     assert!(save_pending_audio_in(
-      &path, &audio_dir, "pending-100-2", &[2], "audio/wav", 100,
+      &path, &audio_dir, "pending-100-2", &[2], "audio/wav", None, 100,
     ).is_err());
     assert!(save_pending_audio_in(
-      &path, &audio_dir, "pending-100-2", &[1], "audio/mp4", 100,
+      &path, &audio_dir, "pending-100-2", &[1], "audio/mp4", None, 100,
     ).is_err());
     assert_eq!(read_debug_audio_in(&audio_dir, "pending-100-2").unwrap().0, vec![1]);
     assert_eq!(read_history_entries_from(&path).unwrap().len(), 1);
@@ -853,7 +870,7 @@ mod tests {
     fs::write(&blocked_parent, "not a directory").unwrap();
     let audio_dir = temp.path().join("audio");
     assert!(save_pending_audio_in(
-      &blocked_parent.join("history.json"), &audio_dir, "pending-100-3", &[1], "audio/wav", 100,
+      &blocked_parent.join("history.json"), &audio_dir, "pending-100-3", &[1], "audio/wav", None, 100,
     ).is_err());
     assert_eq!(fs::read_dir(&audio_dir).unwrap().count(), 0);
   }

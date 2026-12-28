@@ -403,7 +403,12 @@ pub struct SettingsPayload {
 
 impl SettingsPayload {
   pub fn from_config(config: &AppConfig) -> Self {
-    Self::from_config_with(config, crate::local_asr::assets_ready_for(&config.model))
+    let mut payload = Self::from_config_with(config, crate::local_asr::assets_ready_for(&config.model));
+    if payload.provider == "local" && payload.engine_ready && crate::local_asr::engine_broken_for(&config.model) {
+      payload.engine_ready = false;
+      payload.engine_blocker = "local-engine-broken";
+    }
+    payload
   }
 
   /// `local_model_ready` injected for tests (assets_ready_for() reads the real

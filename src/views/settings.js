@@ -372,6 +372,7 @@ function engineStatus(entry) {
     if (status.state === "unknown") return { key: "settings.flow.unavailable", tone: "warn" };
     if (status.state === "ready") return { key: "settings.engine.status.ready", tone: "ok" };
     if (status.state === "downloading") return { key: "settings.engine.status.downloading", tone: "busy" };
+    if (status.state === "broken") return { key: "settings.engine.status.broken", tone: "warn" };
     return { key: "settings.engine.status.needsDownload", tone: "warn" };
   }
   return !keyProblem(entry.value)
@@ -566,9 +567,10 @@ function renderConnection() {
     byId("nemoInfo").hidden = qwen;
     byId("qwenSizePicker").hidden = !qwen;
     const state = status?.state;
-    const canDownload = ["absent", "partial", "error"].includes(state);
+    const canDownload = ["absent", "partial", "error", "broken"].includes(state);
     apply.textContent = state === "ready" ? flowText("useLocal")
       : !canDownload ? flowText("done")
+      : state === "broken" ? translate("settings.localModel.repair")
       : shouldSwitchAfterDownload() ? flowText("downloadSwitch")
       : translate(state === "partial" ? "settings.localModel.resume" : "settings.localModel.download");
     apply.disabled = busy;
@@ -639,7 +641,7 @@ async function applyConnection() {
   try {
     if (local) {
       const state = localModelStatuses.get(local)?.state;
-      if (["absent", "partial", "error"].includes(state)) {
+      if (["absent", "partial", "error", "broken"].includes(state)) {
         void handleLocalModelAction({ switchWhenReady: shouldSwitchAfterDownload() });
         return;
       }
@@ -746,6 +748,7 @@ function qwenSizeBadge(choice) {
     const percent = status.totalBytes ? Math.floor(100 * (status.downloadedBytes || 0) / status.totalBytes) : 0;
     return translate("settings.engine.qwenSize.downloading", { percent });
   }
+  if (status?.state === "broken") return translate("settings.engine.status.broken");
   return translate("settings.engine.qwenSize.absent");
 }
 
@@ -1249,7 +1252,8 @@ function renderLocalModelPanel(status) {
   // Also offered in the "partial" state: an interrupted download leaves up to
   // ~1 GB of .part files behind, and resuming is not the only way out of it.
   const isPartial = status.state === "partial";
-  deleteBtn.classList.toggle("hidden", status.state !== "ready" && !isPartial);
+  const isBroken = status.state === "broken";
+  deleteBtn.classList.toggle("hidden", status.state !== "ready" && !isPartial && !isBroken);
   deleteBtn.textContent = translate(
     isPartial ? "settings.localModel.deletePartial" : "settings.localModel.delete"
   );
@@ -1271,6 +1275,11 @@ function renderLocalModelPanel(status) {
     });
     actionBtn.classList.remove("hidden");
     actionBtn.textContent = translate("settings.localModel.cancel");
+  } else if (isBroken) {
+    // The files are all here; downloading again replaces the engine's program.
+    statusEl.textContent = translate("settings.localModel.statusBroken");
+    actionBtn.classList.remove("hidden");
+    actionBtn.textContent = translate("settings.localModel.repair");
   } else {
     statusEl.textContent =
       status.state === "partial"
@@ -1335,7 +1344,7 @@ async function handleLocalModelAction({ switchWhenReady = false } = {}) {
 // model is still missing.
 function manualInstallOffered(model, state) {
   return model !== NEMOTRON_LOCAL_MODEL && localModelDownloadFailed.has(model) &&
-    !["ready", "downloading", "unsupported"].includes(state);
+    !["ready", "broken", "downloading", "unsupported"].includes(state);
 }
 
 function renderManualInstallEntry(state) {
@@ -1409,6 +1418,7 @@ function setupLocalModelSync() {
     return;
   }
   localModelSyncBound = true;
+  ipc.on("local-engine-changed", () => void refreshLocalModelStatus());
   ipc.on("local-model-download-progress", (_event, payload) => {
     if (!payload) {
       return;

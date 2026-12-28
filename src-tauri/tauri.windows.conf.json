@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "target/vc-runtime/msvcp140.dll": "vc-runtime/msvcp140.dll",
+      "target/vc-runtime/vcruntime140.dll": "vc-runtime/vcruntime140.dll",
+      "target/vc-runtime/vcruntime140_1.dll": "vc-runtime/vcruntime140_1.dll"
+    }
+  }
+}

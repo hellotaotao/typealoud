@@ -222,6 +222,12 @@ function bindEvents() {
     }
   });
 
+  // The local engine was found unable to start, or starts again.
+  ipc.on("local-engine-changed", () => {
+    void refreshReadiness();
+    if (onboardingVisible()) void obRefreshLocalStatus();
+  });
+
   ipc.on("microphone-status-changed", () => {
     void refreshReadiness();
     if (onboardingVisible()) void obRefreshMicState();
@@ -950,6 +956,7 @@ function engineReadinessLabel(option) {
       ? Math.min(100, Math.max(0, Math.floor(100 * status.downloadedBytes / status.totalBytes))) : null;
     return percent === null ? t("home.engineDownloading") : t("home.engineDownloadProgress", { percent });
   }
+  if (status.state === "broken") return t("home.engineBroken");
   return t(option.model ? "home.engineNeedsDownload" : "home.engineNeedsSetup");
 }
 
@@ -1942,6 +1949,7 @@ function renderObLocalCard(card, model) {
   }
   else if (state === "ready") desc.textContent = t(selected ? "onboarding.key.localSelected" : "onboarding.key.localReady");
   else if (state === "partial") desc.textContent = t("onboarding.key.localResume");
+  else if (state === "broken") desc.textContent = t("onboarding.key.localBroken");
   else desc.textContent = t("onboarding.key.localAbsent", { total: status?.totalBytes ? obFormatGB(status.totalBytes) : model === QWEN_LARGE_LOCAL_MODEL ? "~2.5 GB" : "~1.0 GB" });
 }
 
@@ -2033,6 +2041,7 @@ function obDownloadLabel(model, suppliedStatus = null) {
   const status = suppliedStatus || obLocalStatuses[model];
   if (obLocalErrors[model] || status?.state === "error") return t("onboarding.key.downloadFailed");
   if (status?.state === "downloading") return t("onboarding.key.downloadProgress", { percent: obDownloadPercent(status) });
+  if (status?.state === "broken") return t("onboarding.key.engineBroken");
   return t(status?.state === "ready" ? "onboarding.key.downloadReady" : "onboarding.key.downloadMissing");
 }
 

@@ -155,6 +155,33 @@ have since been discarded. The figures in this section are what was kept from th
   defects that upstream's packs don't have, so it went back to upstream; see
   `vendor/llama.cpp/README.md`.
 
+## The Visual C++ runtime on Windows
+
+Both b12651 Windows archives import `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` and
+carry none of them (`libomp.dll` is included, `vcomp140.dll` is not used). A clean Windows 11 has no
+such files, so on 1.29.0 the engine could not start there: each start raised a series of system error
+boxes while Home still said "Ready" (seen in a clean VM, 2026-12). Installs on machines where
+another program had added the runtime were never affected.
+
+- **Bundled files.** `src-tauri/build.rs` finds the x64 redistributable folder of the newest Visual
+  Studio through `vswhere` and stages the three files in `src-tauri/target/vc-runtime/`;
+  `tauri.windows.conf.json` installs them as `vc-runtime/` beside the app, and `build-msix.mjs` puts
+  them in the Store layout. A runtime must be at least as new as the toolset that linked the program.
+  `ggml-vulkan.dll` was linked by 14.52, so a release build refuses anything older. Check the linker
+  versions again when the pinned llama.cpp build changes. `scripts/check-windows-bundle.mjs` opens the
+  finished NSIS and MSI installers in CI and in the release workflow.
+- **Copied before every start.** `local_asr_command` is the only place an engine process is created,
+  and it first copies any of the three files missing from that engine's own folder
+  (`engine_start::ensure_vc_runtime`). Doing it only while extracting would miss engines downloaded by
+  earlier versions, whose stamp still matches, as well as the previous build `usable_cli` can return.
+- **An engine that still cannot start.** `SetErrorMode` at startup, inherited by child processes, turns
+  the system error boxes off, so the process exits at once. When a worker fails to start, and once in
+  the background when Qwen is in use, `engine_start` runs `llama-mtmd-cli --version` (it loads every
+  library and no model). If that fails, the model status is `broken`, `engineBlocker` is
+  `local-engine-broken`, and the dictation ends in `RETRY_LOCAL_ENGINE` with its recording kept. No
+  answer in 10 s is not a verdict. Pressing the shortcut checks again, and Settings offers Repair,
+  which extracts the runtime again.
+
 ## Invocation rules
 
 - **An explicit `-c` is mandatory.** Without it the model metadata's ctx of 65536 preallocates about

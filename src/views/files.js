@@ -69,6 +69,7 @@ function errorMessage(code) {
     "FILE_INTERRUPTED",
     "FILE_ENGINE_FAILED",
     "LOCAL_MODEL_MISSING",
+    "RETRY_LOCAL_ENGINE",
     "EXPORT_FAILED",
   ];
   return known.includes(key) ? translate(`files.errors.${key}`) : translate("files.errors.generic");

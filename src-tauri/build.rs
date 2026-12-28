@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,6 +8,74 @@ fn git(args: &[&str]) -> Option<String> {
     return None;
   }
   Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Microsoft's C++ runtime for llama-mtmd-cli.exe: its archives import these
+/// DLLs without carrying them, and a clean Windows has none (docs/local-asr.md).
+/// tauri.windows.conf.json bundles the staged copies.
+const VC_RUNTIME_FILES: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+/// The runtime must be at least as new as the newest toolset that built the
+/// engine. ggml-vulkan.dll in llama.cpp b12651 was linked by 14.52.
+const VC_RUNTIME_MIN: (u32, u32) = (14, 52);
+
+/// `Redist/MSVC/14.52.36100/x64` in a path -> (14, 52, 36100)
+fn redist_version(path: &Path) -> Option<(u32, u32, u32)> {
+  let mut parts = path.iter().map(|part| part.to_string_lossy());
+  parts.find(|part| part.eq_ignore_ascii_case("MSVC"))?;
+  let version = parts.next()?;
+  let mut numbers = version.split('.').map(|number| number.parse().ok());
+  Some((numbers.next()??, numbers.next()??, numbers.next()??))
+}
+
+/// The newest x64 redistributable folder of any installed Visual Studio.
+fn find_vc_runtime() -> Option<((u32, u32, u32), PathBuf)> {
+  let program_files = std::env::var_os("ProgramFiles(x86)")?;
+  let vswhere = Path::new(&program_files).join("Microsoft Visual Studio/Installer/vswhere.exe");
+  let out = Command::new(vswhere)
+    .args(["-products", "*", "-utf8", "-find", r"VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll"])
+    .output()
+    .ok()?;
+  String::from_utf8_lossy(&out.stdout)
+    .lines()
+    .filter_map(|line| {
+      let file = PathBuf::from(line.trim());
+      Some((redist_version(&file)?, file.parent()?.to_path_buf()))
+    })
+    .filter(|(_, dir)| VC_RUNTIME_FILES.iter().all(|name| dir.join(name).is_file()))
+    .max()
+}
+
+fn stage_vc_runtime() {
+  if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    return;
+  }
+  let staged = Path::new("target/vc-runtime");
+  for name in VC_RUNTIME_FILES {
+    println!("cargo:rerun-if-changed={}", staged.join(name).display());
+  }
+  if !cfg!(windows) {
+    println!("cargo:warning=the Visual C++ runtime can only be staged on Windows");
+    return;
+  }
+  let (version, source) = find_vc_runtime().unwrap_or_else(|| {
+    panic!("no x64 Visual C++ redistributable files found: install the C++ build tools in the Visual Studio Installer")
+  });
+  if std::env::var("PROFILE").as_deref() == Ok("release") && (version.0, version.1) < VC_RUNTIME_MIN {
+    panic!(
+      "Visual C++ runtime {version:?} in {} is older than {VC_RUNTIME_MIN:?}, which the local engine needs: update Visual Studio",
+      source.display()
+    );
+  }
+  std::fs::create_dir_all(staged).expect("could not create the Visual C++ runtime folder");
+  for name in VC_RUNTIME_FILES {
+    let (from, to) = (source.join(name), staged.join(name));
+    let wanted = std::fs::read(&from).expect("could not read a Visual C++ runtime file");
+    if std::fs::read(&to).ok().as_ref() != Some(&wanted) {
+      // fs::copy keeps the modification time, so this doesn't rerun the script.
+      std::fs::copy(&from, &to).expect("could not stage a Visual C++ runtime file");
+    }
+  }
+  println!("cargo:warning=bundling Visual C++ runtime {}.{}.{}", version.0, version.1, version.2);
 }
 
 fn main() {
@@ -48,6 +117,9 @@ fn main() {
     .and_then(|s| s.trim().parse::<u64>().ok())
     .unwrap_or(0);
   println!("cargo:rustc-env=TYPEALOUD_BUILD_NUMBER={build_number}");
+
+  // Before tauri_build, which fails when a bundled resource is missing.
+  stage_vc_runtime();
 
   tauri_build::build()
 }

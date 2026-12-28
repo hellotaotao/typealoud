@@ -58,6 +58,8 @@ pub fn run() {
   if !platform::ensure_webview2_runtime() {
     return;
   }
+  #[cfg(windows)]
+  platform::disable_missing_dll_boxes();
   tauri::Builder::default()
     // single-instance MUST be the first plugin. A second launch hands off to
     // the already-running instance (which surfaces its window) and then exits,
@@ -291,6 +293,7 @@ pub fn run() {
       commands::report_transcription_lifecycle,
       commands::prewarm_qwen_worker,
       commands::finish_qwen_worker_session,
+      commands::check_local_engine,
       commands::get_diagnostic_log,
       commands::get_api_keys,
       commands::save_settings,

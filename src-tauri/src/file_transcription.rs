@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
+use crate::retry_error::RetryError;
+
 /// Whether the Files page is reachable. Only in `tauri dev` builds until its
 /// interface has been polished and tested on real machines: every packaged
 /// build hides the sidebar entry (`SettingsPayload::files_page_enabled`) and
@@ -740,6 +742,7 @@ fn error_code(error: &anyhow::Error) -> String {
     FILE_TOO_LONG,
     FILE_NO_SPEECH,
     "LOCAL_MODEL_MISSING",
+    RetryError::LocalEngine.code(),
     "API key not configured",
   ];
   known
@@ -816,7 +819,9 @@ async fn transcribe_with_retry(
       Ok(text) => return Ok(text),
       Err(error) => {
         let message = error.to_string();
-        if message.starts_with("LOCAL_MODEL_MISSING") || message.starts_with("API key not configured") {
+        if message.starts_with("LOCAL_MODEL_MISSING")
+          || error.is::<RetryError>()
+          || message.starts_with("API key not configured") {
           return Err(error);
         }
         log::warn!("file-transcription: segment attempt {} failed: {error:#}", attempt + 1);

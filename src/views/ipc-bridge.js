@@ -22,6 +22,7 @@
     "stop-native-capture": "stop_native_capture",
     "prewarm-qwen-worker": "prewarm_qwen_worker",
     "finish-qwen-worker-session": "finish_qwen_worker_session",
+    "check-local-engine": "check_local_engine",
     "get-diagnostic-log": "get_diagnostic_log",
     "get-api-keys": "get_api_keys",
     "save-settings": "save_settings",
@@ -194,7 +195,7 @@
     },
     "save-pending-transcription": {
       body: 0, // args[0] = audio bytes (the failed clip's WAV)
-      headers: { "mime-type": 1, "recovery-id": 2 }, // optional stable id for late audio
+      headers: { "mime-type": 1, "recovery-id": 2, "failure-code": 3 }, // optional stable id for late audio, and a known cause
     },
   };
 

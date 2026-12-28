@@ -87,7 +87,9 @@ async fn install_locked(
   base: &Path, runtime: Runtime, client: &reqwest::Client, cancel: &CancellationToken,
   report: &(dyn Fn(u64) + Sync), done: u64, trace: &DownloadTrace,
 ) -> Result<(), DownloadError> {
-  if runtime_is_installed(base, runtime) {
+  // Downloading again is how the user repairs an engine that cannot start.
+  let repair = runtime == Runtime::Cpu && engine_start::is_broken(base);
+  if runtime_is_installed(base, runtime) && !repair {
     trace.progress(done + runtime_asset(runtime).map_or(0, |asset| asset.size));
     return Ok(());
   }

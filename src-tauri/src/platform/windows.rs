@@ -385,6 +385,15 @@ pub fn focused_window_center() -> Option<(f64, f64)> {
   }
 }
 
+/// Child processes inherit this mode. Without it Windows shows a system error
+/// box for every DLL a child cannot find, and the child waits until each one is
+/// closed; with it the child exits at once and the app reports the failure.
+#[cfg(windows)]
+pub fn disable_missing_dll_boxes() {
+  use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS};
+  unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
+}
+
 #[cfg(windows)]
 fn process_job_object() -> Option<windows_sys::Win32::Foundation::HANDLE> {
   use std::sync::OnceLock;

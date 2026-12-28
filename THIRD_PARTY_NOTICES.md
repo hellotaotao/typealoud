@@ -18,6 +18,7 @@ below keep their own licenses.
 | [tauri-plugin-dialog](https://github.com/tauri-apps/plugins-workspace) / [rfd](https://github.com/PolyMeilex/rfd) | 2.8.4 / 0.17.2 | MIT OR Apache-2.0 / MIT | Native open and save dialogs for the Files page |
 | [arboard](https://github.com/1Password/arboard) | 3.6.1 | MIT OR Apache-2.0 | Windows-only, explicit Unicode clipboard copy; default/image features disabled |
 | [clipboard-win](https://github.com/DoumanAsh/clipboard-win) / [error-code](https://github.com/DoumanAsh/error-code) | 5.4.1 / 3.4.0 | BSL-1.0 | Windows clipboard backend and error handling used by arboard |
+| Microsoft Visual C++ Runtime (Windows only) | 14.52 or later, from the build machine's Visual Studio | [Microsoft Visual Studio license terms, distributable code](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) | `vc-runtime/msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`; unmodified, used by the downloaded llama.cpp engine |
 
 `src/views/vendor/vad/PROVENANCE.md` records how the VAD files were obtained and how to update them.
 
