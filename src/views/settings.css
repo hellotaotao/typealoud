@@ -641,6 +641,7 @@
   white-space: nowrap;
 }
 .qwen-size-option.in-use .qwen-size-badge { background: var(--pill-ok-bg); color: var(--pill-ok-text); }
+.qwen-size-option .qwen-size-badge.warn { background: var(--pill-warn-bg); color: var(--pill-warn-text); }
 .qwen-size-specs { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 10px; margin: 0; font-size: 12px; }
 .qwen-size-specs dt { color: var(--text-soft); }
 .qwen-size-specs dd { margin: 0; color: var(--text-muted); font-variant-numeric: tabular-nums; }

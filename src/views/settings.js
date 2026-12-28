@@ -787,6 +787,7 @@ function renderQwenSizePicker() {
     note.textContent = translate(spec.noteKey);
     const badge = document.createElement("span");
     badge.className = "qwen-size-badge";
+    badge.classList.toggle("warn", localModelStatuses.get(localModelForProvider(choice))?.state === "broken");
     badge.textContent = qwenSizeBadge(choice);
     head.append(name, note, badge);
     const specs = document.createElement("dl");
