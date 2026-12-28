@@ -106,8 +106,9 @@ pub type ActivationCallback = Box<dyn Fn() + Send + Sync + 'static>;
 #[derive(Debug)]
 pub enum InsertResult {
   /// Text was injected directly. `method` names the mechanism (e.g.
-  /// `"cgevent_unicode"` on macOS, `"enigo_text"` on Windows/Linux) for the
-  /// frontend / diagnostics.
+  /// `"cgevent_unicode"` on macOS, `"enigo_text"` on Windows/Linux,
+  /// `"replace_selection"` in Windows 11's Notepad) for the frontend /
+  /// diagnostics.
   Inserted { method: &'static str },
   /// The mechanism is available, but nothing editable is focused — the
   /// keystrokes would land nowhere, so the prompt should offer "copy" instead.

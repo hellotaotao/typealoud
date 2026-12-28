@@ -333,7 +333,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   whether the focused element can take text; add an app that draws its own text there only after
   testing it on a real machine). It owns text insertion, permission checks,
   clipboard write and autostart. Non-macOS (`fallback.rs`, shared by Windows/Linux): insertion via
-  `enigo`, Accessibility requires no separate grant. Windows delegates
+  `enigo`, Accessibility requires no separate grant. Windows 11's Notepad (text box class
+  `RichEditD2DPT`) reads typed characters late and repeats the latest one, so it gets the text in one
+  `EM_REPLACESEL` message instead; add another class there only after seeing the same garbling. Windows delegates
   explicit clipboard copy, microphone Settings and autostart (the Store package's `StartupTask`,
   otherwise the per-user `Run` key) to `windows.rs`, which also checks for the WebView2 runtime
   before any window opens; microphone status is the

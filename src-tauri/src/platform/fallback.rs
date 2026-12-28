@@ -2,7 +2,8 @@
 //!
 //! * text insertion: synthetic Unicode typing via `enigo` (SendInput on Windows,
 //!   XTEST/libxdo on Linux/X11) — layout-independent, no special permission,
-//!   works with CJK/emoji.
+//!   works with CJK/emoji. Windows 11's Notepad is the exception: see
+//!   `windows::replace_selection_in_late_reading_box`.
 //! * Accessibility requires no separate grant. Windows microphone observations
 //!   are tracked by the command layer; Linux keeps its existing permission stub.
 //! * Windows clipboard, microphone Settings and autostart use native APIs
@@ -185,6 +186,14 @@ where
 }
 
 pub fn insert_text(text: &str, _check_focus: bool) -> InsertResult {
+  // Windows 11's Notepad garbles typed text, so its text box gets the whole
+  // text in one message instead.
+  #[cfg(windows)]
+  match super::windows::replace_selection_in_late_reading_box(text) {
+    Some(true) => return InsertResult::Inserted { method: "replace_selection" },
+    Some(false) => return InsertResult::Failed,
+    None => {}
+  }
   // enigo drives SendInput (KEYEVENTF_UNICODE) on Windows and XTEST/libxdo on
   // Linux/X11 — layout-independent Unicode, so CJK/emoji go through. No special
   // permission needed. On any failure the transcription is still in History, so

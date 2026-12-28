@@ -367,6 +367,73 @@ pub fn foreground_window_id() -> Option<usize> {
   (!hwnd.is_null()).then_some(hwnd as usize)
 }
 
+/// The text box of Windows 11's Notepad. It is told that a synthetic character
+/// arrived and only looks up which one later, so text typed with `SendInput`
+/// faster than it keeps up turns into repeats of the latest character
+/// ("Hello......").
+#[cfg(any(windows, test))]
+const LATE_READING_TEXT_BOX: &str = "RichEditD2DPT";
+
+#[cfg(any(windows, test))]
+fn reads_typed_text_late(class_name: &str) -> bool {
+  class_name == LATE_READING_TEXT_BOX
+}
+
+/// Null-terminated UTF-16 for one `EM_REPLACESEL`. A null inside the text would
+/// cut it short, so nulls are dropped, as they are when typing.
+#[cfg(any(windows, test))]
+fn replace_selection_text(text: &str) -> Vec<u16> {
+  text.encode_utf16().filter(|&unit| unit != 0).chain(std::iter::once(0)).collect()
+}
+
+/// Inserts `text` at the caret in one message when the focused text box can't
+/// take typed text reliably (see `LATE_READING_TEXT_BOX`); one undo removes it.
+/// `None` means nothing was inserted and the caller should type instead.
+/// `Some(false)` means the box did not answer in time: the text may still
+/// appear, so typing it as well could insert it twice.
+#[cfg(windows)]
+pub fn replace_selection_in_late_reading_box(text: &str) -> Option<bool> {
+  use windows_sys::Win32::Foundation::{GetLastError, SetLastError, ERROR_TIMEOUT};
+  use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetGUIThreadInfo, SendMessageTimeoutW, GUITHREADINFO, SMTO_ABORTIFHUNG,
+  };
+  const EM_REPLACESEL: u32 = 0x00C2;
+  const CAN_UNDO: usize = 1;
+  const TIMEOUT_MS: u32 = 3000;
+
+  unsafe {
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // Thread 0 is the foreground thread.
+    if GetGUIThreadInfo(0, &mut info) == 0 || info.hwndFocus.is_null() {
+      return None;
+    }
+    let mut class = [0u16; 64];
+    let length = GetClassNameW(info.hwndFocus, class.as_mut_ptr(), class.len() as i32);
+    if length <= 0 || !reads_typed_text_late(&String::from_utf16_lossy(&class[..length as usize])) {
+      return None;
+    }
+    let wide = replace_selection_text(text);
+    let mut reply = 0usize;
+    SetLastError(0);
+    if SendMessageTimeoutW(
+      info.hwndFocus,
+      EM_REPLACESEL,
+      CAN_UNDO,
+      wide.as_ptr() as isize,
+      SMTO_ABORTIFHUNG,
+      TIMEOUT_MS,
+      &mut reply,
+    ) != 0
+    {
+      return Some(true);
+    }
+    let code = GetLastError();
+    log::warn!("inserting into the focused text box failed (code {code})");
+    // Windows documents 0 as a possible error code for a timeout too.
+    if code == ERROR_TIMEOUT || code == 0 { Some(false) } else { None }
+  }
+}
+
 #[cfg(windows)]
 pub fn focused_window_center() -> Option<(f64, f64)> {
   use windows_sys::Win32::Foundation::RECT;
@@ -479,6 +546,21 @@ pub fn sync_main_window_theme(app: &tauri::AppHandle, ui_theme: &str) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn only_the_new_notepad_text_box_skips_typing() {
+    assert!(reads_typed_text_late("RichEditD2DPT"));
+    for class in ["Edit", "RICHEDIT50W", "Chrome_RenderWidgetHostHWND", "_WwG", ""] {
+      assert!(!reads_typed_text_late(class), "{class}");
+    }
+  }
+
+  #[test]
+  fn replace_selection_text_is_null_terminated_without_inner_nulls() {
+    let wide = replace_selection_text("a\0你🎙\n");
+    assert_eq!(wide.last(), Some(&0));
+    assert_eq!(String::from_utf16(&wide[..wide.len() - 1]).unwrap(), "a你🎙\n");
+  }
 
   #[test]
   fn proxy_kind_follows_reqwests_own_precedence() {
