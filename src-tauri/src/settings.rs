@@ -528,6 +528,21 @@ pub fn read_config() -> Result<AppConfig> {
   read_config_from_path(&config_path()?)
 }
 
+/// The saved `microphone_capture_ok`, for use before logging and the windows
+/// exist. `read_config` would run the hardware check there and lose its log line.
+#[cfg(windows)]
+pub fn saved_microphone_capture_ok() -> bool {
+  config_path().is_ok_and(|path| microphone_capture_ok_in(&path))
+}
+
+#[cfg(any(windows, test))]
+fn microphone_capture_ok_in(path: &Path) -> bool {
+  fs::read_to_string(path)
+    .ok()
+    .and_then(|text| serde_json::from_str::<AppConfig>(&text).ok())
+    .is_some_and(|config| config.microphone_capture_ok)
+}
+
 pub fn read_config_from_path(path: &Path) -> Result<AppConfig> {
   read_config_from_path_with_tier(path, crate::hardware::local_tier())
 }
@@ -762,6 +777,23 @@ pub fn update_auto_launch(enabled: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn only_a_saved_success_restores_the_microphone_before_startup() {
+    let path = std::env::temp_dir().join(format!("typealoud-mic-ok-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    assert!(!super::microphone_capture_ok_in(&path));
+    for (text, expected) in [
+      (r#"{"microphoneCaptureOk":true}"#, true),
+      (r#"{"microphoneCaptureOk":false}"#, false),
+      ("{}", false),
+      ("not json", false),
+    ] {
+      std::fs::write(&path, text).unwrap();
+      assert_eq!(super::microphone_capture_ok_in(&path), expected, "{text}");
+    }
+    let _ = std::fs::remove_file(&path);
+  }
+
   #[test]
   fn relay_mode_falls_back_to_a_saved_own_key_while_the_relay_is_off() {
     assert_eq!(resolve_polish_mode("typealoud", "sk-a", "sk-or-b", true), POLISH_MODE_TYPEALOUD);

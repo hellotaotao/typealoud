@@ -60,6 +60,15 @@ pub fn run() {
   }
   #[cfg(windows)]
   platform::disable_missing_dll_boxes();
+  let app_state = state::AppState::default();
+  // Tauri opens the windows before it runs `setup`, and Home asks for the
+  // microphone status as soon as it loads. Restored any later, a working
+  // microphone shows as "not yet checked" until the window regains focus.
+  #[cfg(windows)]
+  {
+    *app_state.microphone.lock().unwrap() =
+      microphone::CaptureMicrophoneState::from_last_capture(settings::saved_microphone_capture_ok());
+  }
   tauri::Builder::default()
     // single-instance MUST be the first plugin. A second launch hands off to
     // the already-running instance (which surfaces its window) and then exits,
@@ -70,7 +79,7 @@ pub fn run() {
     }))
     // File pickers for the Files page, used from Rust only.
     .plugin(tauri_plugin_dialog::init())
-    .manage(state::AppState::default())
+    .manage(app_state)
     .manage(native_capture::NativeCaptureState::default())
     .on_page_load(|webview, payload| {
       let label = webview.label().to_string();
@@ -224,11 +233,6 @@ pub fn run() {
 
       let config = settings::read_config().unwrap_or_default();
       commands::sync_local_runtime(&app.handle(), &config);
-      #[cfg(windows)]
-      {
-        *app.state::<state::AppState>().microphone.lock().unwrap() =
-          microphone::CaptureMicrophoneState::from_last_capture(config.microphone_capture_ok);
-      }
       let accessibility = commands::current_accessibility_granted();
       *app.state::<state::AppState>().accessibility.lock().unwrap() = Some(accessibility);
 

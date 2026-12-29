@@ -2205,11 +2205,13 @@ function bindEventHandlers() {
   // grant can land a beat after refocus.
   window.addEventListener("focus", () => {
     void refreshAccessibilityQuietly();
+    void checkMicrophonePermissionStatus({ quiet: true });
     scheduleAccessibilityRecheck();
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       void refreshAccessibilityQuietly();
+      void checkMicrophonePermissionStatus({ quiet: true });
       scheduleAccessibilityRecheck();
     }
   });
@@ -2500,7 +2502,9 @@ async function recheckPermissions() {
   }
 }
 
-async function checkMicrophonePermissionStatus() {
+// `quiet` skips the "checking…" placeholder, so a refresh on every focus
+// doesn't make the row flicker.
+async function checkMicrophonePermissionStatus({ quiet = false } = {}) {
   const version = ++microphoneRefreshVersion;
   if (!ipc) {
     return;
@@ -2513,8 +2517,10 @@ async function checkMicrophonePermissionStatus() {
 
   const micButton = document.getElementById("checkPermission");
   try {
-    statusElement.textContent = translate("settings.permission.checking");
-    statusElement.className = "permission-status";
+    if (!quiet) {
+      statusElement.textContent = translate("settings.permission.checking");
+      statusElement.className = "permission-status";
+    }
 
     const result = await ipc.invoke("check-microphone-permission");
     if (version !== microphoneRefreshVersion) return permissionState.microphone;
