@@ -12,6 +12,7 @@ Free, open-source dictation for Mac and Windows. Hold a key, speak, and the text
 - **Real-time Audio Visualization**: Waveform animation while recording
 - **Local-first AI Transcription**: Qwen3-ASR runs on-device for batch quality (0.6B by default, 1.7B as a larger option); Nemotron 3.5 adds live local transcription on Apple Silicon and Windows x64. OpenRouter (Qwen3-ASR or Microsoft MAI) and OpenAI remain optional cloud choices
 - **Auto-typing**: Inserts transcribed text into the active application (macOS and Windows; on Linux, GNOME 48 or later (Ubuntu 25.10 and up) and X11 desktops, checked only on virtual desktops, not on a real Linux machine)
+- **Simplified or Traditional Chinese**: Transcripts and the interface follow your system, with Taiwan and Hong Kong character sets to choose from
 - **Background Operation**: Runs silently in the system tray
 - **Automatic Updates**: New releases download in the background; restart from the tray or Settings when you're ready
 - **Customizable Settings**: Configure the engine, API keys, and language

@@ -53,13 +53,13 @@ test("the manual install message says what went in, what was refused and what is
   assert.equal(context.manualInstallMessage({ installed: 0, missing: 0, rejected: 1 }, files), 'manualRejected{"count":1}\nmanualNothing{}');
 });
 
-test("both onboarding and Settings carry the entry, in both languages", () => {
+test("both onboarding and Settings carry the entry, in every language", () => {
   const html = read("main.html");
   assert.match(html, /id="localModelManualBtn"/);
   assert.match(html, /id="obLocalManualBtn"/);
   const i18n = read("i18n.js");
   for (const key of ["manualInstall:", "manualHint:", "manualInstalled:", "manualMissing:", "manualRejected:", "manualNothing:", "manualFailed:"]) {
-    assert.equal(i18n.split(key).length - 1, 2, key);
+    assert.equal(i18n.split(key).length - 1, 3, key);
   }
   assert.match(read("main.js"), /obLocalDownloadFailed\.add\(model\)/);
 });

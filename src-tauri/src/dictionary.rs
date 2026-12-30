@@ -7,6 +7,7 @@
 // local ones included. A rule's wanted side also joins the prompt; its heard
 // side never does, since it is exactly the spelling the model should avoid.
 
+use crate::chinese_script::Script;
 use regex::Regex;
 
 const RULE_ARROWS: [&str; 3] = ["=>", "->", "→"];
@@ -43,14 +44,19 @@ pub fn prompt_terms(text: &str) -> String {
 }
 
 /// Compile the replacement rules, longest heard side first so a longer rule
-/// wins over one that matches part of it.
-pub fn replacements(text: &str) -> Vec<Replacement> {
-  let mut rules: Vec<(&str, &str)> = entries(text).filter_map(split_rule).collect();
+/// wins over one that matches part of it. The heard side is put in the script
+/// the transcript was converted to, so a rule typed in Simplified Chinese keeps
+/// matching; the wanted side stays exactly as typed.
+pub fn replacements(text: &str, script: Script) -> Vec<Replacement> {
+  let mut rules: Vec<(String, &str)> = entries(text)
+    .filter_map(split_rule)
+    .map(|(heard, wanted)| (crate::chinese_script::convert(heard, script), wanted))
+    .collect();
   rules.sort_by_key(|(heard, _)| std::cmp::Reverse(heard.chars().count()));
   rules
     .into_iter()
     .filter_map(|(heard, wanted)| {
-      let pattern = Regex::new(&heard_pattern(heard)).ok()?;
+      let pattern = Regex::new(&heard_pattern(&heard)).ok()?;
       Some(Replacement { pattern, wanted: wanted.to_string() })
     })
     .collect()
@@ -77,7 +83,7 @@ mod tests {
   use super::*;
 
   fn apply(dictionary: &str, text: &str) -> String {
-    apply_replacements(text, &replacements(dictionary))
+    apply_replacements(text, &replacements(dictionary, Script::Simplified))
   }
 
   #[test]
@@ -90,7 +96,7 @@ mod tests {
   #[test]
   fn an_incomplete_rule_stays_a_plain_term() {
     assert_eq!(prompt_terms("=> Vercel, vcell =>"), "=> Vercel, vcell =>");
-    assert!(replacements("=> Vercel, vcell =>").is_empty());
+    assert!(replacements("=> Vercel, vcell =>", Script::Simplified).is_empty());
   }
 
   #[test]
@@ -105,6 +111,14 @@ mod tests {
   #[test]
   fn chinese_rules_match_inside_running_text() {
     assert_eq!(apply("签问 => 千问", "我在用签问模型"), "我在用千问模型");
+  }
+
+  #[test]
+  fn chinese_rules_match_converted_text_and_keep_the_wanted_spelling() {
+    for rule in ["前问 => 千问", "前問 => 千问"] {
+      let rules = replacements(rule, Script::Taiwan);
+      assert_eq!(apply_replacements("我在用前問模型", &rules), "我在用千问模型");
+    }
   }
 
   #[test]

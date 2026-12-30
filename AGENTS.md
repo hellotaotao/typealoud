@@ -314,6 +314,17 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   ("Cloud", "cursor", "linked in"), judged by the embedded `data/english-words.txt`; identifiers,
   paths and URLs are skipped. A sound-alike made of real words ("parrot kit") belongs in
   `scrub.rs`'s `correct_known_terms` or a user rule, not here.
+- `chinese_script.rs` — writes Chinese transcripts in the user's characters (`chinese_script`:
+  `auto` | `simplified` | `taiwan` | `hongkong`), since Qwen always answers in Simplified. `auto`
+  follows an explicit Chinese interface language, then the first Chinese entry in the system's
+  language list, then the Chinese keyboards when they agree (macOS input sources, read on the main
+  thread at launch and on window focus; Windows keyboard layouts), then a TW/HK/MO region;
+  Simplified leaves the engine's text alone. It converts characters, **never
+  vocabulary** (OpenCC's Taiwan-phrase profile turns 通過 into 透過 and 文件 into 檔案, which changes
+  what was said). It runs after `finalize_transcription` and before the dictionary, on a polished
+  answer before `polish::accept`, and on each chunk of a long dictation. Text that is already
+  Traditional or mostly Japanese is skipped; keep that, because converting twice corrupts it
+  (干擾 → 幹擾).
 - `filler.rs` — removes 嗯/呃 (and a standalone 额) together with their pause punctuation, keeping
   the strongest mark. A filler inside quotation marks (quoted speech is verbatim) or one that is
   listed, named or used as a word stays; when unsure, keep it. 啊/呀/哦 are never removed. Rules and the real transcripts behind them are in its header.
@@ -368,7 +379,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 - `ipc-bridge.js` — the IPC abstraction. Exposes `window.__TYPEALOUD_IPC__` with
   `invoke(channel, ...args)` and `on(channel, handler)`, mapping renderer channel names
   (e.g. `transcribe-audio`) to Tauri commands (`transcribe_audio`) and event listeners.
-- `i18n.js` — all UI strings (add new copy here), including the `RETRY_*` renderer.
+- `i18n.js` — all UI strings (add new copy here), including the `RETRY_*` renderer. Three packs:
+  `en`, `zh` and `zh-Hant` (Traditional, in Taiwan's wording, also shown in Hong Kong and Macau).
+  New copy goes into all three; `i18n.test.mjs` fails when the Chinese packs differ in keys.
 - `linux-input.js` — Linux Wayland portal status, shortcut labels, and permission UI panels (`os === "linux"` only).
 
 ### Polish relay (in the website repository)

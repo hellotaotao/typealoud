@@ -91,6 +91,7 @@ async function initializeMainPage() {
   if (filesNav) filesNav.hidden = cachedSettings?.filesPageEnabled !== true;
   applyTheme(cachedSettings?.uiTheme);
 
+  void loadChineseSearchFold();
   await loadActivities();
   await loadDictionary();
   await refreshReadiness();
@@ -145,7 +146,7 @@ function bindEvents() {
   document.getElementById("helpButton")?.addEventListener("click", showHelp);
   document.getElementById("clearHistoryBtn")?.addEventListener("click", handleClearHistory);
   document.getElementById("historySearch")?.addEventListener("input", (event) => {
-    historyQuery = event.target.value.trim().toLowerCase();
+    historyQuery = searchText(event.target.value.trim());
     renderHistory();
   });
 
@@ -2547,6 +2548,24 @@ async function obSaveKey() {
 
 /* ---------- Activities (recent + history) ---------- */
 
+// Traditional characters and the Simplified ones they are searched as. Empty
+// until loaded, which leaves the search exact.
+let chineseSearchFold = new Map();
+
+async function loadChineseSearchFold() {
+  try {
+    const [from, to] = await ipc.invoke("get-chinese-search-fold");
+    const targets = Array.from(to);
+    chineseSearchFold = new Map(Array.from(from, (char, index) => [char, targets[index]]));
+  } catch (error) {
+    console.error("Error loading the Chinese search table:", error);
+  }
+}
+
+function searchText(text) {
+  return text.toLowerCase().replace(/[\u3400-\u9fff]/g, (char) => chineseSearchFold.get(char) || char);
+}
+
 async function loadActivities() {
   try {
     const activities = await ipc.invoke("get-recent-activities");
@@ -2862,7 +2881,7 @@ function renderHistory() {
 
   const filtered = historyQuery
     ? cachedActivities.filter((activity) =>
-        activityDisplayText(activity).toLowerCase().includes(historyQuery)
+        searchText(activityDisplayText(activity)).includes(historyQuery)
       )
     : cachedActivities;
 

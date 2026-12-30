@@ -30,6 +30,7 @@
     "check-api-key": "check_api_key",
     "get-app-version": "get_app_version",
     "get-build-info": "get_build_info",
+    "get-chinese-search-fold": "get_chinese_search_fold",
     "hide-input-prompt": "hide_input_prompt",
     "get-native-glass": "get_native_glass",
     "set-glass-regions": "set_glass_regions",

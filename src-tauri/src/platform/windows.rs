@@ -296,7 +296,8 @@ pub fn ensure_webview2_runtime() -> bool {
     .map(|config| config.ui_language)
     .unwrap_or_default();
   let chinese = prefers_chinese(&ui_language, unsafe { GetUserDefaultUILanguage() });
-  let text = wide(missing_webview2_message(chinese));
+  let script = crate::chinese_script::for_interface(&ui_language);
+  let text = wide(&crate::chinese_script::convert(missing_webview2_message(chinese), script));
   let caption = wide("TypeAloud");
   let choice = unsafe {
     MessageBoxW(

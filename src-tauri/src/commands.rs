@@ -626,6 +626,7 @@ pub fn save_settings(
     config.nemotron_latency_ms =
       settings::normalize_nemotron_latency_ms(config.nemotron_latency_ms);
     config.local_compute = settings::normalize_local_compute(&config.local_compute).into();
+    config.chinese_script = crate::chinese_script::normalize_setting(&config.chinese_script).into();
     if config.provider == crate::local_asr::LOCAL_PROVIDER {
       config.model = crate::local_asr::normalize_local_model_id(&config.model).into();
     }
@@ -1184,6 +1185,12 @@ pub struct BuildInfo {
   pub debug: bool,
 }
 
+/// The character table History search uses to ignore the Chinese script.
+#[tauri::command]
+pub fn get_chinese_search_fold() -> &'static (String, String) {
+  crate::chinese_script::search_fold()
+}
+
 #[tauri::command]
 pub fn get_build_info() -> BuildInfo {
   BuildInfo {
@@ -1295,26 +1302,30 @@ impl Drop for ActiveTranscriptionGuard<'_> {
 // Called only when the whole result is ready, including assembled dictations
 // and manual History retries. Formatting is shared by persistence and insertion.
 fn prepare_final_transcription(raw: &str) -> String {
-  let (options, dictionary) = match settings::read_config() {
+  let (options, dictionary, script) = match settings::read_config() {
     Ok(config) => (
       crate::scrub::FinalTextOptions {
         remove_fillers: config.remove_filler_words,
         merge_spelled_letters: config.merge_spelled_letters,
       },
-      config.dictionary,
+      config.dictionary.clone(),
+      crate::chinese_script::from_config(&config),
     ),
     Err(error) => {
       // Optional formatting must not discard a completed transcription or
       // guess that a user who disabled a setting wants it enabled again.
       log::warn!("could not read final text settings; skipping optional formatting: {error:#}");
-      (crate::scrub::FinalTextOptions { remove_fillers: false, merge_spelled_letters: false }, String::new())
+      (crate::scrub::FinalTextOptions { remove_fillers: false, merge_spelled_letters: false }, String::new(), crate::chinese_script::Script::Simplified)
     }
   };
   // The user's rules run after the built-in cleanup, so they also see merged
   // letters and can override a built-in correction. Term matching comes last
   // and leaves a rule's wanted spelling alone, because that spelling is a term.
+  // The script conversion comes before both, so what the user typed in the
+  // dictionary is the last word on its own characters.
   let text = crate::scrub::finalize_transcription(raw, options);
-  let text = crate::dictionary::apply_replacements(&text, &crate::dictionary::replacements(&dictionary));
+  let text = crate::chinese_script::convert(&text, script);
+  let text = crate::dictionary::apply_replacements(&text, &crate::dictionary::replacements(&dictionary, script));
   crate::terms::Terms::new(&crate::dictionary::terms(&dictionary)).correct(&text)
 }
 
@@ -1438,7 +1449,11 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
       return (text, None);
     }
   };
-  let polished = match crate::polish::accept(&text, &answer.text, style, &terms) {
+  // The prompt is in Simplified Chinese and the model may answer in it. Back to
+  // the user's characters first, or `accept` would count them as new text.
+  let script = crate::chinese_script::from_config(&config);
+  let answer_text = crate::chinese_script::convert(&answer.text, script);
+  let polished = match crate::polish::accept(&text, &answer_text, style, &terms) {
     Ok(polished) => polished,
     Err(reason) => {
       log::warn!(
@@ -1455,7 +1470,7 @@ async fn polish_final_text(app: &AppHandle, client: &reqwest::Client, text: Stri
   // The model may undo a spelling the user asked for, so the dictionary's
   // rules and terms get the last word again.
   let polished = crate::terms::Terms::new(&crate::dictionary::terms(&config.dictionary)).correct(
-    &crate::dictionary::apply_replacements(&polished, &crate::dictionary::replacements(&config.dictionary)),
+    &crate::dictionary::apply_replacements(&polished, &crate::dictionary::replacements(&config.dictionary, script)),
   );
   log::info!(
     target: "typealoud_lifecycle",
@@ -1641,7 +1656,8 @@ pub async fn finish_live_transcription(
   let raw = crate::nemotron_asr::finish_live_session(session_id).await?;
   if capture_incomplete.unwrap_or(false) {
     // The frontend persists partial text through the acknowledged recovery path.
-    return Ok(crate::scrub::scrub_transcription(&raw));
+    let text = crate::scrub::scrub_transcription(&raw);
+    return Ok(crate::chinese_script::convert(&text, crate::chinese_script::current()));
   }
   // Nemotron's live session has no retried upload behind it, so no row to resolve.
   Ok(record_successful_transcription(&app, &state.http_client, &raw, None, None).await)
@@ -1832,6 +1848,8 @@ pub async fn transcribe_audio(
     // Partial whole clips are also saved through the frontend recovery path.
     Ok(raw) if chunk_index.is_some() || capture_incomplete => {
       let (text, detail) = scrub_transcription_with_chunk_diagnostics(&raw);
+      // The preview and the recovery card show chunks as they are.
+      let text = crate::chinese_script::convert(&text, crate::chinese_script::current());
       if let Some(chunk_index) = chunk_index {
         log::info!(
           target: "typealoud_lifecycle",

@@ -15,6 +15,7 @@ below keep their own licenses.
 | [sysinfo](https://github.com/GuillaumeGomez/sysinfo) | 0.33.1 | MIT | Native hardware detection; `system` feature only, pinned in `src-tauri/Cargo.lock` |
 | [Symphonia](https://github.com/pdeljanov/Symphonia) | 0.5.5 | MPL-2.0 | Decodes audio and video files on the Files page; unmodified, pinned in `src-tauri/Cargo.lock`, source on crates.io |
 | [rubato](https://github.com/HEnquist/rubato) | 0.16.2 | MIT | Resamples decoded files to 16 kHz |
+| [ferrous-opencc](https://github.com/apoint123/ferrous-opencc), with dictionaries from [OpenCC](https://github.com/BYVoid/OpenCC) | 0.4.0 | Apache-2.0 | Simplified and Traditional Chinese tables, built into the executable |
 | [tauri-plugin-dialog](https://github.com/tauri-apps/plugins-workspace) / [rfd](https://github.com/PolyMeilex/rfd) | 2.8.4 / 0.17.2 | MIT OR Apache-2.0 / MIT | Native open and save dialogs for the Files page |
 | [arboard](https://github.com/1Password/arboard) | 3.6.1 | MIT OR Apache-2.0 | Windows-only, explicit Unicode clipboard copy; default/image features disabled |
 | [clipboard-win](https://github.com/DoumanAsh/clipboard-win) / [error-code](https://github.com/DoumanAsh/error-code) | 5.4.1 / 3.4.0 | BSL-1.0 | Windows clipboard backend and error handling used by arboard |

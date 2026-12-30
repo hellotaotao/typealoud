@@ -82,19 +82,20 @@ fn shortcut_description(
   }
 }
 
-fn current_description() -> &'static str {
+fn current_description() -> String {
   let ui_language = crate::settings::read_config()
     .map(|cfg| cfg.ui_language)
     .unwrap_or_else(|_| "auto".into());
   let lc_all = std::env::var("LC_ALL").ok();
   let lc_messages = std::env::var("LC_MESSAGES").ok();
   let lang = std::env::var("LANG").ok();
-  shortcut_description(
+  let description = shortcut_description(
     &ui_language,
     lc_all.as_deref(),
     lc_messages.as_deref(),
     lang.as_deref(),
-  )
+  );
+  crate::chinese_script::convert(description, crate::chinese_script::for_interface(&ui_language))
 }
 
 fn current_shortcut() -> Shortcut {
@@ -261,7 +262,7 @@ async fn run_session(
   tokio::pin!(activated, deactivated, shortcuts_changed, closed, owner_changed);
 
   let description = current_description();
-  let shortcuts = [NewShortcut::new(PORTAL_SHORTCUT_ID, description).preferred_trigger(PREFERRED_TRIGGER)];
+  let shortcuts = [NewShortcut::new(PORTAL_SHORTCUT_ID, description.as_str()).preferred_trigger(PREFERRED_TRIGGER)];
   let _ = portal::hotkey_requested().now_or_never();
 
   let bind_req = tokio::select! {

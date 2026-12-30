@@ -732,6 +732,23 @@
           <div class="setting-group" id="textOptions">
             <div class="setting-item">
               <div class="setting-info">
+                <div class="setting-title" id="chineseScriptTitle" data-i18n="settings.chineseScript.title">Chinese characters</div>
+                <div class="setting-description" id="chineseScriptDescription" data-i18n="settings.chineseScript.description">
+                  How Chinese transcripts are written. Only the characters change, never your words.
+                </div>
+              </div>
+              <div class="setting-control">
+                <select class="input language-select" id="chineseScriptSelect" title="Select Chinese characters" aria-describedby="chineseScriptDescription" data-i18n="settings.chineseScript.selectTitle" data-i18n-attr="title">
+                  <option value="auto" data-i18n="settings.chineseScript.auto">Automatic</option>
+                  <option value="simplified" data-i18n="settings.chineseScript.simplified">Simplified</option>
+                  <option value="taiwan" data-i18n="settings.chineseScript.taiwan">Traditional (Taiwan)</option>
+                  <option value="hongkong" data-i18n="settings.chineseScript.hongkong">Traditional (Hong Kong)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="setting-item">
+              <div class="setting-info">
                 <div class="setting-title" id="removeFillerWordsTitle" data-i18n="settings.removeFillerWords.title">Remove filler words</div>
                 <div class="setting-description" id="removeFillerWordsDescription" data-i18n="settings.removeFillerWords.description">
                   Drop hesitation sounds such as 嗯 and 呃. Interjections such as 啊 and 呀 stay.
@@ -787,7 +804,8 @@
                 <select class="input language-select" id="uiLanguageSelect" title="Select interface language" data-i18n="settings.uiLanguage.selectTitle" data-i18n-attr="title">
                   <option value="auto" data-i18n="settings.uiLanguage.auto">System</option>
                   <option value="en" data-i18n="settings.uiLanguage.english">English</option>
-                  <option value="zh" data-i18n="settings.uiLanguage.chinese">中文</option>
+                  <option value="zh" data-i18n="settings.uiLanguage.chinese">简体中文</option>
+                  <option value="zh-Hant" data-i18n="settings.uiLanguage.chineseTraditional">繁體中文</option>
                 </select>
               </div>
             </div>

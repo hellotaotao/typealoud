@@ -1002,6 +1002,7 @@ pub async fn start_live_session(
 
   tauri::async_runtime::spawn(async move {
     let mut partial = String::new();
+    let script = crate::chinese_script::current();
     let mut final_reply: Option<oneshot::Sender<Result<String, String>>> = None;
     loop {
       tokio::select! {
@@ -1045,6 +1046,7 @@ pub async fn start_live_session(
           match incoming {
             Ok(Message::Text(text)) => match parse_server_event(&text, &mut partial) {
               ServerEvent::Partial(text) if !text.is_empty() => {
+                let text = crate::chinese_script::convert(&text, script);
                 let _ = app.emit(
                   "local-transcription-partial",
                   json!({ "sessionId": session_id, "text": text, "engine": "nemotron" }),

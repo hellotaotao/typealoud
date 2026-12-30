@@ -175,7 +175,7 @@ function renderSettingChoices() {
     }
     group.setAttribute("aria-label", select.title);
     const order = id === "themeSelect" ? ["auto", "elegant", "midnight"]
-      : id === "uiLanguageSelect" ? ["auto", "zh", "en"] : null;
+      : id === "uiLanguageSelect" ? ["auto", "zh", "zh-Hant", "en"] : null;
     const options = Array.from(select.options);
     if (order) options.sort((a, b) => order.indexOf(a.value) - order.indexOf(b.value));
     if (id === "modelSelect") {
@@ -1786,8 +1786,7 @@ function renderDiagnosticLog(result) {
     return;
   }
 
-  const language = currentSettings?.uiLanguage;
-  const locale = language === "zh" ? "zh-CN" : language === "en" ? "en-US" : undefined;
+  const locale = { zh: "zh-CN", "zh-Hant": "zh-TW", en: "en-US" }[currentSettings?.uiLanguage];
   const modifiedAt = Number(result.modifiedAtUnixMs);
   const time = modifiedAt > 0 ? new Date(modifiedAt).toLocaleString(locale) : "—";
   statusElement.textContent = translate(
@@ -2774,6 +2773,7 @@ async function loadSettings() {
     setSelectValue(uiLanguageSelect, currentSettings.uiLanguage || "auto", "auto");
     setSelectValue(themeSelect, normalizeThemePref(currentSettings.uiTheme), "elegant");
     setSelectValue(languageSelect, currentSettings.language || "auto", "auto");
+    setSelectValue(document.getElementById("chineseScriptSelect"), currentSettings.chineseScript || "auto", "auto");
     setSelectValue(
       nemotronLatencySelect,
       String(currentSettings.nemotronLatencyMs || 560),
@@ -2941,6 +2941,7 @@ async function persistSettings(intent = null, polish = {}) {
       shortcut: currentSettings.shortcut || "Ctrl+Shift",
       language: document.getElementById("languageSelect")?.value || "auto",
       uiLanguage: document.getElementById("uiLanguageSelect")?.value || "auto",
+      chineseScript: document.getElementById("chineseScriptSelect")?.value || currentSettings.chineseScript || "auto",
       uiTheme: normalizeThemePref(themeSelect ? themeSelect.value : "elegant"),
       model: target.model,
       microphone: currentSettings.microphone,

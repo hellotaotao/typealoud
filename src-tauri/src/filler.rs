@@ -1,5 +1,7 @@
 // Final-text removal of Chinese hesitation fillers: 嗯 and 呃 anywhere, and 额
-// only when it stands alone (it is also the 额 of 额度/额外/余额).
+// only when it stands alone (it is also the 额 of 额度/额外/余额). Each rule
+// also knows the Traditional characters, since the parts of a long dictation
+// arrive already converted (chinese_script.rs).
 //
 // Qwen writes a hesitation as the filler plus the pause punctuation around it:
 // in 200 real dictations (2026-09-28) the shapes were "，呃，" (39), "。呃，"
@@ -81,7 +83,7 @@ fn quoted_positions(chars: &[char]) -> Vec<bool> {
 // Interjections that stay in the text. A filler touching one is being listed
 // ("嗯啊啊呀这样子"), not hesitated with.
 fn is_kept_interjection(c: char) -> bool {
-  matches!(c, '啊' | '呀' | '哦' | '噢' | '喔' | '哎' | '唉' | '诶' | '欸' | '哈' | '嘿' | '哼')
+  matches!(c, '啊' | '呀' | '哦' | '噢' | '喔' | '哎' | '唉' | '诶' | '誒' | '欸' | '哈' | '嘿' | '哼')
 }
 
 // Same ranges as the frontend's chunk joiner: ideographs and full-width forms.
@@ -94,21 +96,24 @@ fn is_cjk(c: char) -> bool {
 /// Text after a filler that names it instead of saying it: "嗯这种词", "呃之类的".
 const MENTION_NEXT: &[&str] = &[
   "之类", "语气词", "这种词", "这类词", "这些词", "这个词", "这样的词", "等词",
+  "之類", "語氣詞", "這種詞", "這類詞", "這些詞", "這個詞", "這樣的詞", "等詞",
+  "這種語氣詞", "這類語氣詞", "這些語氣詞", "這個語氣詞", "這樣的語氣詞", "等語氣詞",
   "这种语气词", "这类语气词", "这些语气词", "这个语气词", "这样的语气词", "等语气词",
 ];
 
 /// 嗯 used as a verb: "他嗯了一声".
-const NG_AS_VERB_NEXT: &[&str] = &["一声", "两声", "了一声", "了两声", "了几声", "了一下"];
+const NG_AS_VERB_NEXT: &[&str] = &["一声", "两声", "了一声", "了两声", "了几声", "了一下",
+  "一聲", "兩聲", "了一聲", "了兩聲", "了幾聲"];
 
 /// 嗯 reported as someone's answer: "我说嗯", "他回嗯".
 fn introduces_answer(c: char) -> bool {
-  matches!(c, '说' | '答' | '应' | '回')
+  matches!(c, '说' | '說' | '答' | '应' | '應' | '回')
 }
 
 fn is_filler_at(chars: &[char], i: usize) -> bool {
   match chars[i] {
     '嗯' | '呃' => true,
-    '额' => {
+    '额' | '額' => {
       let bounded = |c: Option<&char>| c.map_or(true, |&c| is_pause_or_space(c) || matches!(c, '嗯' | '呃'));
       bounded(i.checked_sub(1).and_then(|j| chars.get(j))) && bounded(chars.get(i + 1))
     }
@@ -297,6 +302,12 @@ mod tests {
       ("嗯，这张图看着", "这张图看着"),
       ("Knight”呃这个字体稍微变小", "Knight”这个字体稍微变小"),
     ]);
+  }
+
+  #[test]
+  fn traditional_text_follows_the_same_rules() {
+    check(&[("額，我覺得", "我覺得"), ("我覺得，呃，我們", "我覺得，我們")]);
+    unchanged(&["餘額，還夠", "我說嗯", "嗯這種詞", "他嗯了一聲"]);
   }
 
   #[test]

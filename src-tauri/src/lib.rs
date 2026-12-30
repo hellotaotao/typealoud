@@ -1,4 +1,5 @@
 mod ax_cloud;
+mod chinese_script;
 mod commands;
 mod dictionary;
 mod download_diag;
@@ -132,6 +133,11 @@ pub fn run() {
       }
     })
     .on_window_event(|window, event| {
+      // Input methods may have changed while another app was in front.
+      #[cfg(target_os = "macos")]
+      if matches!(event, WindowEvent::Focused(true)) && window.label() == "main" {
+        chinese_script::refresh_keyboards();
+      }
       if let WindowEvent::CloseRequested { api, .. } = event {
         let label = window.label();
         if label == "main" {
@@ -165,6 +171,8 @@ pub fn run() {
     .setup(|app| {
       // Before anything below writes settings, History or model files.
       let launch = usage::snapshot_launch();
+      #[cfg(target_os = "macos")]
+      chinese_script::refresh_keyboards();
       // Logging: dev → Info to stdout; release → Warn+ and count-only lifecycle
       // Info events to a size-capped rotating
       // file at ~/Library/Logs/com.tao.typealoud/TypeAloud.log, so a shipped build
@@ -303,6 +311,7 @@ pub fn run() {
       commands::save_settings,
       commands::get_app_version,
       commands::get_build_info,
+      commands::get_chinese_search_fold,
       commands::hide_input_prompt,
       commands::get_native_glass,
       commands::set_glass_regions,

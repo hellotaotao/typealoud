@@ -32,6 +32,10 @@ fn default_remove_filler_words() -> bool {
   true
 }
 
+fn default_chinese_script() -> String {
+  crate::chinese_script::AUTO.into()
+}
+
 fn default_usage_stats() -> bool {
   true
 }
@@ -195,6 +199,10 @@ pub struct AppConfig {
   pub merge_spelled_letters: bool,
   #[serde(default = "default_remove_filler_words")]
   pub remove_filler_words: bool,
+  /// Characters Chinese transcripts are written in: "auto" | "simplified" |
+  /// "taiwan" | "hongkong"; see chinese_script.rs.
+  #[serde(default = "default_chinese_script")]
+  pub chinese_script: String,
   /// AI polish of the final text (polish.rs). Off until the user turns it on:
   /// it sends text off the machine.
   #[serde(default)]
@@ -281,6 +289,7 @@ impl Default for AppConfig {
       language: default_language(),
       merge_spelled_letters: default_merge_spelled_letters(),
       remove_filler_words: default_remove_filler_words(),
+      chinese_script: default_chinese_script(),
       polish_enabled: false,
       polish_paused: false,
       polish_mode: String::new(),
@@ -349,6 +358,7 @@ pub struct SettingsPayload {
   pub language: String,
   pub merge_spelled_letters: bool,
   pub remove_filler_words: bool,
+  pub chinese_script: String,
   pub polish_enabled: bool,
   pub polish_paused: bool,
   pub polish_mode: String,
@@ -428,6 +438,7 @@ impl SettingsPayload {
       language: config.language.clone(),
       merge_spelled_letters: config.merge_spelled_letters,
       remove_filler_words: config.remove_filler_words,
+      chinese_script: crate::chinese_script::normalize_setting(&config.chinese_script).into(),
       polish_enabled: config.polish_enabled,
       polish_paused: config.polish_paused,
       polish_mode: effective_polish_mode(&config.polish_mode, &config.api_key_openai, &config.api_key_openrouter).into(),
@@ -941,6 +952,21 @@ mod tests {
       let payload = serde_json::to_value(SettingsPayload::from_config_with(&config, false)).unwrap();
       assert_eq!(payload["mergeSpelledLetters"], enabled);
     }
+  }
+
+  #[test]
+  fn chinese_script_defaults_to_auto_and_reaches_the_frontend_payload() {
+    for (json, expected) in [
+      (r#"{"provider":"openrouter"}"#, "auto"),
+      (r#"{"chineseScript":"taiwan"}"#, "taiwan"),
+      (r#"{"chineseScript":"hongkong"}"#, "hongkong"),
+      (r#"{"chineseScript":"klingon"}"#, "auto"),
+    ] {
+      let config: AppConfig = serde_json::from_str(json).unwrap();
+      let payload = serde_json::to_value(SettingsPayload::from_config_with(&config, false)).unwrap();
+      assert_eq!(payload["chineseScript"], expected);
+    }
+    assert_eq!(AppConfig::default().chinese_script, "auto");
   }
 
   #[test]
