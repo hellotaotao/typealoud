@@ -1375,12 +1375,13 @@ fn position_input_prompt(window: &tauri::WebviewWindow) -> Option<(f64, f64)> {
   )?;
 
   // The window's own size is physical at *its* current scale factor, which is
-  // not necessarily the target monitor's.
+  // not necessarily the target monitor's. On Linux a window that has never been
+  // shown reports 0x0, which would center its corner instead of the prompt.
   let window_scale = window.scale_factor().unwrap_or(monitor_scale);
   let prompt = window
     .outer_size()
     .ok()
-    .filter(|_| window_scale > 0.0)
+    .filter(|size| window_scale > 0.0 && size.width > 1 && size.height > 1)
     .map(|size| {
       (
         size.width as f64 / window_scale,
