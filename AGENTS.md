@@ -162,8 +162,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   engines, and disables it only for Qwen. The dictionary prompt doesn't reach Nemotron.
 - `native_capture.rs` — native capture through cpal (CoreAudio on macOS, ALSA on Linux) that
   streams 16 kHz PCM16 to the frontend over a binary Channel; see `docs/audio-capture.md`.
-- `updater.rs` — auto-update: background check of `latest.json` at startup and every 24 h of awake
-  time (the timer stops while a Mac sleeps, and a failed check also waits the full interval; skipped
+- `updater.rs` — auto-update: background check of `latest.json` at startup and every 24 h by
+  the wall clock (time asleep counts), retried 15 min, 1 h and 4 h after failures in a row (skipped
   in debug builds; GitHub first, the `typealoud.app/download` mirror first in mainland China
   time zones, see `RELEASING.md` "Distribution"). `check_and_download` reads one manifest at a time
   itself, because the plugin never leaves the first manifest that answers: a failed check, download

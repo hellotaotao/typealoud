@@ -26,7 +26,8 @@ Pushing a tag shaped like `vX.Y.Z` runs a **3-platform matrix**:
    latest release. Nothing is manual: pushing the tag is still the whole release.
 
 Publishing is also the **auto-update rollout**. Installed clients (v1.4.0 and later) check
-`releases/latest/download/latest.json` at startup and every 24 hours, download in the background, and
+`releases/latest/download/latest.json` at startup and every 24 hours
+(time asleep counts; failures in a row are retried after 15 min, 1 h and 4 h first), download in the background, and
 offer "Restart to update" in the tray and in Settings. Because the release stays a draft until all
 three legs are in, no client ever sees a `latest.json` that lacks its platform. (Before this change the
 release was published by the first leg, and a Mac that checked in the minutes before the macOS leg
@@ -337,7 +338,7 @@ TypeAloud 面向 **macOS、Windows、Linux** 三平台发布安装包到项目�
 5. 以上产物都上传到一个**草稿** release(由 `create-release` job 预先创建)。三条腿都上传完、发布说明
    job 也跑完后,`publish` job 把草稿转成最新的正式 release。全程不需要手动操作,推 tag 仍然就是发版。
 
-发布同时就是**自动更新放量**。已安装的客户端(v1.4.0 起)在启动时和每 24 小时检查一次
+发布同时就是**自动更新放量**。已安装的客户端(v1.4.0 起)在启动时和每 24 小时(睡眠时间也算;连续失败时先隔 15 分钟、1 小时、4 小时重试)检查一次
 `releases/latest/download/latest.json`,后台下载,然后在托盘和设置里提供"重启以更新"。release 在三条腿
 都传完之前一直是草稿,所以客户端不会读到缺了自己平台的 `latest.json`。(改成草稿流程之前,第一条腿上传后
 release 就公开了,macOS 那条腿完成前几分钟里检查更新的 Mac 会报更新错误。)

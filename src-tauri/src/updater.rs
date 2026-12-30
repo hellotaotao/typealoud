@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -13,6 +13,15 @@ use crate::tray;
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(30);
 /// Interval between automatic checks while the app stays running.
 const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Waits after the first, second and third failed check in a row. Later
+/// failures wait `PERIODIC_CHECK_INTERVAL`, so a machine that stays offline
+/// doesn't keep retrying and reporting.
+const FAILED_CHECK_RETRIES: [Duration; 3] =
+  [Duration::from_secs(15 * 60), Duration::from_secs(60 * 60), Duration::from_secs(4 * 60 * 60)];
+/// How often the background loop looks at the clock. Timers stop while a Mac
+/// sleeps, so one long sleep would stretch a day into several; short ones
+/// notice an overdue check within this long of waking.
+const CLOCK_POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// A host that never completes the connection fails after this long instead
 /// of waiting for the operating system's own, much longer, connect timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -647,7 +656,25 @@ pub fn install_pending_and_restart(app: &AppHandle) -> Result<(), String> {
   app.restart();
 }
 
-/// Automatic background checks: once shortly after startup, then daily.
+/// How long to wait for the next automatic check after `failures` failed ones in a row.
+fn next_check_wait(failures: usize) -> Duration {
+  match failures {
+    0 => PERIODIC_CHECK_INTERVAL,
+    _ => FAILED_CHECK_RETRIES.get(failures - 1).copied().unwrap_or(PERIODIC_CHECK_INTERVAL),
+  }
+}
+
+/// Whether `wait` has passed on the wall clock since `last`. A clock set back
+/// by at least `wait` also counts, or checks would stop until it caught up.
+fn check_due(last: SystemTime, now: SystemTime, wait: Duration) -> bool {
+  match now.duration_since(last) {
+    Ok(passed) => passed >= wait,
+    Err(set_back) => set_back.duration() >= wait,
+  }
+}
+
+/// Automatic background checks: once shortly after startup, then daily by the
+/// wall clock (time asleep counts), and sooner after a failed check.
 /// Stops once an update is downloaded (the user restarts whenever they like).
 /// Dev builds never self-update.
 pub fn spawn_periodic_checks(app: AppHandle) {
@@ -663,12 +690,18 @@ pub fn spawn_periodic_checks(app: AppHandle) {
   }
   tauri::async_runtime::spawn(async move {
     tokio::time::sleep(STARTUP_CHECK_DELAY).await;
+    let mut failures = 0;
     loop {
       let status = check_and_download(&app).await;
       if status.state == "ready" {
         return;
       }
-      tokio::time::sleep(PERIODIC_CHECK_INTERVAL).await;
+      failures = if status.state == "error" { failures + 1 } else { 0 };
+      let wait = next_check_wait(failures);
+      let last = SystemTime::now();
+      while !check_due(last, SystemTime::now(), wait) {
+        tokio::time::sleep(CLOCK_POLL_INTERVAL).await;
+      }
     }
   });
 }
@@ -736,6 +769,38 @@ mod endpoint_order_tests {
     let endpoints: Vec<String> = serde_json::from_value(config["plugins"]["updater"]["endpoints"].clone()).unwrap();
     assert!(endpoints[0].starts_with("https://github.com/"), "{endpoints:?}");
     assert!(endpoints.iter().any(|url| crate::local_asr::is_cn_mirror(url)), "{endpoints:?}");
+  }
+}
+
+#[cfg(test)]
+mod check_schedule_tests {
+  use super::{check_due, next_check_wait};
+  use std::time::{Duration, SystemTime};
+
+  const MINUTE: Duration = Duration::from_secs(60);
+  const HOUR: Duration = Duration::from_secs(60 * 60);
+
+  #[test]
+  fn failed_checks_retry_soon_then_fall_back_to_daily() {
+    let waits: Vec<Duration> = (0..=5).map(next_check_wait).collect();
+    assert_eq!(waits, [24 * HOUR, 15 * MINUTE, HOUR, 4 * HOUR, 24 * HOUR, 24 * HOUR]);
+  }
+
+  #[test]
+  fn a_check_is_due_by_the_wall_clock() {
+    let last = SystemTime::UNIX_EPOCH + 1000 * HOUR;
+    assert!(!check_due(last, last, HOUR));
+    assert!(!check_due(last, last + 59 * MINUTE, HOUR));
+    assert!(check_due(last, last + HOUR, HOUR));
+    // Woken after days asleep.
+    assert!(check_due(last, last + 72 * HOUR, 24 * HOUR));
+  }
+
+  #[test]
+  fn a_clock_set_back_neither_triggers_nor_blocks_checks() {
+    let last = SystemTime::UNIX_EPOCH + 1000 * HOUR;
+    assert!(!check_due(last, last - MINUTE, HOUR));
+    assert!(check_due(last, last - 100 * HOUR, 24 * HOUR));
   }
 }
 
