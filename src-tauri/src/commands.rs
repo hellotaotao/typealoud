@@ -133,6 +133,8 @@ pub enum TranscriptionEvent {
   Error,
   Fallback,
   Late,
+  /// A recording that ended without any text: silence, or nothing captured.
+  Empty,
 }
 
 impl TranscriptionEvent {
@@ -145,11 +147,40 @@ impl TranscriptionEvent {
       Self::Error => "error",
       Self::Fallback => "fallback",
       Self::Late => "late",
+      Self::Empty => "empty",
     }
   }
 
   fn is_warning(&self) -> bool {
     matches!(self, Self::Timeout | Self::Error | Self::Fallback)
+  }
+}
+
+/// What `transcribe_audio` answers. A partial result whose characters were
+/// converted also carries the engine's own text: the preview and the recovery
+/// card show `text`, while the parts of a long dictation are assembled from
+/// `source`, so the final text is converted once and as a whole.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum TranscriptionReply {
+  Text(String),
+  Converted { text: String, source: String },
+}
+
+impl TranscriptionReply {
+  fn partial(source: String, script: crate::chinese_script::Script) -> Self {
+    let text = crate::chinese_script::convert(&source, script);
+    if text == source {
+      Self::Text(text)
+    } else {
+      Self::Converted { text, source }
+    }
+  }
+
+  fn shown(&self) -> &str {
+    match self {
+      Self::Text(text) | Self::Converted { text, .. } => text,
+    }
   }
 }
 
@@ -510,6 +541,7 @@ pub fn report_transcription_lifecycle(
     match report.event {
       TranscriptionEvent::Complete => crate::usage::record_dictation(true),
       TranscriptionEvent::Error => crate::usage::record_dictation(false),
+      TranscriptionEvent::Empty => crate::usage::record_empty_dictation(),
       _ => {}
     }
   }
@@ -1686,7 +1718,7 @@ pub async fn transcribe_audio(
   app: AppHandle,
   state: State<'_, AppState>,
   request: tauri::ipc::Request<'_>,
-) -> Result<String, String> {
+) -> Result<TranscriptionReply, String> {
   // The audio arrives as the raw IPC body (Tauri's octet-stream fast path), not
   // a JSON number array — see ipc-bridge.js (tauriRawBody). mime_type and the
   // session fields ride along as headers. NOTE: this requires input-prompt.html's CSP
@@ -1848,8 +1880,7 @@ pub async fn transcribe_audio(
     // Partial whole clips are also saved through the frontend recovery path.
     Ok(raw) if chunk_index.is_some() || capture_incomplete => {
       let (text, detail) = scrub_transcription_with_chunk_diagnostics(&raw);
-      // The preview and the recovery card show chunks as they are.
-      let text = crate::chinese_script::convert(&text, crate::chinese_script::current());
+      let reply = TranscriptionReply::partial(text, crate::chinese_script::current());
       if let Some(chunk_index) = chunk_index {
         log::info!(
           target: "typealoud_lifecycle",
@@ -1859,23 +1890,23 @@ pub async fn transcribe_audio(
       }
       if capture_incomplete && !frontend_owns_recovery {
         if let Some(id) = failure_id.as_deref() {
-          if let Err(error) = history::refresh_incomplete_retry(id, &text) {
+          if let Err(error) = history::refresh_incomplete_retry(id, reply.shown()) {
             log::warn!("failed to refresh incomplete retry: {error:#}");
           }
           let _ = app.emit("activity-updated", ());
         }
       }
-      Ok(text)
+      Ok(reply)
     }
     // Dev-only on the success path: history can play the recording back (for
     // diagnosing first-word drop / quality). Never in release.
-    Ok(raw) => Ok(record_successful_transcription(
+    Ok(raw) => Ok(TranscriptionReply::Text(record_successful_transcription(
       &app,
       &state.http_client,
       &raw,
       failure_id.as_deref(),
       audio_for_recovery.filter(|_| cfg!(debug_assertions)).map(|audio| (audio, mime.clone())),
-    ).await),
+    ).await)),
     Err(error) => {
       if is_cancellation_error(&error) {
         return Err("TRANSCRIPTION_CANCELLED".into());
@@ -3504,6 +3535,27 @@ mod tests {
       assert!(!frontend_owns_audio_recovery(provider, None, false));
       assert!(frontend_owns_audio_recovery(provider, Some(0), true));
     }
+  }
+
+  #[test]
+  fn the_frontend_can_report_a_recording_without_text() {
+    let report: TranscriptionLifecycleReport =
+      serde_json::from_value(json!({ "sessionId": 1, "phase": "session", "event": "empty", "elapsedMs": 5 })).unwrap();
+    assert_eq!(report.event.as_str(), "empty");
+    assert!(!report.event.is_warning());
+  }
+
+  #[test]
+  fn a_converted_chunk_also_carries_the_engines_own_text() {
+    use crate::chinese_script::Script;
+    let reply = TranscriptionReply::partial("今天晴空万里".into(), Script::Taiwan);
+    assert_eq!(reply.shown(), "今天晴空萬里");
+    assert_eq!(
+      serde_json::to_value(&reply).unwrap(),
+      json!({ "text": "今天晴空萬里", "source": "今天晴空万里" }),
+    );
+    let plain = TranscriptionReply::partial("Ship it.".into(), Script::Taiwan);
+    assert_eq!(serde_json::to_value(&plain).unwrap(), json!("Ship it."));
   }
 
   #[test]

@@ -1266,7 +1266,7 @@ class VoiceInputPrompt {
     lifecycle.state = state;
     this.recordingSessions.delete(recordingSession.id);
     this.reportLifecycle(recordingSession, "session", state === "cancelled" ? "cancel" :
-      state === "failed" ? "error" : "complete", Date.now() - lifecycle.startedAt);
+      state === "failed" ? "error" : lifecycle.noText ? "empty" : "complete", Date.now() - lifecycle.startedAt);
   }
 
   cancelRecordingSession(recordingSession) {
@@ -2152,7 +2152,7 @@ class VoiceInputPrompt {
           // Header diagnostics do not affect an otherwise valid request.
         }
         chunked.inFlightChunkIndex = chunkIndex;
-        const text = await this.waitForSessionStage(recordingSession, "chunk-ipc", () => {
+        const reply = await this.waitForSessionStage(recordingSession, "chunk-ipc", () => {
           const request = ipc.invoke("transcribe-audio", wav, "audio/wav",
             chunked.sessionId, chunkIndex, undefined, undefined, recordingSession.provider);
           accounting.submittedSamples += pcm.length;
@@ -2161,7 +2161,14 @@ class VoiceInputPrompt {
           return request;
         }, TRANSCRIPTION_STAGE_TIMEOUT_MS, chunkIndex);
         if (chunked.aborted || this.isSessionCancelled(recordingSession)) return;
+        // Plain text, or { text, source } when the characters were converted
+        // (TranscriptionReply in commands.rs).
+        const text = typeof reply === "string" ? reply : reply?.text;
         chunked.results[chunkIndex] = typeof text === "string" ? text : "";
+        if (typeof reply?.source === "string") {
+          chunked.sources ||= [];
+          chunked.sources[chunkIndex] = reply.source;
+        }
         accounting.completedSamples += pcm.length;
         accounting.completedChunks += 1;
         let chars = 0;
@@ -2327,17 +2334,25 @@ class VoiceInputPrompt {
     return text;
   }
 
+  // The engine's own text of every chunk. The backend converts the characters
+  // of the assembled dictation once, as a whole; converting the shown chunks a
+  // second time could turn a correct character into a wrong one.
+  assembledSource(chunked) {
+    return window.TypeAloudChunk.joinChunkTexts(
+      chunked.results.map((text, index) => chunked.sources?.[index] ?? text));
+  }
+
   // Chunk decodes deliberately skip the history write, so the joined dictation
   // is recorded here as a single entry. Best-effort: a failed history write must
   // never cost the user their text, so fall back to the local join.
-  async recordAssembledTranscription(text, recordingSession) {
+  async recordAssembledTranscription(text, recordingSession, source = text) {
     if (!text) {
       return text;
     }
     try {
       const recorded = recordingSession ? await this.waitForSessionStage(recordingSession, "history",
-        () => ipc.invoke("record-assembled-transcription", text), ASSEMBLED_HISTORY_TIMEOUT_MS) :
-        await ipc.invoke("record-assembled-transcription", text);
+        () => ipc.invoke("record-assembled-transcription", source), ASSEMBLED_HISTORY_TIMEOUT_MS) :
+        await ipc.invoke("record-assembled-transcription", source);
       return typeof recorded === "string" ? recorded : text;
     } catch (error) {
       if (recordingSession) {
@@ -3395,6 +3410,7 @@ class VoiceInputPrompt {
         this.cancelNemotronLive(recordingSession);
         this.cancelChunkedLocal(recordingSession);
         console.warn("No audio chunks captured; skipping transcription request");
+        recordingSession.lifecycle.noText = true;
         this.removePendingInsertion(sessionId);
         if (allowUi()) {
           this.statusText.textContent = t("inputPrompt.noAudio");
@@ -3457,7 +3473,8 @@ class VoiceInputPrompt {
         this.assertSessionActive(recordingSession);
         recordingSession.finalText = transcription;
         if (!recordingSession.captureIncomplete) {
-          transcription = await this.recordAssembledTranscription(transcription, recordingSession);
+          transcription = await this.recordAssembledTranscription(transcription, recordingSession,
+            this.assembledSource(recordingSession.chunked));
         }
       } else {
         // Batch engines run the neural VAD after release. Nemotron has already
@@ -3467,6 +3484,7 @@ class VoiceInputPrompt {
             const verdict = await this.waitForSessionStage(recordingSession, "resample",
               () => window.TypeAloudVadGate.analyze(audioBlob, { forceWav: needsWav }), AUDIO_STAGE_TIMEOUT_MS);
             if (!verdict.speech) {
+              recordingSession.lifecycle.noText = true;
               this.removePendingInsertion(sessionId);
               if (allowUi()) {
                 this.statusText.textContent = t("inputPrompt.noSpeech");
@@ -3533,6 +3551,7 @@ class VoiceInputPrompt {
         this.updateStatusText();
         await this.flushPendingInsertions();
       } else {
+        recordingSession.lifecycle.noText = true;
         this.removePendingInsertion(sessionId);
         if (allowUi()) {
           this.statusText.textContent = t("inputPrompt.noSpeech");

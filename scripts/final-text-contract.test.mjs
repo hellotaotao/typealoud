@@ -26,7 +26,7 @@ test("all complete dictations share final formatting before History and insertio
   const live = between("pub async fn finish_live_transcription(", "pub async fn cancel_live_transcription");
   assert.match(live, /record_successful_transcription\(&app, &state\.http_client, &raw,/);
   const batch = between("pub async fn transcribe_audio(", "fn text_shape(");
-  assert.match(batch, /Ok\(raw\) => Ok\(record_successful_transcription\(/);
+  assert.match(batch, /Ok\(raw\) => Ok\(TranscriptionReply::Text\(record_successful_transcription\(/);
 
   const retry = between("pub async fn retranscribe_pending(", "fn build_transcription_prompt(");
   assert.match(retry, /let text = prepare_final_transcription\(&raw\)/);

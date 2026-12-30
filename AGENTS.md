@@ -324,8 +324,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   Simplified leaves the engine's text alone. It converts characters, **never
   vocabulary** (OpenCC's Taiwan-phrase profile turns 通過 into 透過 and 文件 into 檔案, which changes
   what was said). It runs after `finalize_transcription` and before the dictionary, on a polished
-  answer before `polish::accept`, and on each chunk of a long dictation. Text that is already
-  Traditional or mostly Japanese is skipped; keep that, because converting twice corrupts it
+  answer before `polish::accept`, and on each chunk of a long dictation for display only: the final
+  text is assembled from the engine's own chunks (`TranscriptionReply`) and converted once. Text that
+  is already Traditional or Japanese is skipped; keep that, because converting twice corrupts it
   (干擾 → 幹擾).
 - `filler.rs` — removes 嗯/呃 (and a standalone 额) together with their pause punctuation, keeping
   the strongest mark. A filler inside quotation marks (quoted speech is verbatim) or one that is

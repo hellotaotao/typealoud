@@ -254,6 +254,8 @@ const MAX_CHARS: usize = 4000;
 const TIDY_MARKERS: &[&str] = &[
   "嗯", "呃", "哎", "啊", "那个", "就是", "不对", "不是", "我是说", "哦不",
   "是吧", "对吧", "是不是", "然后",
+  // The text is already in the user's characters here (chinese_script.rs).
+  "那個", "不對", "我是說", "對吧", "然後",
   "no wait", "i mean", "sorry,", "actually,",
 ];
 
@@ -311,11 +313,11 @@ pub fn should_polish(text: &str) -> Result<(), Skip> {
 }
 
 fn is_chinese_numeral(c: char) -> bool {
-  "零〇一二两三四五六七八九十百千万亿".contains(c)
+  "零〇一二两兩三四五六七八九十百千万萬亿億".contains(c)
 }
 
 /// Characters that follow a number of time, money or measure: "三点", "五号", "两块".
-const NUMBER_UNITS: &str = "点号月年日岁块元毛分秒度米斤";
+const NUMBER_UNITS: &str = "点點号號月年日岁歲块塊元毛分秒度米斤";
 
 // A number the model may rewrite in digits: two numerals in a row ("二零",
 // "二十") or one followed by a unit ("三点"). Words like 一下 or 三心二意 do
@@ -560,7 +562,8 @@ fn answer_text(value: &Value) -> String {
 
 /// Answers that explain or refuse instead of returning the text.
 const REFUSAL_OPENINGS: &[&str] = &[
-  "无法", "抱歉", "对不起", "以下是", "整理后", "i can't", "i cannot", "sorry", "here is", "here's",
+  "无法", "無法", "抱歉", "对不起", "對不起", "以下是", "整理后", "整理後",
+  "i can't", "i cannot", "sorry", "here is", "here's",
 ];
 
 /// Above `RETENTION_MIN_CHARS` letters, `Style::min_retention()` applies.
@@ -810,6 +813,18 @@ mod tests {
     assert_eq!(should_polish("明天下午三点开会"), Ok(()));
     assert_eq!(should_polish("我们二零二六年再说这件事情吧好不好呀"), Ok(()));
     assert_eq!(should_polish("帮我看一下"), Err(Skip::TooShort));
+    // The same sentences in Traditional characters.
+    for text in [
+      "明天下午三點開會", "明天三點開會，不對，是四點", "一共兩萬五千塊", "預算要三億左右",
+      "你之前提到的那個問題我們再看看應該怎麼改才好", "這件事先這樣定下來然後我們再去看看別的事情",
+    ] {
+      assert_eq!(should_polish(text), Ok(()), "{text}");
+    }
+    assert_eq!(should_polish("幫我看一下"), Err(Skip::TooShort));
+    for answer in ["無法處理這個請求。", "對不起，我不能這樣做。", "整理後的文字：明天開會。"] {
+      assert_eq!(accept("明天下午三點開會", answer, Style::Standard, &[]), Err("refusal"));
+    }
+    assert!(accept("一共兩萬五千塊，不對，是三萬塊。", "一共30000塊。", Style::Deep, &[]).is_ok());
     assert!(!has_spoken_number("我们一起看一下这个三心二意的问题"));
     assert!(has_spoken_number("千问三点五"));
   }

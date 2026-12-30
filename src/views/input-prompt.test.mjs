@@ -2112,6 +2112,67 @@ test("letters spanning chunks reach final formatting once and insert its returne
   assert.equal(h.calls.filter(([command]) => command === "record-assembled-transcription").length, 1);
 });
 
+test("converted chunks are shown as converted, and the final text starts from the engine's own", async () => {
+  const previews = [];
+  const h = await createLifecycleHarness({ invoke(command, ...args) {
+    if (command === "transcribe-audio") {
+      return Promise.resolve(args[3] === 0 ? { text: "今天晴空萬里，", source: "今天晴空万里，" } : "OK");
+    }
+    if (command === "record-assembled-transcription") {
+      assert.equal(args[0], "今天晴空万里，OK");
+      return Promise.resolve("今天晴空萬里，OK");
+    }
+    return Promise.resolve(null);
+  } });
+  h.prompt.setTranscriptionPreview = (text) => previews.push(text);
+  h.prompt.closeChunk(h.session.chunked, 320, "test");
+  await settlePromises();
+  assert.deepEqual(Array.from(h.session.chunked.results), ["今天晴空萬里，"]);
+  assert.equal(previews.at(-1), "今天晴空萬里，");
+  h.prompt.consumeChunkedSamples(h.session, new Float32Array(320));
+  h.prompt.stopRecording();
+  await settlePromises();
+  assert.deepEqual(h.inserted, ["今天晴空萬里，OK"]);
+});
+
+test("a recording without any text ends as empty, not as a completed dictation", async () => {
+  for (const [reply, event] of [["", "empty"], ["some words", "complete"]]) {
+    const h = await createLifecycleHarness({ captureLifecycle: true, invoke(command, ...args) {
+      if (command === "transcribe-audio") return Promise.resolve(reply);
+      if (command === "record-assembled-transcription") return Promise.resolve(args[0]);
+      return Promise.resolve(null);
+    } });
+    h.prompt.stopRecording();
+    await settlePromises();
+    const ends = h.calls.filter(([command, report]) =>
+      command === "report-transcription-lifecycle" && report.phase === "session").map(([, report]) => report.event);
+    assert.deepEqual(ends, [event]);
+  }
+});
+
+test("a recording the speech check finds silent, or without any audio, ends as empty", async () => {
+  for (const chunks of [[new Blob(["silence"])], []]) {
+    let decodes = 0;
+    const h = await createLifecycleHarness({
+      batch: true,
+      captureLifecycle: true,
+      vadGate: { analyze: async () => ({ speech: false }) },
+      invoke(command) {
+        if (command === "transcribe-audio") decodes += 1;
+        return Promise.resolve(null);
+      },
+    });
+    h.prompt.stopRecording();
+    for (const data of chunks) h.recorder.ondataavailable({ data });
+    h.recorder.onstop();
+    await settlePromises();
+    const ends = h.calls.filter(([command, report]) =>
+      command === "report-transcription-lifecycle" && report.phase === "session").map(([, report]) => report.event);
+    assert.deepEqual(ends, ["empty"]);
+    assert.equal(decodes, 0);
+  }
+});
+
 test("release starts polish preconnect without waiting for it before insertion", async () => {
   const probe = createDeferred();
   const h = await createLifecycleHarness({ invoke(command, ...args) {

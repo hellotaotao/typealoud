@@ -68,6 +68,12 @@ test('intentional cancellation does not require successful finalization or equal
   assert.deepEqual(result.sessions[0].evidenceGaps, []);
 });
 
+test('a recording that ended without text counts as ended', () => {
+  const result = report([lifecycle('capture', 'start'), lifecycle('session', 'empty')]);
+  assert.equal(result.sessions[0].observed.sessionTerminals, 1);
+  assert.equal(result.sessions[0].evidenceGaps.includes('session-terminal-not-observed'), false);
+});
+
 test('repeated session IDs are explicitly ambiguous instead of merged success claims', () => {
   const result = report([lifecycle('capture', 'start'), lifecycle('session', 'complete'), lifecycle('capture', 'start'), lifecycle('session', 'cancel')]);
   assert.equal(result.sessions.length, 1);

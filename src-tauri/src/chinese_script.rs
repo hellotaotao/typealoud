@@ -6,10 +6,11 @@
 // swaps vocabulary (通過 → 透過, 文件 → 檔案, 審核 → 稽核), which would change
 // what was said; a Taiwanese speaker already says 軟體.
 //
-// Text that is already Traditional is recognised and not converted again: the
-// tables read Simplified, and would turn a correct 干擾 into 幹擾. So the parts
-// of a long dictation, the assembled text and a polished answer can each pass
-// through here, and so can an engine that answers in Traditional by itself.
+// The tables read Simplified and would turn a correct 干擾 into 幹擾, so one
+// text is converted once: the parts of a long dictation are converted for the
+// preview only, and the final text starts again from what the engine wrote.
+// Text that arrives in Traditional anyway, from another engine or from polish,
+// is recognised and left as it is.
 
 use ferrous_opencc::{config::BuiltinConfig, OpenCC};
 use std::collections::HashSet;
@@ -141,10 +142,21 @@ fn resolve(setting: &str, ui_language: &str, signals: &Signals) -> Script {
 }
 
 pub fn from_config(config: &crate::settings::AppConfig) -> Script {
+  if dictates_japanese(config) {
+    return Script::Simplified;
+  }
   if normalize_setting(&config.chinese_script) != AUTO {
     return resolve(&config.chinese_script, "", &Signals::default());
   }
   resolve(AUTO, &config.ui_language, &Signals::read())
+}
+
+/// Japanese was picked as the spoken language, for an engine that follows that
+/// setting. Names such as 株式会社 hold no kana that would give them away.
+fn dictates_japanese(config: &crate::settings::AppConfig) -> bool {
+  let ignores_language = config.provider == crate::local_asr::LOCAL_PROVIDER
+    && crate::local_asr::normalize_local_model_id(&config.model) != crate::local_asr::NEMOTRON_MODEL_ID;
+  config.language == "ja" && !ignores_language
 }
 
 /// For the few Chinese strings shown outside the web interface.
@@ -316,10 +328,23 @@ fn everyday_hong_kong(c: char) -> char {
   }
 }
 
+/// Characters Simplified Chinese and Japanese both write (会, 国, 学): those of
+/// the tables' Simplified side that are in the Japanese set JIS X 0208.
+const SHARED_WITH_JAPANESE: &str = "与个乱争从会体侠侭俣偬儿内册写冲决况凄凉凛凭刹剥励区医却厦厨厩厮参双叙号听咏咤嘘嘱国坏堕壮声奥学宝寝寿将尽届属屡峡峰并庄床弃弑弥弯当彦径怜恋恒悦惧惨戯托抛担挟掴携数断无旧昵昼晋晒机条来枢栖档桧梦梼椁椢楼横欧残殴气没泪洒浅涛渊温湾湿滞潜潴灯炉点烟状犹独狭猪猫献瑶瓮画畴疱痒痴盖盗眦砺碍礼祢祷禀禄禅秘称税窃笋筝箪粤粮粽网群耻肴胆脉脚脱芦苧茎莅莱葱蒋薮蘖虚虱蚕蛎蛮蝉装触誉践踪躯辞迩迹遥陦随隶静韵麦麸麹麺黄";
+
 /// Japanese and Korean text also holds characters the tables would rewrite
-/// (会 → 會). A Chinese sentence that quotes a word or two still converts.
+/// (会 → 會). A Chinese sentence that quotes a word or two still converts, but
+/// beside kana it has to show a character Japanese does not have (这, 说):
+/// 東京大学の学生 has six ideographs to one kana.
 fn is_mostly_chinese(text: &str) -> bool {
   let (mut han, mut foreign) = (0usize, 0usize);
+  let kana = |c: char| matches!(c as u32, 0x3041..=0x30FA | 0x31F0..=0x31FF | 0xFF66..=0xFF9D);
+  if text.chars().any(kana) {
+    let (simplified, _) = script_marks();
+    if !text.chars().any(|c| simplified.contains(&c) && !SHARED_WITH_JAPANESE.contains(c)) {
+      return false;
+    }
+  }
   for c in text.chars() {
     match c as u32 {
       0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0x20000..=0x323AF => han += 1,
@@ -354,20 +379,35 @@ fn converter(script: Script) -> Option<&'static OpenCC> {
 /// themselves as a later candidate. They say nothing about the script.
 const IN_BOTH_SCRIPTS: &str = "熏淀郁适雇采里辟荐胜苹虫跖腊腌范蚝蝎蜡膻准几凶厂厘划占台叶吁吃后帘岩岳党夸咨咸尸唇干广征确种筑皂挂涂涌杠杰极游据斗愿朴柜万丑丰伙于云亘仆价余佣㐹";
 
-/// The characters only Simplified text has, and what they become.
+/// Traditional characters that Simplified text keeps in some words (乾隆, 慰藉,
+/// 瞭望, 宫商角徵羽).
+const KEPT_IN_SIMPLIFIED: &str = "乾藉瞭徵著覆";
+
+/// The characters only Simplified text has, and those only Traditional text has.
 fn script_marks() -> &'static (HashSet<char>, HashSet<char>) {
   static MARKS: OnceLock<(HashSet<char>, HashSet<char>)> = OnceLock::new();
   MARKS.get_or_init(|| {
-    let Ok(converter) = OpenCC::from_config(BuiltinConfig::S2t) else {
+    let (Ok(to_traditional), Ok(to_simplified)) =
+      (OpenCC::from_config(BuiltinConfig::S2t), OpenCC::from_config(BuiltinConfig::T2s))
+    else {
       return Default::default();
     };
-    (0x3400u32..=0x9FFF)
-      .filter_map(char::from_u32)
-      .filter_map(|c| {
-        let converted = converter.convert(c.encode_utf8(&mut [0; 4])).chars().next()?;
-        (converted != c && !IN_BOTH_SCRIPTS.contains(c)).then_some((c, converted))
-      })
-      .unzip()
+    let convert = |converter: &OpenCC, c: char| converter.convert(c.encode_utf8(&mut [0; 4])).chars().next();
+    let (mut simplified, mut traditional) = (HashSet::new(), HashSet::new());
+    for c in (0x3400u32..=0x9FFF).filter_map(char::from_u32) {
+      match convert(&to_traditional, c) {
+        Some(converted) if converted != c && !IN_BOTH_SCRIPTS.contains(c) => {
+          simplified.insert(c);
+          traditional.insert(converted);
+        }
+        _ => {}
+      }
+      // Also 萬, 裡 and 後, whose Simplified side is in IN_BOTH_SCRIPTS.
+      if !KEPT_IN_SIMPLIFIED.contains(c) && convert(&to_simplified, c).is_some_and(|converted| converted != c) {
+        traditional.insert(c);
+      }
+    }
+    (simplified, traditional)
   })
 }
 
@@ -422,7 +462,11 @@ pub fn search_fold() -> &'static (String, String) {
           '彷' => '仿',
           '諮' | '谘' => '咨',
           '託' | '讬' => '托',
-          '鍊' => '链',
+          // 鍊 is both 链 (拉鍊) and 炼 (鍛鍊), so all of them meet in one.
+          '鍊' | '煉' | '炼' => '链',
+          '枱' => '台',
+          '敍' => '叙',
+          '伕' => '夫',
           '鎗' => '枪',
           '甦' => '苏',
           '甯' => '宁',
@@ -474,12 +518,46 @@ mod tests {
 
   #[test]
   fn everyday_taiwan_forms_do_not_look_simplified_on_a_second_pass() {
-    for input in ["台北有干扰", "台湾干扰", "台风后干扰", "后台干扰", "那只台灯", "台面上的干扰"] {
+    for input in [
+      "台北有干扰", "台湾干扰", "台风后干扰", "后台干扰", "那只台灯", "台面上的干扰",
+      // Nothing here is a character only one script has, except 萬 and 幾.
+      "今天晴空万里", "我住在万里", "走了几里", "咸丰", "没关系，杰里米",
+    ] {
       for script in [Script::Taiwan, Script::HongKong] {
         let once = convert(input, script);
         assert_eq!(convert(&once, script), once, "{input} {script:?}");
       }
     }
+  }
+
+  #[test]
+  fn simplified_words_with_a_traditional_character_still_convert() {
+    assert_eq!(convert("乾隆年间", Script::Taiwan), "乾隆年間");
+    assert_eq!(convert("乾坤一掷", Script::Taiwan), "乾坤一擲");
+  }
+
+  #[test]
+  fn japanese_names_with_little_kana_are_left_alone() {
+    for text in ["日本の株式会社", "東京大学の学生", "国会の会議", "机の写真", "予約番号の変更", "お台場"] {
+      assert_eq!(convert(text, Script::Taiwan), text);
+      assert_eq!(convert(text, Script::HongKong), text);
+    }
+    assert_eq!(convert("我在学の这个用法", Script::Taiwan), "我在學の這個用法");
+    let mut config = crate::settings::AppConfig {
+      chinese_script: "taiwan".into(),
+      language: "ja".into(),
+      provider: "openrouter".into(),
+      ..Default::default()
+    };
+    assert_eq!(from_config(&config), Script::Simplified);
+    // Qwen on this computer detects the language itself and ignores the setting.
+    config.provider = crate::local_asr::LOCAL_PROVIDER.into();
+    config.model = crate::local_asr::QWEN_MODEL_ID.into();
+    assert_eq!(from_config(&config), Script::Taiwan);
+    config.model = crate::local_asr::NEMOTRON_MODEL_ID.into();
+    assert_eq!(from_config(&config), Script::Simplified);
+    config.language = "auto".into();
+    assert_eq!(from_config(&config), Script::Taiwan);
   }
 
   #[test]
@@ -587,6 +665,7 @@ mod tests {
       "台湾的软体，说明启用后台。",
       "他的著作在帐篷里，一群人来了。",
       "想象一下，仿佛借口都用完了，请尽快答复，其余的家具咨询一下。",
+      "锻炼身体，拉链坏了，柜台在哪里，叙述一下。",
     ] {
       for script in [Script::Taiwan, Script::HongKong] {
         assert_eq!(fold(&convert(text, script)), fold(text), "{script:?}");

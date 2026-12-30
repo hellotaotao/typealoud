@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_EVENTS = 50000;
 const PHASES = new Set(['capture', 'recorder-stop', 'finalize', 'resample', 'chunk-ipc', 'history', 'insert', 'recovery', 'session']);
-const EVENTS = new Set(['start', 'complete', 'timeout', 'cancel', 'error', 'fallback', 'late']);
+const EVENTS = new Set(['start', 'complete', 'timeout', 'cancel', 'error', 'fallback', 'late', 'empty']);
 const WINDOWS_STARTUP_PHASES = new Set(['startup', 'microphone-open', 'audio-context-resume']);
 const HOTKEY_ACTIONS = new Set(['start', 'stop', 'cancel', 'tap', 'lock']);
 const CHUNK_EVENTS = new Set(['queued', 'request-start', 'request-result', 'seal', 'final', 'stop']);
@@ -79,7 +79,8 @@ function summarize(session) {
   const count = (phase, event) => events.filter(item => item.kind === 'lifecycle' && item.phase === phase && item.event === event).length;
   const finals = events.filter(item => item.kind === 'chunk-coverage' && item.event === 'final');
   const cancelled = count('session', 'cancel') > 0 || finals.some(item => item.reason === 'cancelled');
-  const terminalCount = count('session', 'complete') + count('session', 'cancel') + count('session', 'error');
+  const terminalCount = count('session', 'complete') + count('session', 'cancel') + count('session', 'error') +
+    count('session', 'empty');
   const gaps = new Set();
   if (!count('capture', 'start')) gaps.add('capture-start-not-observed');
   if (!terminalCount) gaps.add('session-terminal-not-observed');

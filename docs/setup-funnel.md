@@ -10,15 +10,16 @@ download event on an older version says nothing about whether the install was ne
 | `setup_baseline` | First launch of each version, once per install | `install_context` (`fresh` / `upgrade` / `unknown`), `previous_version` (upgrades with a known version), `model_state` (`ready` / `needs_download` / `needs_key` / `unknown`), `engine` |
 | `model_download_started` | A download starts: a click, or the setup guide itself (`trigger` = `automatic`, versions after 1.28.0) | `model`, `trigger` |
 | `model_download` | That download ends, once | `result` (`ok` / `error` / `cancelled`) and the diagnostics in `download_diag.rs` |
-| `first_success` | First dictation that works on a version | `engine` |
-| `first_dictation` | The very first dictation of the install, whatever its result | `result`, `engine` |
+| `first_success` | First dictation that works on a version; up to 1.30.0 a recording without any text counted too | `engine` |
+| `first_dictation` | The very first dictation of the install, whatever its result | `result` (`ok` / `error`, and `empty` after 1.30.0: no text, such as a muted microphone), `engine` |
 | `daily_usage` | Each finished day | `dictations`, `failures`, ... (`app_version` is the version that ran that day) |
 | `app_active` | Each day the app runs, sent that day | `date` |
 
 Up to 1.29.3 events were only uploaded a minute after launch and then hourly, so an install that quit
 within the hour and never came back looks stuck at its first minute. Later versions upload
 `model_download`, `first_dictation`, `first_success` and `onboarding_completed` as they happen, along
-with everything queued before them. Don't compare setup completion across that change.
+with everything queued before them. Versions after 1.30.0 also upload on `model_download_started` and
+when the privacy page is passed, so quitting during the first download shows up. Don't compare setup completion across that change.
 
 After 1.28.0 `onboarding_completed` is sent when the guide is finished, or skipped a second time.
 Skipping it before dictation can work only postpones it to the next launch, so for those versions

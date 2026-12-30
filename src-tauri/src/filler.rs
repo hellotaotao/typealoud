@@ -1,7 +1,6 @@
 // Final-text removal of Chinese hesitation fillers: 嗯 and 呃 anywhere, and 额
 // only when it stands alone (it is also the 额 of 额度/额外/余额). Each rule
-// also knows the Traditional characters, since the parts of a long dictation
-// arrive already converted (chinese_script.rs).
+// also knows the Traditional characters, for an engine that answers in them.
 //
 // Qwen writes a hesitation as the filler plus the pause punctuation around it:
 // in 200 real dictations (2026-09-28) the shapes were "，呃，" (39), "。呃，"

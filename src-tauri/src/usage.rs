@@ -45,7 +45,11 @@ const STEPS_BEFORE_DISCLOSURE: &[&str] = &["welcome", "privacy"];
 
 /// The results of first-time setup. They go out as they happen: someone who
 /// quits within the hour and never comes back would otherwise look stuck.
-const SEND_NOW_EVENTS: &[&str] = &["model_download", "first_dictation", "first_success", "onboarding_completed"];
+/// The start of a download counts too, or quitting halfway through would leave
+/// no trace. Passing the privacy page also wakes the loop
+/// (`apply_onboarding_step`): what was queued before it could not go out yet.
+const SEND_NOW_EVENTS: &[&str] =
+  &["model_download_started", "model_download", "first_dictation", "first_success", "onboarding_completed"];
 
 static USAGE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -245,18 +249,28 @@ fn apply_dictation(store: &mut UsageStore, config: &AppConfig, date: NaiveDate, 
   } else {
     day.failures += 1;
   }
-  // The very first session, whatever its result (kept as it was).
-  if !store.first_dictation_recorded {
-    store.first_dictation_recorded = true;
-    let result = if succeeded { "ok" } else { "error" };
-    queue_event(store, "first_dictation", json!({ "result": result, "engine": engine_label(config) }));
-  }
+  apply_first_dictation(store, config, if succeeded { "ok" } else { "error" });
   // The first session that worked on this version, so a setup whose first try
   // failed still shows when it started working.
   if succeeded && store.first_success_version != app_version() {
     store.first_success_version = app_version().into();
     queue_event(store, "first_success", json!({ "engine": engine_label(config) }));
   }
+}
+
+/// The very first session, whatever its result.
+fn apply_first_dictation(store: &mut UsageStore, config: &AppConfig, result: &str) {
+  if !store.first_dictation_recorded {
+    store.first_dictation_recorded = true;
+    queue_event(store, "first_dictation", json!({ "result": result, "engine": engine_label(config) }));
+  }
+}
+
+/// A session that ended without text: a muted microphone, silence, or an
+/// accidental press. Neither a dictation nor a failure in the day's counts,
+/// and never a first success.
+pub fn record_empty_dictation() {
+  update(|store, config| apply_first_dictation(store, config, "empty"));
 }
 
 /// Characters typed into another app by a successful insertion.
@@ -280,10 +294,15 @@ pub fn record_onboarding_step(step: &str) -> Result<(), String> {
   Ok(())
 }
 
-fn apply_onboarding_step(store: &mut UsageStore, step: &str) {
-  if !STEPS_BEFORE_DISCLOSURE.contains(&step) {
+fn mark_disclosure(store: &mut UsageStore, step: &str) {
+  if !store.disclosure_seen && !STEPS_BEFORE_DISCLOSURE.contains(&step) {
     store.disclosure_seen = true;
+    SEND_NOW.notify_one();
   }
+}
+
+fn apply_onboarding_step(store: &mut UsageStore, step: &str) {
+  mark_disclosure(store, step);
   if store.onboarding_steps.iter().any(|seen| seen == step) {
     return;
   }
@@ -752,13 +771,33 @@ mod tests {
   async fn setup_results_wake_the_upload_loop() {
     // Other tests may signal the shared notifier too, so this only checks that
     // each event does wake it, never that something else does not.
-    for event in ["model_download", "first_dictation", "first_success", "onboarding_completed"] {
+    for event in ["model_download_started", "model_download", "first_dictation", "first_success", "onboarding_completed"] {
       queue_event(&mut UsageStore::default(), event, json!({}));
       let wait = Instant::now() + Duration::from_secs(5);
       assert!(!wait_for_tick(wait, &SEND_NOW).await, "{event}");
     }
     assert!(!SEND_NOW_EVENTS.contains(&"onboarding_step"));
     assert!(!SEND_NOW_EVENTS.contains(&"app_active"));
+  }
+
+  #[tokio::test]
+  async fn passing_the_privacy_page_wakes_the_upload_loop() {
+    mark_disclosure(&mut UsageStore::default(), "engine");
+    assert!(!wait_for_tick(Instant::now() + Duration::from_secs(5), &SEND_NOW).await);
+  }
+
+  #[test]
+  fn a_silent_first_recording_is_not_a_success() {
+    let config = config();
+    let mut store = UsageStore::default();
+    apply_first_dictation(&mut store, &config, "empty");
+    assert!(store.days.is_empty());
+    assert_eq!(store.events.len(), 1);
+    assert_eq!(store.events[0].event, "first_dictation");
+    assert_eq!(store.events[0].properties["result"], "empty");
+    apply_dictation(&mut store, &config, date("2026-12-31"), true);
+    let names: Vec<_> = store.events.iter().map(|event| event.event.as_str()).collect();
+    assert_eq!(names, ["first_dictation", "first_success"]);
   }
 
   #[test]
