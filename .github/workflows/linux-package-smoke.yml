@@ -70,13 +70,18 @@ jobs:
           ldd /usr/bin/typealoud | tee /tmp/ldd.txt
           ! grep "not found" /tmp/ldd.txt
 
-      # Extracted, because a container has no FUSE to mount it with.
-      - name: Unpack the AppImage
+      # Extracted, because a container has no FUSE to mount it with. AppImages
+      # leave the graphics stack to the system by convention; every desktop has
+      # these libraries, a bare container doesn't.
+      - name: Unpack the AppImage and check its libraries
         if: matrix.package == 'AppImage'
         run: |
+          apt-get install -y --no-install-recommends libasound2t64 libegl1 libgbm1 libgl1 libgles2
           image=$(find "$PWD/packages" -name '*.AppImage')
           chmod +x "$image"
           "$image" --appimage-extract > /dev/null
+          LD_LIBRARY_PATH=$PWD/squashfs-root/usr/lib ldd squashfs-root/usr/bin/typealoud | tee /tmp/ldd.txt
+          ! grep "not found" /tmp/ldd.txt
 
       - name: Install the virtual desktop
         run: |

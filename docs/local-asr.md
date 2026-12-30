@@ -414,7 +414,9 @@ type, but `--list-devices` doesn't print it.
   The dictionary's words reach cloud providers as a prompt. For every engine, local ones included,
   `terms.rs` corrects the final text against those words and a built-in list when a heard form is
   nearly the term, and the automatic replacements apply as well.
-- The CPU paths on Windows and Linux are not verified end to end on real machines.
+- The CPU paths on Windows and Linux are not verified end to end on real machines. On GitHub's x86-64
+  runners, `linux-package-smoke.yml` dictates with the built Linux packages after each CI run on main,
+  and `windows-runtime-smoke.yml` (started by hand) runs the engine from the Rust tests.
 - Qwen settles on one language per decode. Measured 2026-11-10 on 0.6B with synthesized speech (three
   runs each): Chinese followed by English with 0.3 s between them transcribed fully; Chinese, a 2 s
   pause, then more Chinese transcribed fully; but Chinese, a 2 s pause, then English lost the

@@ -470,7 +470,11 @@ still the natural default for events more than one window may want.
   and X11 input, capture and insertion have been verified only on virtual desktops, not on a real
   Linux machine. Manual testing uses VirtualBox on the maintainer's Mac: `TypeAloud-Ubuntu` and
   `TypeAloud-Win11`. Both guests are ARM64, while CI builds Linux installers for x86_64 only, so the
-  Ubuntu guest needs an ARM64 build made from source.
+  Ubuntu guest needs an ARM64 build made from source. The x86_64 deb and AppImage are tested by
+  `linux-package-smoke.yml` after every successful CI run on main: it installs them on a clean
+  Ubuntu, dictates a recording with Qwen 0.6B on an X11 desktop and checks History and the inserted
+  text (`gh workflow run linux-package-smoke.yml` repeats it on the latest packages). Wayland, the
+  rpm and the in-app model download are outside it.
 - **macOS-only native APIs must be `#[cfg(target_os = "macos")]`-gated**, or the Windows/Linux CI and
   release legs fail to compile. Release builds are universal, so macOS-gated code must also cover
   `x86_64`; `cargo check --target x86_64-apple-darwin` reproduces that leg locally.
