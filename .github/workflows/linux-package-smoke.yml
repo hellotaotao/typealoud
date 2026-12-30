@@ -71,12 +71,13 @@ jobs:
           ! grep "not found" /tmp/ldd.txt
 
       # Extracted, because a container has no FUSE to mount it with. AppImages
-      # leave the graphics stack to the system by convention; every desktop has
+      # leave graphics and font libraries to the system by convention; every desktop has
       # these libraries, a bare container doesn't.
       - name: Unpack the AppImage and check its libraries
         if: matrix.package == 'AppImage'
         run: |
-          apt-get install -y --no-install-recommends libasound2t64 libegl1 libgbm1 libgl1 libgles2
+          apt-get install -y --no-install-recommends \
+            libasound2t64 libegl1 libfontconfig1 libfreetype6 libfribidi0 libgbm1 libgl1 libgles2 libharfbuzz0b
           image=$(find "$PWD/packages" -name '*.AppImage')
           chmod +x "$image"
           "$image" --appimage-extract > /dev/null
