@@ -15,6 +15,11 @@ download event on an older version says nothing about whether the install was ne
 | `daily_usage` | Each finished day | `dictations`, `failures`, ... (`app_version` is the version that ran that day) |
 | `app_active` | Each day the app runs, sent that day | `date` |
 
+Up to 1.29.3 events were only uploaded a minute after launch and then hourly, so an install that quit
+within the hour and never came back looks stuck at its first minute. Later versions upload
+`model_download`, `first_dictation`, `first_success` and `onboarding_completed` as they happen, along
+with everything queued before them. Don't compare setup completion across that change.
+
 After 1.28.0 `onboarding_completed` is sent when the guide is finished, or skipped a second time.
 Skipping it before dictation can work only postpones it to the next launch, so for those versions
 the event is no longer sent on that first skip.

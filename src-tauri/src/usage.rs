@@ -21,6 +21,8 @@ use anyhow::{Context, Result};
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use crate::download_diag::{self, DownloadError, DownloadTrace};
 use crate::settings::{self, AppConfig};
@@ -41,7 +43,15 @@ const ONBOARDING_STEPS: &[&str] =
 /// statistics and carries their switch, has been shown.
 const STEPS_BEFORE_DISCLOSURE: &[&str] = &["welcome", "privacy"];
 
+/// The results of first-time setup. They go out as they happen: someone who
+/// quits within the hour and never comes back would otherwise look stuck.
+const SEND_NOW_EVENTS: &[&str] = &["model_download", "first_dictation", "first_success", "onboarding_completed"];
+
 static USAGE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Wakes the one upload loop early. Nothing else may call `send_pending`: two
+/// uploads at once would send rows twice and drop events that were not sent.
+static SEND_NOW: Notify = Notify::const_new();
 
 fn usage_lock() -> MutexGuard<'static, ()> {
   USAGE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -199,6 +209,11 @@ fn queue_event(store: &mut UsageStore, event: &str, properties: Value) {
     timestamp: Utc::now().to_rfc3339(),
     properties,
   });
+  // The store is not on disk yet, but the caller holds the usage lock until it
+  // is, and the upload waits for that lock.
+  if SEND_NOW_EVENTS.contains(&event) {
+    SEND_NOW.notify_one();
+  }
 }
 
 /// The app ran today, whether or not anything was dictated.
@@ -618,16 +633,26 @@ async fn send_pending() -> Result<()> {
   Ok(())
 }
 
-/// Mark today active at startup and hourly, and upload whatever is due.
+/// Wait for the scheduled time or an earlier wake-up. True when the time came.
+/// A wake-up during an upload is kept, so the next wait returns at once.
+async fn wait_for_tick(tick: Instant, send_now: &Notify) -> bool {
+  tokio::time::timeout_at(tick, send_now.notified()).await.is_err()
+}
+
+/// Mark today active a minute after startup and then hourly, and upload
+/// whatever is due. The events in `SEND_NOW_EVENTS` start an upload right away
+/// without moving that schedule; one that fails is retried at the next upload.
 pub fn spawn_periodic_sends() {
   tauri::async_runtime::spawn(async {
-    tokio::time::sleep(STARTUP_SEND_DELAY).await;
+    let mut tick = Instant::now() + STARTUP_SEND_DELAY;
     loop {
-      record_active_day();
+      if wait_for_tick(tick, &SEND_NOW).await {
+        record_active_day();
+        tick = Instant::now() + SEND_INTERVAL;
+      }
       if let Err(error) = send_pending().await {
         log::warn!("usage: {error:#}");
       }
-      tokio::time::sleep(SEND_INTERVAL).await;
     }
   });
 }
@@ -710,6 +735,30 @@ mod tests {
       keys,
       ["$geoip_disable", "$process_person_profile", "app_version", "arch", "date", "os", "os_version", "time_zone"]
     );
+  }
+
+  #[tokio::test]
+  async fn a_wake_up_starts_an_upload_before_the_scheduled_time() {
+    let send_now = Notify::new();
+    let later = Instant::now() + Duration::from_secs(60 * 60);
+    // Signalled while an upload was running: not lost, and several are one.
+    send_now.notify_one();
+    send_now.notify_one();
+    assert!(!wait_for_tick(later, &send_now).await);
+    assert!(wait_for_tick(Instant::now() + Duration::from_millis(20), &send_now).await);
+  }
+
+  #[tokio::test]
+  async fn setup_results_wake_the_upload_loop() {
+    // Other tests may signal the shared notifier too, so this only checks that
+    // each event does wake it, never that something else does not.
+    for event in ["model_download", "first_dictation", "first_success", "onboarding_completed"] {
+      queue_event(&mut UsageStore::default(), event, json!({}));
+      let wait = Instant::now() + Duration::from_secs(5);
+      assert!(!wait_for_tick(wait, &SEND_NOW).await, "{event}");
+    }
+    assert!(!SEND_NOW_EVENTS.contains(&"onboarding_step"));
+    assert!(!SEND_NOW_EVENTS.contains(&"app_active"));
   }
 
   #[test]

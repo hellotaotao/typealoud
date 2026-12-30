@@ -255,7 +255,9 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 - `usage.rs` — anonymous usage statistics: per-day counts in `usage-stats.json`, sent to PostHog
   (EU) as one `daily_usage` row per finished day (sent once the app runs on a later day), one
   `app_active` event on each day the app runs (sent that day, so active days don't depend on a later
-  launch), plus a few one-off onboarding events. `PRIVACY.md`
+  launch), plus a few one-off onboarding events. One loop does every upload,
+  a minute after launch and then hourly; the setup results in `SEND_NOW_EVENTS` wake it early. Never
+  upload from anywhere else. `PRIVACY.md`
   is the public promise, so a change to what is recorded or sent must update it in the same commit.
   Only counts, fixed labels and the time zone name, never text, audio, paths, device names or keys.
   Sends only from

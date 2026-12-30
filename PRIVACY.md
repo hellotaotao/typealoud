@@ -128,7 +128,10 @@ profiles, and the project is set to discard IP addresses.
 
 ### How much and how often
 
-Usually one request per day of about half a kilobyte, over HTTPS. If the computer is offline, the
+Usually one request per day of about half a kilobyte, over HTTPS. The app checks for something to send
+about a minute after it starts and then every hour. A finished model download, the first dictation, the
+first one that works on a version, and finishing onboarding are sent as they happen, together with
+anything else waiting. If the computer is offline, the
 counts wait on disk and are sent later; anything older than 30 days is dropped.
 
 ### Seeing and turning it off
@@ -220,7 +223,7 @@ App 运行过的每一天对应一条，第二天发出：
 
 ### 多大、多久一次
 
-通常每天一次请求，约 0.5 KB，走 HTTPS。电脑离线时计数先存在本地，联网后补发；超过 30 天的直接丢弃。
+通常每天一次请求，约 0.5 KB，走 HTTPS。App 启动约一分钟后检查一次有没有要发的内容，之后每小时检查一次。模型下载结束、第一次听写、每个版本第一次听写成功、完成引导这几件事会在发生时立即发送，并带上其他等待发送的内容。电脑离线时计数先存在本地，联网后补发；超过 30 天的直接丢弃。
 
 ### 查看和关闭
 
