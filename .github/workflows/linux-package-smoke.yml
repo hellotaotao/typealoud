@@ -1,0 +1,116 @@
+# Installs the Linux packages CI just built on a clean x86-64 Ubuntu, starts the
+# app on a virtual X11 desktop and dictates a real recording with Qwen 0.6B.
+#
+# The maintainer's Ubuntu VM is ARM64 and cannot run the x86-64 packages users
+# download, so nothing else starts those files before a release. A separate
+# workflow, not a CI job: it tests CI's own artifacts and can be repeated on any
+# run without building again. It checks that dictation works, not how fast.
+name: Linux Package Smoke
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: CI run whose packages to test (empty = the latest successful one on main)
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    name: ${{ matrix.package }} (x86-64)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [deb, AppImage]
+    runs-on: ubuntu-latest
+    # A bare Ubuntu, unlike the runner image, which hides missing dependencies
+    # behind hundreds of preinstalled packages.
+    container: ubuntu:24.04
+    timeout-minutes: 30
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install download tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gh git python3
+
+      - name: Download the packages CI built
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list --workflow ci.yml --branch main --status success --limit 1 \
+              --json databaseId --jq '.[0].databaseId')
+          fi
+          echo "Testing the packages of CI run $RUN_ID"
+          gh run download "$RUN_ID" --name typealoud-Linux --dir packages
+          find packages -type f
+
+      # Before the test tools, so the package has to name its own dependencies.
+      - name: Install the deb and check its libraries
+        if: matrix.package == 'deb'
+        run: |
+          apt-get install -y --no-install-recommends "$(find "$PWD/packages" -name '*.deb')"
+          ldd /usr/bin/typealoud | tee /tmp/ldd.txt
+          ! grep "not found" /tmp/ldd.txt
+
+      # Extracted, because a container has no FUSE to mount it with.
+      - name: Unpack the AppImage
+        if: matrix.package == 'AppImage'
+        run: |
+          image=$(find "$PWD/packages" -name '*.AppImage')
+          chmod +x "$image"
+          "$image" --appimage-extract > /dev/null
+
+      - name: Install the virtual desktop
+        run: |
+          apt-get install -y --no-install-recommends \
+            dbus-x11 fonts-dejavu-core imagemagick libasound2-plugins openbox \
+            pulseaudio pulseaudio-utils xauth xdotool xterm xvfb
+
+      - name: Cache the engine and model
+        uses: actions/cache@v4
+        with:
+          path: smoke-assets
+          key: linux-smoke-assets-${{ runner.arch }}-${{ hashFiles('src-tauri/src/local_asr.rs') }}
+          restore-keys: linux-smoke-assets-${{ runner.arch }}-
+
+      - name: Download the engine, the model and the recording
+        run: |
+          python3 scripts/linux-package-smoke.py assets smoke-assets
+          # Public-domain excerpt of Kennedy's 1961 inaugural address, 11 s.
+          curl -fsSL --retry 3 -o clip.wav \
+            https://raw.githubusercontent.com/ggml-org/whisper.cpp/c331e9ca30b539cb5104150cabd654b6d6cd011c/samples/jfk.wav
+          test "$(git hash-object clip.wav)" = 3184d372cd2f8b804d3a540c70ec50d927b335d2
+
+      - name: Dictate with the installed app
+        run: |
+          export HOME=/root XDG_RUNTIME_DIR=/tmp/runtime LANG=C.UTF-8
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          if [ "${{ matrix.package }}" = deb ]; then app=/usr/bin/typealoud; else app=$PWD/squashfs-root/AppRun; fi
+          xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+            python3 scripts/linux-package-smoke.py run smoke-assets clip.wav smoke-output "$app"
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-smoke-${{ matrix.package }}
+          if-no-files-found: ignore
+          path: smoke-output
