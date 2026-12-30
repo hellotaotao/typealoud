@@ -162,9 +162,13 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   engines, and disables it only for Qwen. The dictionary prompt doesn't reach Nemotron.
 - `native_capture.rs` — native capture through cpal (CoreAudio on macOS, ALSA on Linux) that
   streams 16 kHz PCM16 to the frontend over a binary Channel; see `docs/audio-capture.md`.
-- `updater.rs` — auto-update: background check of `latest.json` at startup and every 24 h (skipped
+- `updater.rs` — auto-update: background check of `latest.json` at startup and every 24 h of awake
+  time (the timer stops while a Mac sleeps, and a failed check also waits the full interval; skipped
   in debug builds; GitHub first, the `typealoud.app/download` mirror first in mainland China
-  time zones, see `RELEASING.md` "Distribution"), silent download (persisted under `updates/` in
+  time zones, see `RELEASING.md` "Distribution"). `check_and_download` reads one manifest at a time
+  itself, because the plugin never leaves the first manifest that answers: a failed check, download
+  or signature moves on to the other source, with a 15 s connect and a 30 s no-data timeout. Results
+  go out as the `app_update` statistics event (all-clear checks are not sent). Silent download (persisted under `updates/` in
   app data so a quit-and-relaunch installs on the next launch, up to two startup attempts), a
   single `update-status` event channel
   (idle | checking | downloading | ready | upToDate | error | storeManaged); in-session install +
@@ -255,7 +259,7 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
 - `usage.rs` — anonymous usage statistics: per-day counts in `usage-stats.json`, sent to PostHog
   (EU) as one `daily_usage` row per finished day (sent once the app runs on a later day), one
   `app_active` event on each day the app runs (sent that day, so active days don't depend on a later
-  launch), plus a few one-off onboarding events. One loop does every upload,
+  launch), a few one-off onboarding events, and `app_update` from `updater.rs`. One loop does every upload,
   a minute after launch and then hourly; the setup results in `SEND_NOW_EVENTS` wake it early. Never
   upload from anywhere else. `PRIVACY.md`
   is the public promise, so a change to what is recorded or sent must update it in the same commit.
@@ -464,7 +468,9 @@ still the natural default for events more than one window may want.
 - **Linux**: recording uses native capture (ALSA through cpal), because WebKitGTK's
   `MediaRecorder` supports no format. GNOME 48+ Wayland (GlobalShortcuts + RemoteDesktop portals)
   and X11 input, capture and insertion have been verified only on virtual desktops, not on a real
-  Linux machine. CI builds its installers.
+  Linux machine. Manual testing uses VirtualBox on the maintainer's Mac: `TypeAloud-Ubuntu` and
+  `TypeAloud-Win11`. Both guests are ARM64, while CI builds Linux installers for x86_64 only, so the
+  Ubuntu guest needs an ARM64 build made from source.
 - **macOS-only native APIs must be `#[cfg(target_os = "macos")]`-gated**, or the Windows/Linux CI and
   release legs fail to compile. Release builds are universal, so macOS-gated code must also cover
   `x86_64`; `cargo check --target x86_64-apple-darwin` reproduces that leg locally.

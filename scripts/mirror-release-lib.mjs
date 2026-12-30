@@ -4,8 +4,10 @@
 
 export const MIRROR_BASE = "https://typealoud.app/download";
 
-// Linux stays on GitHub: its packages are several times the size of the other
-// two platforms together, and its manifest entries keep working unchanged.
+// Linux stays on GitHub for now to save mirror storage and traffic: the
+// AppImage alone is about 100 MB, more than all macOS and Windows packages
+// together. So Linux has no backup package source. Adding `linux` here is
+// enough to mirror it; the updater needs no change.
 const MIRRORED_PLATFORM = /^(darwin|windows)-/;
 
 function fileName(url) {
