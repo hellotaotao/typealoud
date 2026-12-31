@@ -1,7 +1,7 @@
 name: Mirror model
 
-# Copies the default local model (Qwen3-ASR 0.6B, both files) to
-# typealoud.app/download, the last source the app tries after Hugging Face and
+# Copies the default local model (Qwen3-ASR 0.6B, both files) to TypeAloud's R2
+# bucket (models.typealoud.app), the last source the app tries after Hugging Face and
 # ModelScope (RELEASING.md, "Distribution"). Run by hand once, and again only
 # when local_asr.rs pins a new revision.
 on:
@@ -24,10 +24,12 @@ jobs:
 
       - name: Mirror model files
         env:
-          BLOB_READ_WRITE_TOKEN: ${{ secrets.SAYTYPE_DOWNLOADS_BLOB_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          if [ -z "$BLOB_READ_WRITE_TOKEN" ]; then
-            echo "::error::No SAYTYPE_DOWNLOADS_BLOB_TOKEN secret — nothing was uploaded."
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::error::No R2_* secrets — nothing was uploaded."
             exit 1
           fi
           node scripts/mirror-model.mjs

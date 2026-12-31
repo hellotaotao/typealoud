@@ -310,13 +310,15 @@ jobs:
 
       - name: Mirror release for mainland China
         env:
-          BLOB_READ_WRITE_TOKEN: ${{ secrets.SAYTYPE_DOWNLOADS_BLOB_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
         run: |
-          if [ -z "$BLOB_READ_WRITE_TOKEN" ]; then
-            echo "::warning::No SAYTYPE_DOWNLOADS_BLOB_TOKEN secret — the mainland-China mirror was not updated."
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::warning::No R2_* secrets — the mainland-China mirror was not updated."
             exit 0
           fi
           node scripts/mirror-release.mjs "$RELEASE_TAG"

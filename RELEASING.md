@@ -204,13 +204,14 @@ GitHub Releases hosts the installers and is the primary auto-update source. That
 mainland China. macOS builds stay universal.
 
 **Mainland-China mirror.** GitHub is slow or unreachable from mainland China, so the files a
-mainland user needs are also served from `https://typealoud.app/download/`. That path is a
-rewrite in the `typealoud-web` repo's `vercel.json` to the Vercel Blob store `saytype-downloads`
-(Hong Kong region, public), so nothing there needs ICP filing. It holds:
+mainland user needs are also kept in the Cloudflare R2 bucket `typealoud-models`, public at
+`https://models.typealoud.app/`. `https://typealoud.app/download/` serves the same paths: rules in the
+`typealoud-web` repo's `vercel.json` redirect packages, engines and models to R2 and pass the two small
+JSON files through Vercel. (Vercel Blob held these files until December 2026.) The bucket holds:
 
 - `runtime/…`: the llama.cpp and nemo-speech archives, uploaded by hand when a pinned runtime version
-  changes (`vercel blob put <file> --access public --pathname runtime/llama.cpp/<build>/<file>`, then
-  add the URL beside the GitHub one in `local_asr.rs` / `nemotron_asr.rs`).
+  changes (`npx wrangler r2 object put typealoud-models/runtime/llama.cpp/<build>/<file> --file <file>
+  --content-type application/octet-stream --cache-control "public, max-age=86400" --remote`, then add the URL beside the GitHub one in `local_asr.rs` / `nemotron_asr.rs`).
 - `models/qwen3-asr-0.6b-q8_0/…`: byte-identical copies of the default model's two files (plus
   `LICENSE` and `NOTICE`), the last source `local_asr.rs` tries after Hugging Face and ModelScope have
   both failed, in every time zone. Written by the **Mirror model** workflow
@@ -221,18 +222,18 @@ rewrite in the `typealoud-web` repo's `vercel.json` to the Vercel Blob store `sa
   (`scripts/mirror-release.mjs`) after the GitHub release is published. It copies the macOS and Windows
   updater packages and the DMG, checks each one reads back with the same sha256, writes a `latest.json`
   whose macOS and Windows URLs point at the mirror (Linux entries keep their GitHub URLs), and deletes
-  the previous release's files, so the store holds one release.
+  the previous release's files, so the bucket holds one release.
 
 The app lists both manifests in `tauri.conf.json`. `updater.rs` puts the mirror first on machines set
 to a mainland China time zone and GitHub first everywhere else; the model downloader orders its
 sources the same way. Packages are minisign-verified whichever host served them.
 
-The job needs the store's read-write token as the `SAYTYPE_DOWNLOADS_BLOB_TOKEN` secret (in the
-Vercel dashboard: Storage → saytype-downloads → `BLOB_READ_WRITE_TOKEN`); without it the job warns and
-skips. `updater.rs` reads one manifest at a time and stops when it says "no update", unless another
+The job needs three secrets: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. The last
+two come from an R2 API token (Cloudflare dashboard: R2 → Manage API tokens) with Object Read & Write
+on `typealoud-models` only; without them the job warns and skips. `updater.rs` reads one manifest at a time and stops when it says "no update", unless another
 manifest already announced an update. If the `mirror` job fails, mainland clients keep seeing the
 previous version until it is re-run: `gh run rerun <run-id> --failed`, or locally
-`BLOB_READ_WRITE_TOKEN=… node scripts/mirror-release.mjs vX.Y.Z`. A failed manifest request or a
+`node scripts/mirror-release.mjs vX.Y.Z` with the same three variables set. A failed manifest request or a
 package that fails to download or verify moves the check to the other manifest. The updater skips a
 package URL that has already failed in that check. Both requests use a 15 s connect timeout and a
 30 s timeout without data. With usage statistics enabled, checks that download an update, fail, or
@@ -493,11 +494,13 @@ Claude API(`claude-sonnet-5`)→ 面向用户的中英双语说明,用 `gh relea
 GitHub Releases 托管安装包,也是自动更新的主要来源,在中国大陆以外稳定可靠。macOS 继续构建通用二进制。
 
 **大陆镜像。** 大陆访问 GitHub 很慢甚至连不上,所以大陆用户需要的文件在 `https://typealoud.app/download/`
-也放了一份。这个路径是 `typealoud-web` 仓库 `vercel.json` 里的一条转发规则,指向 Vercel Blob 存储
-`saytype-downloads`(香港区,公开读),所以不涉及 ICP 备案。里面有:
+也能下载。文件存在 Cloudflare R2 的 `typealoud-models` 存储桶里,公开地址是 `https://models.typealoud.app/`。
+`typealoud-web` 仓库的 `vercel.json` 把安装包、引擎和模型跳转到 R2,两个小的 JSON 文件则由 Vercel 转发
+(2026 年 12 月以前这些文件放在 Vercel Blob)。桶里有:
 
 - `runtime/…`:llama.cpp 和 nemo-speech 的运行时包。锁定的运行时版本变了才需要手动重传
-  (`vercel blob put <文件> --access public --pathname runtime/llama.cpp/<版本>/<文件>`,再到 `local_asr.rs` /
+  (`npx wrangler r2 object put typealoud-models/runtime/llama.cpp/<版本>/<文件> --file <文件>
+  --content-type application/octet-stream --cache-control "public, max-age=86400" --remote`,再到 `local_asr.rs` /
   `nemotron_asr.rs` 里把新地址加在 GitHub 地址旁边)。
 - `latest.json` 和 `releases/<tag>/…`:由 `release.yml` 的 `mirror` 任务(`scripts/mirror-release.mjs`)在 GitHub
   release 发布之后写入。它复制 macOS 和 Windows 的更新包以及 DMG,逐个下载回来核对 sha256,写一份 macOS 和
@@ -507,9 +510,9 @@ GitHub Releases 托管安装包,也是自动更新的主要来源,在中国大�
 `tauri.conf.json` 里两份清单都列着。`updater.rs` 在系统时区是大陆时区的机器上把镜像排第一,其他地方 GitHub
 排第一;模型下载器用的是同一套排序。无论从哪边下载,更新包都要过 minisign 校验。
 
-这个任务需要存储的读写令牌,配成 `SAYTYPE_DOWNLOADS_BLOB_TOKEN` 这个 secret(Vercel 后台:Storage →
-saytype-downloads → `BLOB_READ_WRITE_TOKEN`);没配的话任务只给警告并跳过。`updater.rs` 一次只读一份清单，读到「没有更新」就停，除非前一份清单已报告有更新。`mirror` 任务失败时，大陆用户会一直看到上一个版本，直到重跑：`gh run rerun <run-id> --failed`，或者本地执行
-`BLOB_READ_WRITE_TOKEN=… node scripts/mirror-release.mjs vX.Y.Z`。清单请求失败，或更新包下载失败、校验不过，就换另一份清单；同一轮已经失败过的包链接不再重试。两类请求都在连接超过 15 秒或连续 30 秒没有数据时超时。开启使用统计时，检查后下载了更新、检查或下载失败、试了备用源，或安装失败，都会发 `app_update` 事件。大陆境内的实际连通性和速度还没有实测过。
+这个任务需要三个 secret:`R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。后两个来自 R2 API
+令牌(Cloudflare 后台:R2 → Manage API tokens),权限选 Object Read & Write,只限 `typealoud-models`;没配的话任务只给警告并跳过。`updater.rs` 一次只读一份清单，读到「没有更新」就停，除非前一份清单已报告有更新。`mirror` 任务失败时，大陆用户会一直看到上一个版本，直到重跑：`gh run rerun <run-id> --failed`，或者本地执行
+带上这三个变量运行 `node scripts/mirror-release.mjs vX.Y.Z`。清单请求失败，或更新包下载失败、校验不过，就换另一份清单；同一轮已经失败过的包链接不再重试。两类请求都在连接超过 15 秒或连续 30 秒没有数据时超时。开启使用统计时，检查后下载了更新、检查或下载失败、试了备用源，或安装失败，都会发 `app_update` 事件。大陆境内的实际连通性和速度还没有实测过。
 
 **计划中的官网下载按钮(还没做)。** 官网保持纯静态前端、不要后端,这样也不需要 ICP 备案:只有托管在大陆的站点
 才需要备案,而真正能解决大陆速度的也只有大陆托管/CDN,所以等中国成为真实市场再一起做。按钮用几行前端 JS 指向
