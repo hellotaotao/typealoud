@@ -61,7 +61,8 @@ the user sets up the engine that needs it.
 
 TypeAloud does not ship the Nemotron runtime. When the user enables the engine it
 downloads NVIDIA's own **NeMo-Speech.cpp v0.1.0** release archive (macOS arm64
-Metal, or Windows x86_64 CPU, also used on ARM64 Windows) and verifies it against a pinned sha256. Those
+Metal, or Windows x86_64 CPU, also used on ARM64 Windows), from GitHub or a byte-identical copy on
+ModelScope or TypeAloud's mirror, and verifies it against a pinned sha256. Those
 archives carry the licenses of everything inside them under
 `share/licenses/nemo-speech/`.
 
@@ -75,7 +76,8 @@ archives carry the licenses of everything inside them under
   runtimes (`msvcp140*.dll`, `vcruntime140*.dll`, `concrt140.dll`,
   `vcomp140.dll`), as redistributed by NVIDIA in that release.
 - **Nemotron 3.5 ASR Streaming 0.6B** is downloaded on demand from NVIDIA's
-  pinned Hugging Face revision and is licensed under OpenMDW-1.1. See
+  pinned Hugging Face revision, or a byte-identical copy on ModelScope or
+  TypeAloud's mirror, and is licensed under OpenMDW-1.1. See
   <https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b>.
 
 TypeAloud previously built its own macOS runtime from the same commit. That is

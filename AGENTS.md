@@ -146,11 +146,12 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
     time, `local_asr/bundled_engine.rs` unpacks it once a Qwen model of either size is on disk. It is
     never downloaded by the app, and download sizes and progress don't count it. Models are never
     bundled. The GPU pack in `local_asr.rs` must be the same llama.cpp release.
-  - Models, the GPU pack and Nemotron's runtime try upstreams first, then Cloudflare R2
-    (`models.typealoud.app`), then `typealoud.app/download`, which redirects to R2. The two Qwen
-    upstreams keep their existing regional order. R2 and Vercel use the same object
-    key.
-    In the Qwen downloader only a final R2 or Vercel source gets up to two more tries
+  - Every download goes through `download_asset`, whose `ordered_download_sources` picks the order by
+    time zone. Models: ModelScope then Hugging Face in mainland China, the reverse elsewhere, then
+    Cloudflare R2 (`models.typealoud.app`). Nemotron's runtime and the GPU pack: GitHub before R2, but
+    after it in mainland China; ModelScope also has the runtime. `typealoud.app/download` is always
+    last and redirects to R2 under the same object key.
+    Only a final R2 or Vercel source gets up to two more tries
     after a transient failure (network, stall, 5xx, damaged file), never after a 4xx.
     When a download keeps failing, Settings and onboarding offer "Install from files"
     (`install_model_files`), which accepts Qwen files only if their size and SHA-256 match.

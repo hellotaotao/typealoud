@@ -257,10 +257,6 @@ impl Endpoint {
   /// (formerly `cdn-lfs*`, Xet storage under `xethub.hf.co`), ModelScope to
   /// `cdn-*.modelscope.cn` or Alibaba Cloud storage, GitHub releases to
   /// `*.githubusercontent.com`.
-  pub fn classify(configured: &str, final_url: &reqwest::Url) -> Self {
-    Self::classify_source(Source::of(configured), configured, final_url)
-  }
-
   pub fn classify_source(source: Source, configured: &str, final_url: &reqwest::Url) -> Self {
     let Some(host) = final_url.host_str() else { return Self::Unknown };
     let host = host.to_ascii_lowercase();
@@ -909,7 +905,7 @@ mod tests {
 
   #[test]
   fn responders_are_classified_against_their_source() {
-    let classify = |configured: &str, answered: &str| Endpoint::classify(configured, &reqwest::Url::parse(answered).unwrap());
+    let classify = |configured: &str, answered: &str| Endpoint::classify_source(Source::of(configured), configured, &reqwest::Url::parse(answered).unwrap());
     let hf = "https://huggingface.co/org/repo/resolve/abc/model.gguf";
     assert_eq!(classify(hf, hf), Endpoint::Origin);
     assert_eq!(classify(hf, "https://us.aws.cdn.hf.co/x?X-Amz-Signature=s"), Endpoint::Cdn);

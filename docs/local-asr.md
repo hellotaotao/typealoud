@@ -136,13 +136,25 @@ have since been discarded. The figures in this section are what was kept from th
   files are recognized by their paired sizes, after verification at download time. Repairing an
   incomplete pair reuses only current files. Resumable model downloads include the expected digest
   in the partial filename, so a new conversion never appends to bytes from an old one.
-- Qwen weights and audio projectors send `User-Agent: TypeAloud/<version>`. ModelScope's CDN
+- Every download sends `User-Agent: TypeAloud/<version>`. ModelScope's CDN
   rejected requests without a User-Agent with a 403; the same pinned URLs served both 0.6B files
-  with TypeAloud's identifier. Runtime and updater requests are unchanged.
-- Both Qwen sizes keep their regional Hugging Face / ModelScope order, followed by Cloudflare
-  R2 (`models.typealoud.app`) and then Vercel (`typealoud.app/download`). Nemotron weights have
-  Hugging Face as their only upstream; the Vulkan pack and NeMo Speech runtimes have GitHub. They all
-  use the same R2 → Vercel fallback. The llama.cpp CPU archives stay on R2 as the build's second source
+  with TypeAloud's identifier. Updater requests are unchanged.
+- Download order (`ordered_download_sources`; Vercel, `typealoud.app/download`, is always last and
+  redirects to R2):
+
+  | File | Mainland China time zone | Elsewhere |
+  |---|---|---|
+  | Qwen and Nemotron models | ModelScope, Hugging Face, R2 | Hugging Face, ModelScope, R2 |
+  | NeMo Speech runtime | ModelScope, R2, GitHub | GitHub, ModelScope, R2 |
+  | Vulkan pack | R2, GitHub | GitHub, R2 |
+
+  The Nemotron files on ModelScope are byte-identical copies in two personal accounts (`onemira`,
+  `ACAne0320`), pinned by commit and SHA-256; if one disappears the next source takes over. From
+  Australia on 2027-01-01 their transfers stalled partway (twice at exactly 96 MiB) while Qwen's
+  did not, and a new request resumed them. No copy of the Vulkan pack was found on ModelScope or
+  Hugging Face. Nemotron used its own downloader until then, which ignored the region, sent no
+  User-Agent and never left a slow source.
+- The llama.cpp CPU archives stay on R2 as the build's second source
   and for versions up to 1.30.1, which download them. Before changing a pinned asset, publish its byte-identical
   object under the same key to both mirrors and verify SHA-256 and Range on public readback.
   In `model_download`, R2 is `cloudflare_r2`; Vercel keeps the existing `typealoud` label. App

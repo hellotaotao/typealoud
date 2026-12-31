@@ -26,7 +26,7 @@ enum Reply {
   /// 403 with this storage error body.
   Forbidden(&'static str),
   /// Serves the body only when the request carries the expected User-Agent.
-  CheckUserAgent(Option<&'static str>, Arc<Vec<u8>>),
+  CheckUserAgent(&'static str, Arc<Vec<u8>>),
   /// The first `n` requests (counted across connections) get the inner reply,
   /// later ones get the body.
   Flaky(Arc<AtomicUsize>, usize, Box<Reply>, Arc<Vec<u8>>),
@@ -92,7 +92,7 @@ fn answer(mut stream: TcpStream, reply: Reply, seen: Seen) {
   let reply = match reply {
     Reply::CheckUserAgent(expected, body) => {
       let actual = head.lines().find_map(|line| line.strip_prefix("user-agent:").map(str::trim));
-      if actual == expected.map(str::to_ascii_lowercase).as_deref() {
+      if actual == Some(expected.to_ascii_lowercase().as_str()) {
         Reply::Body(body)
       } else {
         Reply::Forbidden("denied by UA ACL = blacklist")
@@ -171,16 +171,12 @@ fn failure(result: &Result<(), DownloadError>) -> &crate::download_diag::Failure
 }
 
 #[tokio::test]
-async fn qwen_model_user_agent_survives_modelscope_cdn_redirect() {
+async fn the_user_agent_survives_modelscope_cdn_redirect() {
   let expected = concat!("TypeAloud/", env!("CARGO_PKG_VERSION"));
-  for (kind, agent) in [
-    (AssetKind::Model, Some(expected)),
-    (AssetKind::AudioProjector, Some(expected)),
-    (AssetKind::Runtime, None),
-  ] {
+  for kind in [AssetKind::Model, AssetKind::AudioProjector, AssetKind::Runtime] {
     let temp = tempfile::tempdir().unwrap();
     let body = payload();
-    let cdn = serve_port(Reply::CheckUserAgent(agent, body.clone()));
+    let cdn = serve_port(Reply::CheckUserAgent(expected, body.clone()));
     let redirect = serve_port(Reply::Redirect(format!("http://cdn-lfs-cn-1.modelscope.cn:{cdn}/asset.gguf")));
     let asset = asset_for(vec![format!("http://modelscope.cn:{redirect}/asset.gguf")], &body);
     let client = client_resolving(&["modelscope.cn", "cdn-lfs-cn-1.modelscope.cn"]);

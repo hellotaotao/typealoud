@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
-use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Outcome, Source, Stage, WireNote};
-use crate::local_asr::{Asset, ModelStatus, NEMOTRON_MODEL_ID};
+use crate::download_diag::{AssetKind, DownloadError, DownloadTrace, ErrorKind, Failure, Stage};
+use crate::local_asr::{download_asset, Asset, ModelStatus, NEMOTRON_MODEL_ID};
 
 const MODEL_FILE: &str = "models/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf";
 /// Extraction directory id. Bumping it (a new upstream version) makes every
@@ -26,7 +26,6 @@ const MODEL_FILE: &str = "models/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf";
 const RUNTIME_BUILD: &str = "nemo-speech-0.1.0";
 const MODEL_SIZE: u64 = 741_548_352;
 const MODEL_SHA256: &str = "a5c435f294eea8f88ce68dd27b8c3bfea7f777cb2fbba04fcd30eaa555f429ae";
-const PROGRESS_EMIT_STEP: u64 = 8 * 1024 * 1024;
 const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const FINAL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PCM_CHUNK_BYTES: usize = 512 * 1024;
@@ -37,6 +36,7 @@ static MODEL_ASSET: Asset = Asset {
   rel_path: MODEL_FILE,
   urls: &[
     "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/1c8deaecc64b91f034d73e08dd8b64625eb3395d/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+    "https://modelscope.cn/models/onemira/nemotron-3.5-asr-streaming-0.6b-gguf/resolve/a9b6f3158a5d3bbf993025fc52a485a057b3cdc1/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
     "https://typealoud.app/download/models/nemotron-3.5-asr-streaming-0.6b-q8_0/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
   ],
   size: MODEL_SIZE,
@@ -71,6 +71,7 @@ static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
     rel_path: "runtime/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz",
     urls: &[
       "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz",
+      "https://modelscope.cn/models/ACAne0320/NeMo-Speech.cpp/resolve/24f3e6d2191546b5e3b26d5808f139e217c47938/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz",
       "https://typealoud.app/download/runtime/nemo-speech/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz",
     ],
     size: 3_465_028,
@@ -88,6 +89,7 @@ static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
     rel_path: "runtime/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
     urls: &[
       "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.1.0/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
+      "https://modelscope.cn/models/ACAne0320/NeMo-Speech.cpp/resolve/24f3e6d2191546b5e3b26d5808f139e217c47938/v0.1.0/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
       "https://typealoud.app/download/runtime/nemo-speech/v0.1.0/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
     ],
     size: 4_730_421,
@@ -148,13 +150,6 @@ fn exact_file(path: &Path, size: u64) -> bool {
   fs::metadata(path)
     .map(|metadata| metadata.is_file() && metadata.len() == size)
     .unwrap_or(false)
-}
-
-fn asset_part_path(path: &Path) -> PathBuf {
-  path.with_file_name(format!(
-    "{}.part",
-    path.file_name().and_then(|name| name.to_str()).unwrap_or("")
-  ))
 }
 
 fn sha256_file(path: &Path) -> Result<String, Failure> {
@@ -250,7 +245,8 @@ pub(crate) fn total_bytes() -> u64 {
   MODEL_SIZE + runtime_size()
 }
 
-fn asset_downloaded_bytes(path: &Path, size: u64) -> u64 {
+fn asset_downloaded_bytes(base: &Path, asset: &Asset) -> u64 {
+  let (path, size) = (&base.join(asset.rel_path), asset.size);
   if exact_file(path, size) {
     size
   } else {
@@ -258,7 +254,7 @@ fn asset_downloaded_bytes(path: &Path, size: u64) -> u64 {
       .map(|metadata| metadata.len())
       .unwrap_or(0)
       .min(size);
-    let partial = fs::metadata(asset_part_path(path))
+    let partial = fs::metadata(asset.part_path(base))
       .map(|metadata| metadata.len())
       .unwrap_or(0)
       .min(size);
@@ -267,11 +263,11 @@ fn asset_downloaded_bytes(path: &Path, size: u64) -> u64 {
 }
 
 fn model_downloaded_bytes_at(base: &Path) -> u64 {
-  asset_downloaded_bytes(&model_path(base), MODEL_SIZE)
+  asset_downloaded_bytes(base, &MODEL_ASSET)
 }
 
 fn runtime_downloaded_bytes_at(base: &Path) -> u64 {
-  asset_downloaded_bytes(&runtime_archive_path(base), runtime_size())
+  RUNTIME.as_ref().map(|spec| asset_downloaded_bytes(base, &spec.asset)).unwrap_or(0)
 }
 
 fn downloaded_bytes_at(base: &Path) -> u64 {
@@ -340,7 +336,10 @@ pub async fn download_model(
     .connect_timeout(Duration::from_secs(15))
     .build()
     .map_err(|error| Failure::http(Stage::Prepare, &error))?;
+  // Older app versions named the model's partial file without its hash.
+  let _ = fs::rename(base.join(format!("{MODEL_FILE}.part")), MODEL_ASSET.part_path(&base));
   trace.progress(downloaded_bytes_at(&base));
+  let report = |downloaded: u64| emit_progress(&app, "downloading", downloaded, None);
   // Runtime first: it is a thousandth of the model's size, so a broken release
   // URL or a hostile network fails in seconds instead of after a 741 MB wait.
   if !runtime_archive_verified_at(&base)? {
@@ -349,193 +348,17 @@ pub async fn download_model(
     // missing, so its first runtime event must stay near 100% rather than fall
     // back to zero.
     let already = model_downloaded_bytes_at(&base);
-    download_asset(&app, &client, &base, &spec.asset, AssetKind::Runtime, already, &cancel, trace).await?;
+    download_asset(&report, &client, &base, &spec.asset, AssetKind::Runtime, &cancel, already, trace).await?;
+    report(already + spec.asset.size);
   }
   if !exact_file(&model_path(&base), MODEL_SIZE) {
     let already = runtime_downloaded_bytes_at(&base);
-    download_asset(&app, &client, &base, &MODEL_ASSET, AssetKind::Model, already, &cancel, trace).await?;
+    download_asset(&report, &client, &base, &MODEL_ASSET, AssetKind::Model, &cancel, already, trace).await?;
+    report(already + MODEL_SIZE);
   }
   ensure_runtime_at(&base)?;
   Ok(())
 }
-
-/// `already` is the number of bytes the other asset contributes, so progress
-/// stays aggregate even when an upgrade downloads the runtime after the model
-/// is already present.
-#[allow(clippy::too_many_arguments)]
-async fn download_asset(
-  app: &tauri::AppHandle,
-  client: &reqwest::Client,
-  base: &Path,
-  asset: &Asset,
-  kind: AssetKind,
-  already: u64,
-  cancel: &CancellationToken,
-  trace: &DownloadTrace,
-) -> Result<(), DownloadError> {
-  use std::io::Write;
-
-  let final_path = base.join(asset.rel_path);
-  let part_path = asset_part_path(&final_path);
-  if let Some(parent) = part_path.parent() {
-    fs::create_dir_all(parent)
-      .map_err(|error| Failure::io(Stage::Prepare, "could not create the download folder", &error).asset(kind))?;
-  }
-  // Every failed source in order; the first one heads the report when all fail.
-  let mut trail: Vec<Failure> = Vec::new();
-  let mut index = 0;
-  let mut requested = false;
-  let sources = crate::local_asr::ordered_download_sources(asset.urls, false);
-  while let Some((url, configured_source)) = sources.get(index) {
-    if cancel.is_cancelled() {
-      return Err(DownloadError::Cancelled);
-    }
-    let existing = fs::metadata(&part_path)
-      .map(|metadata| metadata.len())
-      .unwrap_or(0);
-    let offset = if existing > asset.size { 0 } else { existing };
-    // A complete .part is checked without a request: its failures belong to
-    // the cache, and a rejected cache is retried from this same source.
-    let cached = offset == asset.size;
-    let source = if cached { Source::Cache } else { *configured_source };
-    trace.progress(already + offset);
-    if !cached {
-      if requested {
-        trace.switched_source();
-      }
-      requested = true;
-    }
-    let mut wire = WireNote::default();
-    let stream_result: Result<(), DownloadError> = async {
-      if cached {
-        return Ok(());
-      }
-      let mut request = client.get(url);
-      if offset > 0 {
-        request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
-        wire.range = true;
-      }
-      let stall = crate::local_asr::DOWNLOAD_STALL_TIMEOUT;
-      let mut response = crate::download_diag::send(request, cancel, stall).await?;
-      wire.endpoint = Some(crate::download_diag::Endpoint::classify(url, response.url()));
-      if !response.status().is_success() {
-        return Err(Failure::status(response.status()).into());
-      }
-      let append = offset > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-      if append {
-        trace.resumed();
-        wire.resumed = true;
-      }
-      let write_failed =
-        |error: std::io::Error| DownloadError::from(Failure::io(Stage::Write, "could not write the partial download", &error));
-      let mut output = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(append)
-        .truncate(!append)
-        .open(&part_path)
-        .map_err(write_failed)?;
-      let mut written = if append { offset } else { 0 };
-      let mut last_emit = written;
-      loop {
-        let chunk = crate::download_diag::next_chunk(&mut response, cancel, stall).await?;
-        let Some(chunk) = chunk else { break };
-        output.write_all(&chunk).map_err(write_failed)?;
-        written += chunk.len() as u64;
-        if written.saturating_sub(last_emit) >= PROGRESS_EMIT_STEP {
-          last_emit = written;
-          emit_progress(app, "downloading", already + written.min(asset.size), None);
-          trace.progress(already + written.min(asset.size));
-        }
-      }
-      output.flush().map_err(write_failed)?;
-      Ok(())
-    }
-    .await;
-
-    // This source's turn, for the per-source summary; failures that end the
-    // attempt are recorded where they leave.
-    let ended = |outcome: Outcome| trace.source_attempt(kind, source, wire, outcome);
-    let ended_with = |failure: Failure| {
-      let failure = failure.asset(kind).source(source);
-      ended(Outcome::failed(&failure));
-      DownloadError::from(failure)
-    };
-    // Moves on to the next source unless the failed check was the cache's.
-    let next = |index: usize| if cached { index } else { index + 1 };
-    let failed_here = |failure: Failure| {
-      let failure = failure.asset(kind).source(source);
-      trace.source_failed(&failure);
-      ended(Outcome::failed(&failure));
-      // Progress events are coarse; record what this source left on disk.
-      trace.progress(already + fs::metadata(&part_path).map(|m| m.len().min(asset.size)).unwrap_or(0));
-      log::warn!(
-        "nemotron: download source failed: {} {}/{}: {}",
-        source.label(),
-        failure.stage.label(),
-        failure.kind.label(),
-        failure.detail
-      );
-      failure
-    };
-    let host = if cached { "cached download" } else { crate::download_diag::host_of(url) };
-    match stream_result {
-      Ok(()) => {
-        let got = fs::metadata(&part_path)
-          .map(|metadata| metadata.len())
-          .unwrap_or(0);
-        if got != asset.size {
-          let detail = format!("{host}: size mismatch {got} != {}", asset.size);
-          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::SizeMismatch, detail)));
-          crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
-          index = next(index);
-          continue;
-        }
-        let hash_path = part_path.clone();
-        let hash = tokio::task::spawn_blocking(move || sha256_file(&hash_path))
-          .await
-          .map_err(|error| Failure::new(Stage::Verify, ErrorKind::Internal, error.to_string()))
-          .and_then(|hash| hash)
-          .map_err(ended_with)?;
-        trace.progress(already + asset.size);
-        if hash != asset.sha256 {
-          trail.push(failed_here(Failure::new(Stage::Verify, ErrorKind::HashMismatch, format!("{host}: sha256 mismatch"))));
-          crate::download_diag::discard_rejected_part(&part_path, cached).map_err(|failure| DownloadError::from(failure.asset(kind)))?;
-          index = next(index);
-          continue;
-        }
-        crate::settings::rename_replacing(&part_path, &final_path)
-          .map_err(|error| ended_with(Failure::io(Stage::Finalize, "could not move the downloaded file into place", &error)))?;
-        emit_progress(app, "downloading", already + asset.size, None);
-        trace.progress(already + asset.size);
-        ended(Outcome::Ok);
-        return Ok(());
-      }
-      Err(DownloadError::Cancelled) => {
-        ended(Outcome::Cancelled);
-        return Err(DownloadError::Cancelled);
-      }
-      Err(DownloadError::Failed(failure)) => {
-        let mut failure = *failure;
-        failure.detail = format!("{host}: {}", failure.detail);
-        trail.push(failed_here(failure));
-        index += 1;
-      }
-    }
-  }
-  let Some(first) = trail.first() else {
-    let failure = Failure::new(Stage::Prepare, ErrorKind::Internal, format!("no download source for {}", asset.rel_path));
-    return Err(failure.asset(kind).into());
-  };
-  let mut headline = first.clone();
-  headline.detail = format!(
-    "failed to download {}: {}",
-    asset.rel_path,
-    trail.iter().map(|failure| failure.detail.as_str()).collect::<Vec<_>>().join("; ")
-  );
-  Err(headline.into())
-}
-
 
 /// Unpack the downloaded archive when it is present and not already
 /// installed. A no-op (not an error) before the download runs, so readiness
@@ -1223,9 +1046,12 @@ pub fn delete_model() -> Result<(), String> {
   let base = base_dir().map_err(|error| error.to_string())?;
   let _ = fs::remove_file(model_path(&base));
   let _ = fs::remove_file(base.join(format!("{MODEL_FILE}.part")));
+  let _ = fs::remove_file(MODEL_ASSET.part_path(&base));
   let archive = runtime_archive_path(&base);
   let _ = fs::remove_file(&archive);
-  let _ = fs::remove_file(asset_part_path(&archive));
+  if let Some(spec) = RUNTIME.as_ref() {
+    let _ = fs::remove_file(spec.asset.part_path(&base));
+  }
   match fs::remove_dir_all(runtime_dir(&base)) {
     Ok(()) => Ok(()),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1254,20 +1080,42 @@ mod tests {
   }
 
   #[test]
-  fn nemotron_downloads_try_r2_before_vercel() {
+  fn nemotron_sources_follow_the_region() {
+    use crate::download_diag::Source::{self, *};
+    let order = |asset: &Asset, prefer_cn| -> Vec<Source> {
+      crate::local_asr::ordered_download_sources(asset.urls, prefer_cn).into_iter().map(|(_, source)| source).collect()
+    };
+    assert_eq!(order(&MODEL_ASSET, true), [ModelScope, HuggingFace, CloudflareR2, TypeAloud]);
+    assert_eq!(order(&MODEL_ASSET, false), [HuggingFace, ModelScope, CloudflareR2, TypeAloud]);
     let model_key = format!("models/{NEMOTRON_MODEL_ID}/{}", MODEL_FILE.trim_start_matches("models/"));
-    let assets = std::iter::once((&MODEL_ASSET, Source::HuggingFace, model_key))
-      .chain(RUNTIME.as_ref().map(|spec| {
-        let file = spec.asset.rel_path.strip_prefix("runtime/").unwrap();
-        (&spec.asset, Source::GitHub, format!("runtime/nemo-speech/v0.1.0/{file}"))
-      }));
-    for (asset, upstream, key) in assets {
-      let sources = crate::local_asr::ordered_download_sources(asset.urls, false);
-      assert_eq!(sources, [
-        (asset.urls[0].to_owned(), upstream),
-        (format!("https://models.typealoud.app/{key}"), Source::CloudflareR2),
-        (format!("https://typealoud.app/download/{key}"), Source::TypeAloud),
-      ]);
+    assert_eq!(MODEL_ASSET.urls[2], format!("https://typealoud.app/download/{model_key}"));
+    if let Some(spec) = RUNTIME.as_ref() {
+      assert_eq!(order(&spec.asset, true), [ModelScope, CloudflareR2, GitHub, TypeAloud]);
+      assert_eq!(order(&spec.asset, false), [GitHub, ModelScope, CloudflareR2, TypeAloud]);
+      let file = spec.asset.rel_path.strip_prefix("runtime/").unwrap();
+      assert_eq!(spec.asset.urls[2], format!("https://typealoud.app/download/runtime/nemo-speech/v0.1.0/{file}"));
+    }
+  }
+
+  #[tokio::test]
+  #[ignore = "downloads the pinned Nemotron runtime and model from ModelScope (about 745 MB)"]
+  async fn real_modelscope_nemotron_files_verify() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let assets = RUNTIME.as_ref().map(|spec| (&spec.asset, AssetKind::Runtime)).into_iter()
+      .chain([(&MODEL_ASSET, AssetKind::Model)]);
+    for (asset, kind) in assets {
+      let url = asset.urls.iter().find(|url| url.contains("modelscope.cn")).unwrap();
+      let only = Asset { rel_path: asset.rel_path, urls: Box::leak(Box::new([*url])), size: asset.size, sha256: asset.sha256 };
+      let trace = DownloadTrace::new(asset.size);
+      // Outside China its CDN stalls partway through files few people download; each try resumes.
+      let mut tries = 0;
+      while let Err(error) =
+        download_asset(&|_| {}, &crate::http::client(), temp.path(), &only, kind, &CancellationToken::new(), 0, &trace).await
+      {
+        tries += 1;
+        let stalled = error.failure().is_some_and(|failure| failure.kind == ErrorKind::Stalled);
+        assert!(stalled && tries < 15, "{error:?}");
+      }
     }
   }
 
@@ -1344,17 +1192,13 @@ mod tests {
   #[test]
   fn aggregate_progress_counts_an_existing_other_asset() {
     let temp = tempfile::TempDir::new().unwrap();
-    let model = temp.path().join("model");
-    fs::File::create(&model).unwrap().set_len(10).unwrap();
-    assert_eq!(asset_downloaded_bytes(&model, 10), 10);
+    let asset = |rel_path, size| Asset { rel_path, urls: &[], size, sha256: "00" };
+    let (model, runtime) = (asset("model", 10), asset("runtime.zip", 5));
+    fs::File::create(temp.path().join("model")).unwrap().set_len(10).unwrap();
+    assert_eq!(asset_downloaded_bytes(temp.path(), &model), 10);
 
-    let runtime = temp.path().join("runtime.zip");
-    fs::File::create(asset_part_path(&runtime)).unwrap().set_len(3).unwrap();
-    assert_eq!(asset_downloaded_bytes(&runtime, 5), 3);
-    assert_eq!(
-      asset_downloaded_bytes(&model, 10) + asset_downloaded_bytes(&runtime, 5),
-      13
-    );
+    fs::File::create(runtime.part_path(temp.path())).unwrap().set_len(3).unwrap();
+    assert_eq!(asset_downloaded_bytes(temp.path(), &runtime), 3);
   }
 
   #[test]

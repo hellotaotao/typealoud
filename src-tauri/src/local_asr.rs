@@ -50,7 +50,7 @@ pub struct Asset {
 }
 
 impl Asset {
-  fn part_path(&self, dir: &Path) -> PathBuf {
+  pub(crate) fn part_path(&self, dir: &Path) -> PathBuf {
     // Only models share final paths across GGUF conversions; keep runtime staging unchanged.
     if self.rel_path.starts_with("models/") {
       dir.join(format!("{}.{}.part", self.rel_path, self.sha256))
@@ -2233,7 +2233,7 @@ const PROGRESS_EMIT_STEP: u64 = 8 * 1024 * 1024;
 /// A source that sends nothing for this long is treated as failed, so the next
 /// source resumes the .part. A blocked host often accepts the connection and
 /// then goes silent, which the connect timeout alone never catches.
-pub(crate) const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(20);
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// After this long, a source averaging below `DOWNLOAD_MIN_BYTES_PER_SEC` gives
 /// way to the next one. The last source is never dropped for being slow.
 const DOWNLOAD_SLOW_WINDOW: Duration = Duration::from_secs(15);
@@ -2301,22 +2301,26 @@ fn windows_user_geo_id() -> i32 {
 const VERCEL_DOWNLOAD_PREFIX: &str = "https://typealoud.app/download/";
 const R2_DOWNLOAD_PREFIX: &str = "https://models.typealoud.app/";
 
-/// Keep the existing regional order among upstreams. R2 and Vercel use the
-/// same object key and are tried only after the upstreams, in every region. An
-/// asset lists its Vercel URL, which implies the R2 copy, or its R2 URL alone.
+/// Upstreams in the listed order, then R2, then Vercel, which redirects to R2
+/// under the same object key. In mainland China ModelScope comes first and
+/// GitHub, which is unreliable there, moves behind R2. An asset lists its
+/// Vercel URL, which implies the R2 copy, or its R2 URL alone.
 pub(crate) fn ordered_download_sources(urls: &[&str], prefer_cn: bool) -> Vec<(String, Source)> {
   let (mut upstream, mirrors): (Vec<_>, Vec<_>) = urls.iter().copied()
     .partition(|url| !url.starts_with(VERCEL_DOWNLOAD_PREFIX) && !url.starts_with(R2_DOWNLOAD_PREFIX));
   if prefer_cn {
     upstream.sort_by_key(|url| !is_cn_mirror(url));
   }
-  let mut sources: Vec<_> = upstream.into_iter().map(|url| (url.to_owned(), Source::of(url))).collect();
+  let (late, early): (Vec<_>, Vec<_>) = upstream.into_iter().map(|url| (url.to_owned(), Source::of(url)))
+    .partition(|(_, source)| prefer_cn && *source == Source::GitHub);
+  let mut sources: Vec<_> = early;
   let (vercel, r2): (Vec<_>, Vec<_>) = mirrors.into_iter().partition(|url| url.starts_with(VERCEL_DOWNLOAD_PREFIX));
   sources.extend(r2.into_iter().map(|url| (url.to_owned(), Source::CloudflareR2)));
   for url in &vercel {
     let path = url.strip_prefix(VERCEL_DOWNLOAD_PREFIX).expect("Vercel URLs have the download prefix");
     sources.push((format!("{R2_DOWNLOAD_PREFIX}{path}"), Source::CloudflareR2));
   }
+  sources.extend(late);
   sources.extend(vercel.into_iter().map(|url| (url.to_owned(), Source::TypeAloud)));
   sources
 }
@@ -2597,7 +2601,7 @@ fn extract_runtime_archive(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn download_asset(
+pub(crate) async fn download_asset(
   on_progress: &(dyn Fn(u64) + Sync),
   client: &reqwest::Client,
   dir: &Path,
@@ -2659,11 +2663,9 @@ async fn download_asset_from_sources(
         trace.switched_source();
       }
       requested = true;
-      let mut request = client.get(url);
-      if matches!(kind, AssetKind::Model | AssetKind::AudioProjector) {
-        // ModelScope's file CDN rejects an omitted User-Agent even for public model weights.
-        request = request.header(reqwest::header::USER_AGENT, concat!("TypeAloud/", env!("CARGO_PKG_VERSION")));
-      }
+      // ModelScope's file CDN rejects an omitted User-Agent even for public files.
+      let request = client.get(url)
+        .header(reqwest::header::USER_AGENT, concat!("TypeAloud/", env!("CARGO_PKG_VERSION")));
       stream_to_part(on_progress, request, url, source, &part_path, offset, asset, cancel, done_bytes, has_fallback, trace, &mut wire)
         .await
     };
@@ -3558,27 +3560,35 @@ mod tests {
   }
 
   #[test]
-  fn the_gpu_pack_tries_github_then_r2_then_vercel_in_both_regions() {
+  fn the_gpu_pack_tries_github_first_except_in_mainland_china() {
     if let Some(asset) = gpu_zip_asset() {
       let key = asset.urls[1].strip_prefix(VERCEL_DOWNLOAD_PREFIX).unwrap();
       for prefer_cn in [false, true] {
         let sources = ordered_download_sources(asset.urls, prefer_cn);
-        assert_eq!(sources, [
+        let mut expected = [
           (asset.urls[0].to_owned(), Source::GitHub),
           (format!("https://models.typealoud.app/{key}"), Source::CloudflareR2),
           (asset.urls[1].to_owned(), Source::TypeAloud),
-        ]);
+        ];
+        if prefer_cn {
+          expected.swap(0, 1);
+        }
+        assert_eq!(sources, expected);
       }
     }
   }
 
   #[test]
-  fn an_archive_mirrored_on_r2_alone_tries_it_after_github_in_both_regions() {
+  fn an_archive_mirrored_on_r2_alone_tries_it_before_github_only_in_mainland_china() {
     let github = "https://github.com/ggml-org/llama.cpp/releases/download/b12651/x.tar.gz";
     let r2 = "https://models.typealoud.app/runtime/llama.cpp/b12651/x.tar.gz";
     for prefer_cn in [false, true] {
       let sources = ordered_download_sources(&[github, r2], prefer_cn);
-      assert_eq!(sources, [(github.to_owned(), Source::GitHub), (r2.to_owned(), Source::CloudflareR2)]);
+      let mut expected = [(github.to_owned(), Source::GitHub), (r2.to_owned(), Source::CloudflareR2)];
+      if prefer_cn {
+        expected.reverse();
+      }
+      assert_eq!(sources, expected);
     }
   }
 
