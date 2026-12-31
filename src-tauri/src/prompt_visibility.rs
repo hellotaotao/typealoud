@@ -94,7 +94,7 @@ mod tests {
     UI::{
       Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetActiveWindow, SetFocus},
       WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetWindow, IsWindowVisible, ShowWindow, GW_HWNDPREV, SW_HIDE, SW_SHOW,
+        CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindow, IsWindowVisible, ShowWindow, GW_HWNDPREV, SW_HIDE, SW_SHOW,
         WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
       },
     },
@@ -167,9 +167,12 @@ mod tests {
       set_native_visibility(prompt.0, true).unwrap();
       SetActiveWindow(prompt.0);
       assert_eq!(GetActiveWindow(), prompt.0);
+      // Windows hands activation on only for the foreground app. A real click makes the
+      // prompt foreground; a test run behind another window (the ARM64 runner) is not.
+      let foreground = GetForegroundWindow() == prompt.0;
       set_native_visibility(prompt.0, false).unwrap();
       assert_eq!(IsWindowVisible(prompt.0), 0);
-      assert_ne!(GetActiveWindow(), prompt.0);
+      if foreground { assert_ne!(GetActiveWindow(), prompt.0); }
     }
   }
 }

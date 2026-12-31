@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { VC_RUNTIME_FILES, WINDOWS_TARGETS, peArch } from "./msix-lib.mjs";
+import { WINDOWS_TARGETS, peArch, vcRuntimeFiles } from "./msix-lib.mjs";
 
 const targetDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "target");
 const arch = process.argv[2] || "x64";
@@ -30,7 +30,7 @@ function check(installer, unpack) {
   try {
     unpack(installer, out);
     const unpacked = fs.readdirSync(out, { recursive: true }).map(String);
-    for (const name of VC_RUNTIME_FILES) {
+    for (const name of vcRuntimeFiles(arch)) {
       const found = unpacked.find((file) => file.toLowerCase().endsWith(path.join("vc-runtime", name)));
       if (!found) throw new Error(`${path.basename(installer)} has no vc-runtime/${name}`);
       const bytes = fs.readFileSync(path.join(out, found));

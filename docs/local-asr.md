@@ -158,7 +158,7 @@ have since been discarded. The figures in this section are what was kept from th
 
 ## The Visual C++ runtime on Windows
 
-Both b12651 Windows archives import `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` and
+Both b12651 x64 Windows archives import `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` and
 carry none of them (`libomp.dll` is included, `vcomp140.dll` is not used). A clean Windows 11 has no
 such files, so on 1.29.0 the engine could not start there: each start raised a series of system error
 boxes while Home still said "Ready" (seen in a clean VM, 2026-12). Installs on machines where
@@ -166,7 +166,8 @@ another program had added the runtime were never affected.
 
 - **Bundled files.** `src-tauri/build.rs` finds the target's redistributable folder (x64 or arm64) of the newest Visual
   Studio through `vswhere` and stages the three files in `src-tauri/target/vc-runtime/`;
-  `tauri.windows.conf.json` installs them as `vc-runtime/` beside the app, and `build-msix.mjs` puts
+  the ARM64 package leaves out `vcruntime140_1.dll`, which only x64 code uses (Microsoft's own arm64
+  folder holds an x64 copy). `tauri.windows.conf.json` installs them as `vc-runtime/` beside the app, and `build-msix.mjs` puts
   them in the Store layout. A runtime must be at least as new as the toolset that linked the program.
   `ggml-vulkan.dll` was linked by 14.52, so a release build refuses anything older. Check the linker
   versions again when the pinned llama.cpp build changes. `scripts/check-windows-bundle.mjs` opens the

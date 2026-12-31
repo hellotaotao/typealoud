@@ -21,12 +21,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   PLACEHOLDER_IDENTITY,
-  VC_RUNTIME_FILES,
   WINDOWS_TARGETS,
   packageFileName,
   peArch,
   renderManifest,
   taskbarIconFiles,
+  vcRuntimeFiles,
 } from "./msix-lib.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -93,7 +93,7 @@ fs.mkdirSync(path.join(layoutDir, "Assets"), { recursive: true });
 fs.writeFileSync(path.join(layoutDir, "AppxManifest.xml"), manifest);
 fs.copyFileSync(exePath, path.join(layoutDir, executable));
 fs.mkdirSync(path.join(layoutDir, "vc-runtime"));
-for (const name of VC_RUNTIME_FILES) {
+for (const name of vcRuntimeFiles(arch)) {
   const staged = path.join(targetDir, "vc-runtime", name);
   if (fs.existsSync(staged) && peArch(fs.readFileSync(staged)) === arch) {
     fs.copyFileSync(staged, path.join(layoutDir, "vc-runtime", name));

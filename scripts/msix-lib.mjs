@@ -17,6 +17,12 @@ export const STARTUP_TASK_ID = "TypeAloudStartup";
 // copied beside the local engine at run time (local_asr/engine_start.rs).
 export const VC_RUNTIME_FILES = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
+// The ones an architecture's engine loads. vcruntime140_1.dll serves x64 code only:
+// Microsoft's arm64 folder holds an x64 copy, and nothing in the ARM64 engine uses it.
+export function vcRuntimeFiles(arch) {
+  return VC_RUNTIME_FILES.filter((name) => arch !== "arm64" || name !== "vcruntime140_1.dll");
+}
+
 // The two architectures Windows packages are built for, by their MSIX name.
 export const WINDOWS_TARGETS = {
   x64: "x86_64-pc-windows-msvc",

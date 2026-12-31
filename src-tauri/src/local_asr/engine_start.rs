@@ -13,9 +13,14 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 static VERDICT: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
-/// Installed next to TypeAloud.exe (tauri.windows.conf.json, build.rs).
+/// Installed next to TypeAloud.exe (tauri.windows.conf.json, build.rs). Only x64
+/// code uses vcruntime140_1.dll, so the ARM64 package has none.
 #[cfg(any(windows, test))]
-const VC_RUNTIME_FILES: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+const VC_RUNTIME_FILES: &[&str] = if runtime_upgrade::WINDOWS_ARM64 {
+  &["msvcp140.dll", "vcruntime140.dll"]
+} else {
+  &["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+};
 
 /// Copies the runtime files the engine folder lacks. Failing is not fatal: the
 /// engine still starts where Windows itself has the runtime.

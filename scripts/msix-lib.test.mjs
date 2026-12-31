@@ -12,6 +12,7 @@ import {
   renderManifest,
   taskbarIconFiles,
   validateIdentity,
+  vcRuntimeFiles,
 } from "./msix-lib.mjs";
 
 const template = fs.readFileSync(
@@ -129,6 +130,11 @@ test("the Windows bundle carries every C++ runtime file under vc-runtime", () =>
     Object.entries(bundle.resources).sort(),
     VC_RUNTIME_FILES.map((name) => [`target/vc-runtime/${name}`, `vc-runtime/${name}`]).sort(),
   );
+});
+
+test("the ARM64 package leaves out the runtime file only x64 code uses", () => {
+  assert.deepEqual(vcRuntimeFiles("x64"), VC_RUNTIME_FILES);
+  assert.deepEqual(vcRuntimeFiles("arm64"), ["msvcp140.dll", "vcruntime140.dll"]);
 });
 
 test("a Windows file is recognized by the architecture it was built for", () => {
