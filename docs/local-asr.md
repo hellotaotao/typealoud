@@ -113,6 +113,9 @@ have since been discarded. The figures in this section are what was kept from th
 - The engine is unpacked once a Qwen model, either size, is on disk. That is automatic at most once per
   run, so antivirus removing the program doesn't turn into a loop; Download and Repair in Settings
   always unpack it again. Download sizes and progress count only the model.
+- Upstream's ARM64 Linux engine needs glibc 2.38 (Ubuntu 24.04, Debian 13 or newer); the x64 one needs
+  2.34 (Ubuntu 22.04, Debian 12). On an older ARM64 system the app itself installs, but the local
+  engine cannot start and is reported as broken; cloud engines work.
 - Models download on demand into `<app-data>/local-asr/`. For 0.6B that is
   `Qwen3-ASR-0.6B-Q8_0.gguf` (804,749,536 B) plus `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf` (214,392,544 B),
   about 972 MB. The official repo has no Q4 variant.

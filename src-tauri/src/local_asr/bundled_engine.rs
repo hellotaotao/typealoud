@@ -127,6 +127,10 @@ mod tests {
   }
 
   // The real program, so a build that embeds the wrong platform's archive fails.
+  #[cfg_attr(
+    all(target_os = "linux", target_arch = "aarch64"),
+    ignore = "upstream's ARM64 Linux engine needs glibc 2.38 and CI builds on Ubuntu 22.04; linux-package-smoke.yml runs it on 24.04"
+  )]
   #[tokio::test]
   async fn the_unpacked_engine_runs_on_this_computer() {
     let temp = tempfile::tempdir().unwrap();
