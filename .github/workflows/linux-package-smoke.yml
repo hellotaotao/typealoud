@@ -1,8 +1,9 @@
-# Installs the Linux packages CI just built on a clean x86-64 Ubuntu, starts the
-# app on a virtual X11 desktop and dictates a real recording with Qwen 0.6B.
+# Installs the Linux packages CI just built, x86-64 and ARM64, on a clean Ubuntu
+# of the same architecture, starts the app on a virtual X11 desktop and dictates a
+# real recording with Qwen 0.6B.
 #
-# The maintainer's Ubuntu VM is ARM64 and cannot run the x86-64 packages users
-# download, so nothing else starts those files before a release. A separate
+# The maintainer's Ubuntu VM is ARM64 and cannot run the x86-64 packages, so
+# nothing else starts those files before a release. A separate
 # workflow, not a CI job: it tests CI's own artifacts and can be repeated on any
 # run without building again. It checks that dictation works, not how fast.
 name: Linux Package Smoke
@@ -24,7 +25,7 @@ permissions:
 
 jobs:
   smoke:
-    name: ${{ matrix.package }} (x86-64)
+    name: ${{ matrix.package }} (${{ matrix.arch }})
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
@@ -32,7 +33,15 @@ jobs:
       fail-fast: false
       matrix:
         package: [deb, AppImage]
-    runs-on: ubuntu-latest
+        arch: [x86-64, ARM64]
+        include:
+          - arch: x86-64
+            runner: ubuntu-latest
+            artifact: typealoud-Linux
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+            artifact: typealoud-Linux-ARM64
+    runs-on: ${{ matrix.runner }}
     # A bare Ubuntu, unlike the runner image, which hides missing dependencies
     # behind hundreds of preinstalled packages.
     container: ubuntu:24.04
@@ -59,7 +68,7 @@ jobs:
               --json databaseId --jq '.[0].databaseId')
           fi
           echo "Testing the packages of CI run $RUN_ID"
-          gh run download "$RUN_ID" --name typealoud-Linux --dir packages
+          gh run download "$RUN_ID" --name ${{ matrix.artifact }} --dir packages
           find packages -type f
 
       # Before the test tools, so the package has to name its own dependencies.
@@ -117,6 +126,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: linux-smoke-${{ matrix.package }}
+          name: linux-smoke-${{ matrix.package }}-${{ matrix.arch }}
           if-no-files-found: ignore
           path: smoke-output

@@ -215,6 +215,8 @@ pub fn llama_zip_asset() -> &'static Asset {
   &LINUX_ZIP
 }
 
+// GitHub only: the archive is not on the R2 and Vercel mirrors yet. Once it is, add
+// its typealoud.app URL and drop the ARM64 exceptions in the source-order tests.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 static LINUX_ZIP: Asset = Asset {
   rel_path: "llama-linux-arm64.tar.gz",
@@ -3252,6 +3254,8 @@ mod tests {
     }
   }
 
+  // No ARM64 Linux version shipped the previous runtime.
+  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
   #[test]
   fn runtime_upgrade_keeps_offline_dictation_until_a_verified_replacement_exists() {
     let temp = tempfile::tempdir().unwrap();
@@ -3670,6 +3674,7 @@ mod tests {
     }
   }
 
+  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
   #[test]
   fn runtime_archives_list_github_first_with_a_china_mirror() {
     let mut runtimes = vec![llama_zip_asset()];
@@ -3699,6 +3704,7 @@ mod tests {
     }
   }
 
+  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
   #[test]
   fn llama_cpp_archives_try_github_then_r2_then_vercel_in_both_regions() {
     for asset in std::iter::once(llama_zip_asset()).chain(gpu_zip_asset()) {

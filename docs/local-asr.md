@@ -13,7 +13,7 @@ and the measurements. The upstream worker-reuse bug is written up in
 
 | Engine | Model id | Runtime | Platforms | Role |
 |---|---|---|---|---|
-| Qwen3-ASR 0.6B Q8_0 | `qwen3-asr-0.6b-q8_0` | upstream llama.cpp `b12651`, `llama-mtmd-cli` | macOS (Metal); Windows x64 and Linux x64 on CPU, optional Vulkan on Windows | Default, recommended |
+| Qwen3-ASR 0.6B Q8_0 | `qwen3-asr-0.6b-q8_0` | upstream llama.cpp `b12651`, `llama-mtmd-cli` | macOS (Metal); Windows x64, Linux x64 and Linux ARM64 on CPU, optional Vulkan on Windows | Default, recommended |
 | Qwen3-ASR 1.7B Q8_0 | `qwen3-asr-1.7b-q8_0` | same | same | Experimental since 1.15.0. About 2.52 GB to download, about 2.9 GB peak process memory measured on an M4 / 24 GB |
 | Nemotron 3.5 streaming 0.6B Q8_0 | `nemotron-3.5-asr-streaming-0.6b-q8_0` | NVIDIA `nemo-speech` 0.1.0 sidecar (`nemotron_asr.rs`) | macOS arm64 (Metal), Windows x64 (CPU); unavailable elsewhere | Text appears while speaking; noticeably less accurate |
 
@@ -129,7 +129,8 @@ have since been discarded. The figures in this section are what was kept from th
 - Both Qwen sizes keep their regional Hugging Face / ModelScope order, followed by Cloudflare
   R2 (`models.typealoud.app`) and then Vercel (`typealoud.app/download`). Nemotron weights have
   Hugging Face as their only upstream; llama.cpp and NeMo Speech runtimes have GitHub. They all
-  use the same R2 → Vercel fallback. Before changing a pinned asset, publish its byte-identical
+  use the same R2 → Vercel fallback, except the ARM64 Linux llama.cpp archive, which is not on the
+  mirrors yet. Before changing a pinned asset, publish its byte-identical
   object under the same key to both mirrors and verify SHA-256 and Range on public readback.
   In `model_download`, R2 is `cloudflare_r2`; Vercel keeps the existing `typealoud` label. App
   installers and updates do not use this fallback.
@@ -414,8 +415,8 @@ type, but `--list-devices` doesn't print it.
   The dictionary's words reach cloud providers as a prompt. For every engine, local ones included,
   `terms.rs` corrects the final text against those words and a built-in list when a heard form is
   nearly the term, and the automatic replacements apply as well.
-- The CPU paths on Windows and Linux are not verified end to end on real machines. On GitHub's x86-64
-  runners, `linux-package-smoke.yml` dictates with the built Linux packages after each CI run on main,
+- The CPU paths on Windows and Linux are not verified end to end on real machines. On GitHub's
+  x86-64 and ARM64 runners, `linux-package-smoke.yml` dictates with the built Linux packages after each CI run on main,
   and `windows-runtime-smoke.yml` (started by hand) runs the engine from the Rust tests.
 - Qwen settles on one language per decode. Measured 2026-11-10 on 0.6B with synthesized speech (three
   runs each): Chinese followed by English with 0.3 s between them transcribed fully; Chinese, a 2 s

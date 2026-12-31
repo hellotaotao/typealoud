@@ -29,6 +29,9 @@ jobs:
           - os: ubuntu-22.04
             label: Linux
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            label: Linux-ARM64
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -52,12 +55,13 @@ jobs:
       # Tauri 2 Linux build prerequisites. webkit2gtk-4.1 (NOT 4.0) is required
       # for Tauri 2; libayatana-appindicator backs the system tray. libxdo backs
       # enigo's default xdo insertion backend; libxkbcommon backs enigo's keymap
-      # crate; libx11/libxtst back rdev's X11/XRecord global hotkey listener.
+      # crate; libx11/libxtst back rdev's X11/XRecord global hotkey listener. The
+      # AppImage carries xdg-open, which the ARM64 runner image doesn't preinstall.
       # NOTE: stock WebKitGTK may lack getUserMedia/MediaStream — recording on
       # Linux is a separate, known blocker (see the cross-platform design in
       # docs/superpowers/specs/2026-07-01-cross-platform-support-design.md).
       - name: Install Linux system dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: startsWith(matrix.os, 'ubuntu-22.04')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -66,6 +70,7 @@ jobs:
             libappindicator3-dev \
             librsvg2-dev \
             patchelf \
+            xdg-utils \
             libxdo-dev \
             libxkbcommon-dev \
             libx11-dev \

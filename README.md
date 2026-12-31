@@ -29,7 +29,7 @@ Grab the latest installer from the [Releases page](https://github.com/hellotaota
 
 - **macOS** — the `.dmg`
 - **Windows** — the `_x64-setup.exe` (or `.msi`)
-- **Linux** — the `.AppImage` (portable), `.deb` (Debian/Ubuntu), or `.rpm` (Fedora/RHEL)
+- **Linux** — the `.AppImage` (portable), `.deb` (Debian/Ubuntu), or `.rpm` (Fedora/RHEL). Files named `amd64` or `x86_64` are for Intel/AMD computers, `arm64` or `aarch64` for ARM
 
 Once installed, TypeAloud keeps itself up to date. The other files on the Releases page (`*.sig`, `latest.json`, `*.app.tar.gz`) are used by the built-in auto-updater — you don't need to download them.
 
@@ -143,7 +143,7 @@ Project direction: [Product pathway](docs/PRODUCT_PATHWAY.md) · [Reliability ac
 
 - **macOS** — `.dmg`
 - **Windows** — `_x64-setup.exe`(或 `.msi`)
-- **Linux** — `.AppImage`(免安装)、`.deb`(Debian/Ubuntu)或 `.rpm`(Fedora/RHEL)
+- **Linux** — `.AppImage`(免安装)、`.deb`(Debian/Ubuntu)或 `.rpm`(Fedora/RHEL)。文件名带 `amd64` 或 `x86_64` 的用于 Intel/AMD 电脑,带 `arm64` 或 `aarch64` 的用于 ARM 电脑
 
 安装后 TypeAloud 会自动保持更新。Releases 页面上其余文件(`*.sig`、`latest.json`、`*.app.tar.gz`)是自动更新用的,无需下载。
 

@@ -216,6 +216,8 @@ mod tests {
 
   static TEST_PACKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+  // No ARM64 Linux version shipped the previous runtime, so none can be staged there.
+  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
   #[tokio::test]
   async fn a_real_background_transfer_yields_to_a_manual_install() {
     use std::sync::Arc;
@@ -248,6 +250,7 @@ mod tests {
     assert_eq!(usable_cli(base, Runtime::Cpu), Some(previous));
   }
 
+  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
   #[tokio::test]
   async fn offline_upgrade_preserves_old_cli_and_skips_uninstalled_packs() {
     let _packs = TEST_PACKS.lock().await;

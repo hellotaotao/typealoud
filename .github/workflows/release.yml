@@ -1,8 +1,8 @@
 name: Release
 
 # Runs on a tag like v1.0.90, or by hand from the Actions tab ("Run workflow" on main), which
-# tags the version already committed on main and releases it. Then: a three-platform matrix (macOS universal DMG, signed and
-# notarized; Windows NSIS/MSI; Linux AppImage/deb/rpm) that uploads minisign-signed updater
+# tags the version already committed on main and releases it. Then: a matrix (macOS universal DMG, signed and
+# notarized; Windows NSIS/MSI; Linux AppImage/deb/rpm for x86-64 and for ARM64) that uploads minisign-signed updater
 # artifacts and a merged latest.json into a draft Release. Once every leg has uploaded and the
 # notes are written, the publish job turns the draft into the latest Release, which is what makes
 # the new version visible to the auto-update endpoint. Publishing only after all legs finish means
@@ -90,6 +90,10 @@ jobs:
             label: Linux
             rust-targets: x86_64-unknown-linux-gnu
             build-args: --target x86_64-unknown-linux-gnu --config src-tauri/tauri.release.conf.json
+          - os: ubuntu-22.04-arm
+            label: Linux-ARM64
+            rust-targets: aarch64-unknown-linux-gnu
+            build-args: --target aarch64-unknown-linux-gnu --config src-tauri/tauri.release.conf.json
     name: Release (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     permissions:
@@ -119,7 +123,7 @@ jobs:
       # Tauri 2 Linux build prerequisites — same list as ci.yml (see there for
       # the per-package rationale).
       - name: Install Linux system dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: startsWith(matrix.os, 'ubuntu-22.04')
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -128,6 +132,7 @@ jobs:
             libappindicator3-dev \
             librsvg2-dev \
             patchelf \
+            xdg-utils \
             libxdo-dev \
             libxkbcommon-dev \
             libx11-dev \
@@ -257,6 +262,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Each leg downloads latest.json, adds its platform and uploads it again, with
+      # no lock, so two legs finishing together can drop one another's entry. Users of
+      # a missing platform would get an update error.
+      - name: Check that the update manifest covers every platform
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64 linux-aarch64; do
+            if ! jq -e --arg p "$platform" '.platforms[$p] | .url and .signature' latest.json >/dev/null; then
+              echo "::error::latest.json has no ${platform} entry. Re-run that platform's release job; it adds the entry and this job runs again."
+              missing=1
+            fi
+          done
+          [ -z "$missing" ]
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

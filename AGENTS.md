@@ -75,9 +75,10 @@ global hotkey. Local builds are not notarized.
 
 Push a `vX.Y.Z` tag, or press **Actions → Release → Run workflow** on `main`, which tags the
 version already on main (and refuses one whose tag exists). `.github/workflows/release.yml` builds macOS (universal; signed and notarized
-when the Apple secrets are set, otherwise it warns and builds unsigned), Windows and Linux, emits
+when the Apple secrets are set, otherwise it warns and builds unsigned), Windows and Linux (x86-64 and ARM64), emits
 minisign-signed updater artifacts plus `latest.json` into a draft, and **publishes it automatically
-once all three legs have uploaded** (the `publish` job). Publishing is the auto-update rollout:
+once every leg has uploaded** (the `publish` job, which first checks that `latest.json` covers every
+platform). Publishing is the auto-update rollout:
 installed clients poll `releases/latest/download/latest.json`, so a draft keeps them from seeing a
 `latest.json` that lacks their platform. A failed leg leaves the draft unpublished until its jobs are
 re-run. The workflow builds the version in the tagged commit, so bump and commit first:
@@ -144,7 +145,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Local ASR models and runtimes try upstreams first, then Cloudflare R2
     (`models.typealoud.app`), then Vercel (`typealoud.app/download`). The two Qwen
     upstreams keep their existing regional order. R2 and Vercel use the same object
-    key. In the Qwen downloader only the final Vercel source gets up to two more tries
+    key. The ARM64 Linux llama.cpp archive is not mirrored yet and comes from GitHub only.
+    In the Qwen downloader only the final Vercel source gets up to two more tries
     after a transient failure (network, stall, 5xx, damaged file), never after a 4xx.
     When a download keeps failing, Settings and onboarding offer "Install from files"
     (`install_model_files`), which accepts Qwen files only if their size and SHA-256 match.
@@ -469,10 +471,11 @@ still the natural default for events more than one window may want.
   `MediaRecorder` supports no format. GNOME 48+ Wayland (GlobalShortcuts + RemoteDesktop portals)
   and X11 input, capture and insertion have been verified only on virtual desktops, not on a real
   Linux machine. Manual testing uses VirtualBox on the maintainer's Mac: `TypeAloud-Ubuntu` and
-  `TypeAloud-Win11`. Both guests are ARM64, while CI builds Linux installers for x86_64 only, so the
-  Ubuntu guest needs an ARM64 build made from source. The x86_64 deb and AppImage are tested by
+  `TypeAloud-Win11`. Both guests are ARM64; the Ubuntu guest installs the ARM64 packages from CI's
+  `typealoud-Linux-ARM64` artifact or a release. The deb and AppImage of both architectures are tested by
   `linux-package-smoke.yml` after every successful CI run on main: it installs them on a clean
-  Ubuntu, dictates a recording with Qwen 0.6B on an X11 desktop and checks History and the inserted
+  Ubuntu of the same architecture, dictates a recording with Qwen 0.6B on an X11 desktop and checks
+  History and the inserted
   text (`gh workflow run linux-package-smoke.yml` repeats it on the latest packages). Wayland, the
   rpm and the in-app model download are outside it.
 - **macOS-only native APIs must be `#[cfg(target_os = "macos")]`-gated**, or the Windows/Linux CI and
