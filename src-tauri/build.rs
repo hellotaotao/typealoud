@@ -27,12 +27,21 @@ fn redist_version(path: &Path) -> Option<(u32, u32, u32)> {
   Some((numbers.next()??, numbers.next()??, numbers.next()??))
 }
 
-/// The newest x64 redistributable folder of any installed Visual Studio.
-fn find_vc_runtime() -> Option<((u32, u32, u32), PathBuf)> {
+/// The target's folder name in Visual Studio's redistributables.
+fn redist_arch() -> &'static str {
+  match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+    Ok("aarch64") => "arm64",
+    _ => "x64",
+  }
+}
+
+/// The newest redistributable folder of any installed Visual Studio.
+fn find_vc_runtime(arch: &str) -> Option<((u32, u32, u32), PathBuf)> {
   let program_files = std::env::var_os("ProgramFiles(x86)")?;
   let vswhere = Path::new(&program_files).join("Microsoft Visual Studio/Installer/vswhere.exe");
   let out = Command::new(vswhere)
-    .args(["-products", "*", "-utf8", "-find", r"VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll"])
+    .args(["-products", "*", "-utf8", "-find"])
+    .arg(format!(r"VC\Redist\MSVC\*\{arch}\Microsoft.VC*.CRT\msvcp140.dll"))
     .output()
     .ok()?;
   String::from_utf8_lossy(&out.stdout)
@@ -57,8 +66,9 @@ fn stage_vc_runtime() {
     println!("cargo:warning=the Visual C++ runtime can only be staged on Windows");
     return;
   }
-  let (version, source) = find_vc_runtime().unwrap_or_else(|| {
-    panic!("no x64 Visual C++ redistributable files found: install the C++ build tools in the Visual Studio Installer")
+  let arch = redist_arch();
+  let (version, source) = find_vc_runtime(arch).unwrap_or_else(|| {
+    panic!("no {arch} Visual C++ redistributable files found: install the C++ build tools in the Visual Studio Installer")
   });
   if std::env::var("PROFILE").as_deref() == Ok("release") && (version.0, version.1) < VC_RUNTIME_MIN {
     panic!(
@@ -75,7 +85,7 @@ fn stage_vc_runtime() {
       std::fs::copy(&from, &to).expect("could not stage a Visual C++ runtime file");
     }
   }
-  println!("cargo:warning=bundling Visual C++ runtime {}.{}.{}", version.0, version.1, version.2);
+  println!("cargo:warning=bundling {arch} Visual C++ runtime {}.{}.{}", version.0, version.1, version.2);
 }
 
 fn main() {

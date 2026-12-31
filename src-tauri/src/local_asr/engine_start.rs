@@ -22,6 +22,11 @@ const VC_RUNTIME_FILES: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcrunt
 #[cfg(windows)]
 pub(super) fn ensure_vc_runtime(cli: &Path) {
   let Some(engine_dir) = cli.parent() else { return };
+  // The x64 engine an ARM64 app may still use has its own x64 copies. The files
+  // this app carries are ARM64, and the engine could not load them.
+  if runtime_upgrade::WINDOWS_ARM64 && engine_dir.ends_with(LLAMA_BUILD) {
+    return;
+  }
   let copied = std::env::current_exe().and_then(|exe| {
     copy_missing_files(&exe.with_file_name("vc-runtime"), engine_dir)
   });

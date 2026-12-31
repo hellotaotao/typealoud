@@ -3,8 +3,9 @@
 // The exe is the same one the NSIS installer ships: it detects the package
 // identity at run time and leaves updating to the Store (platform/windows.rs).
 //
-// Usage: node scripts/build-msix.mjs [--exe <path>] [--layout-only]
-//   --exe          the built exe (default: the x86_64-pc-windows-msvc release build)
+// Usage: node scripts/build-msix.mjs [--arch x64|arm64] [--exe <path>] [--layout-only]
+//   --arch         the package's architecture (default: x64)
+//   --exe          the built exe (default: that architecture's release build)
 //   --layout-only  write the package layout (with resources.pri on Windows) and
 //                  stop before makeappx
 //
@@ -21,8 +22,9 @@ import { fileURLToPath } from "node:url";
 import {
   PLACEHOLDER_IDENTITY,
   VC_RUNTIME_FILES,
-  isX64Pe,
+  WINDOWS_TARGETS,
   packageFileName,
+  peArch,
   renderManifest,
   taskbarIconFiles,
 } from "./msix-lib.mjs";
@@ -31,6 +33,12 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const args = process.argv.slice(2);
 const layoutOnly = args.includes("--layout-only");
 const exeFlag = args.indexOf("--exe");
+const archFlag = args.indexOf("--arch");
+const arch = archFlag >= 0 ? args[archFlag + 1] : "x64";
+if (!(arch in WINDOWS_TARGETS)) {
+  console.error(`[build-msix] --arch must be one of ${Object.keys(WINDOWS_TARGETS).join(", ")}`);
+  process.exit(1);
+}
 const tauriConf = JSON.parse(
   fs.readFileSync(path.join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8"),
 );
@@ -40,10 +48,14 @@ const targetDir = path.join(repoRoot, "src-tauri", "target");
 const exePath = path.resolve(
   exeFlag >= 0
     ? args[exeFlag + 1]
-    : path.join(targetDir, "x86_64-pc-windows-msvc", "release", `${cargoName}.exe`),
+    : path.join(targetDir, WINDOWS_TARGETS[arch], "release", `${cargoName}.exe`),
 );
 if (!fs.existsSync(exePath)) {
   console.error(`[build-msix] no exe at ${exePath} — build it first (tauri build --no-bundle)`);
+  process.exit(1);
+}
+if (peArch(fs.readFileSync(exePath)) !== arch) {
+  console.error(`[build-msix] ${exePath} is not an ${arch} program`);
   process.exit(1);
 }
 
@@ -68,6 +80,7 @@ const manifest = renderManifest(
   {
     identity,
     version: tauriConf.version,
+    arch,
     displayName: tauriConf.productName,
     description: "Hold a key, speak, and the text lands at your cursor.",
     executable,
@@ -82,10 +95,10 @@ fs.copyFileSync(exePath, path.join(layoutDir, executable));
 fs.mkdirSync(path.join(layoutDir, "vc-runtime"));
 for (const name of VC_RUNTIME_FILES) {
   const staged = path.join(targetDir, "vc-runtime", name);
-  if (fs.existsSync(staged) && isX64Pe(fs.readFileSync(staged))) {
+  if (fs.existsSync(staged) && peArch(fs.readFileSync(staged)) === arch) {
     fs.copyFileSync(staged, path.join(layoutDir, "vc-runtime", name));
   } else if (process.platform === "win32" || !layoutOnly) {
-    console.error(`[build-msix] no 64-bit ${name} at ${staged} — src-tauri/build.rs stages it`);
+    console.error(`[build-msix] no ${arch} ${name} at ${staged} — src-tauri/build.rs stages it`);
     process.exit(1);
   } else {
     console.warn(`[build-msix] not on Windows: the layout has no ${name}`);
@@ -195,6 +208,6 @@ if (layoutOnly) process.exit(0);
 const makeAppx = requireSdkTool("makeappx.exe");
 const distDir = path.join(repoRoot, "dist");
 fs.mkdirSync(distDir, { recursive: true });
-const msixPath = path.join(distDir, packageFileName(tauriConf.productName, tauriConf.version));
+const msixPath = path.join(distDir, packageFileName(tauriConf.productName, tauriConf.version, arch));
 execFileSync(makeAppx, ["pack", "/o", "/d", layoutDir, "/p", msixPath], { stdio: "inherit" });
 console.log(`[build-msix] package: ${msixPath}`);

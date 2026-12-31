@@ -267,10 +267,13 @@ and clutters the releases page. The mirror above already carries each release's 
 
 The Store build is an MSIX wrapping the same exe the NSIS installer ships. The Store signs it during
 certification, so it needs no code-signing certificate and shows no SmartScreen warning; the direct
-downloads stay unsigned. Status: packaging works in CI, nothing has been submitted yet.
+downloads stay unsigned. Status: live since 2026-12-31, first with 1.29.3
+(<https://apps.microsoft.com/detail/9mz5ccnnnm5d>). Updates are submitted by hand in Partner Center.
 
 **Building.** Run the `Microsoft Store package` workflow by hand (`gh workflow run msix.yml`) and
-download its `msix` artifact. It builds the exe with `tauri build --no-bundle`, packs it with
+download its `msix-x64` and `msix-arm64` artifacts. Upload both packages to the same submission: the
+Store gives each computer the one for its processor. Each is built on a machine of its own
+architecture. The workflow builds the exe with `tauri build --no-bundle`, packs it with
 `scripts/build-msix.mjs` (manifest template: `build/msix/AppxManifest.template.xml`), then registers
 the unpacked layout on the runner and launches it to confirm Windows accepts the manifest and the app
 sees its package identity. It is separate from `release.yml`, so it can never hold up a release.
@@ -520,9 +523,11 @@ GitHub 匿名 API 限额(每小时 60 次)按访客 IP 计算,下载按钮碰不
 ## Microsoft Store
 
 商店版是一个 MSIX 包,里面装的就是 NSIS 安装包里的同一个 exe。微软在审核时给它签名,所以不用买代码签名证书,
-也不会弹 SmartScreen 警告;直接下载的安装包仍然没有签名。现状:CI 里能打出包,还没有提交过。
+也不会弹 SmartScreen 警告;直接下载的安装包仍然没有签名。现状:2026-12-31 上架,首个版本是 1.29.3
+(<https://apps.microsoft.com/detail/9mz5ccnnnm5d>)。更新由人工在 Partner Center 提交。
 
-**构建。** 手动运行 `Microsoft Store package` 工作流(`gh workflow run msix.yml`),下载它的 `msix` 产物。它先用
+**构建。** 手动运行 `Microsoft Store package` 工作流(`gh workflow run msix.yml`),下载它的 `msix-x64` 和
+`msix-arm64` 两个产物,一起传进同一次提交,商店会按每台电脑的处理器分发对应的包。两个包各在对应架构的机器上构建。它先用
 `tauri build --no-bundle` 编出 exe,再由 `scripts/build-msix.mjs` 打包(清单模板在
 `build/msix/AppxManifest.template.xml`),最后在 runner 上注册并启动一次,确认 Windows 接受这份清单、应用也认出了
 自己的包身份。它和 `release.yml` 分开,不会拖住发版。
@@ -555,5 +560,4 @@ GitHub 匿名 API 限额(每小时 60 次)按访客 IP 计算,下载按钮碰不
 - *WebView2*:MSIX 没法替用户装运行时,有些 Windows 10 机器上没有。所有 Windows 版本都在开窗口之前检查;缺了就弹系统
   对话框说明,并提供微软的下载链接。
 
-**还没验证:** 以上三项的真机效果(CI runner 自带 WebView2,不会重新登录,也没有可见的任务栏),以及在 Partner
-Center 的实际提交。
+**还没验证:** 以上三项的真机效果(CI runner 自带 WebView2,不会重新登录,也没有可见的任务栏)。

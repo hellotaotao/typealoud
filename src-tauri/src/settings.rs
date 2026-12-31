@@ -1409,14 +1409,14 @@ mod tests {
   #[test]
   fn settings_payload_nemotron_supported_follows_platform() {
     // Nemotron runs wherever upstream publishes a runtime TypeAloud wires up:
-    // Apple Silicon (Metal) and Windows x86_64 (CPU). Elsewhere the frontend
+    // Apple Silicon (Metal) and Windows (CPU, emulated on ARM). Elsewhere the frontend
     // hides the engine instead of offering a backend that cannot start.
     let payload = SettingsPayload::from_config_with(&AppConfig::default(), false);
     assert_eq!(
       payload.nemotron_supported,
       cfg!(any(
         all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        target_os = "windows"
       ))
     );
   }

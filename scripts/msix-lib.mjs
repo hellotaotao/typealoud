@@ -17,13 +17,19 @@ export const STARTUP_TASK_ID = "TypeAloudStartup";
 // copied beside the local engine at run time (local_asr/engine_start.rs).
 export const VC_RUNTIME_FILES = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
-// Whether a file's bytes are a 64-bit x86 Windows program or library.
-export function isX64Pe(bytes) {
-  if (bytes.length < 0x40 || bytes.toString("latin1", 0, 2) !== "MZ") return false;
+// The two architectures Windows packages are built for, by their MSIX name.
+export const WINDOWS_TARGETS = {
+  x64: "x86_64-pc-windows-msvc",
+  arm64: "aarch64-pc-windows-msvc",
+};
+const PE_MACHINES = { 0x8664: "x64", 0xaa64: "arm64" };
+
+// Which of those a Windows program or library is for; null for anything else.
+export function peArch(bytes) {
+  if (bytes.length < 0x40 || bytes.toString("latin1", 0, 2) !== "MZ") return null;
   const header = bytes.readUInt32LE(0x3c);
-  return bytes.length >= header + 6 &&
-    bytes.toString("latin1", header, header + 4) === "PE\0\0" &&
-    bytes.readUInt16LE(header + 4) === 0x8664;
+  if (bytes.length < header + 6 || bytes.toString("latin1", header, header + 4) !== "PE\0\0") return null;
+  return PE_MACHINES[bytes.readUInt16LE(header + 4)] ?? null;
 }
 
 // Taskbar and Start icon sizes. Windows draws the Square44x44 logo on a
@@ -75,11 +81,13 @@ function escapeXml(value) {
 
 export function renderManifest(template, values) {
   validateIdentity(values.identity);
+  if (!(values.arch in WINDOWS_TARGETS)) throw new Error(`Unknown architecture: ${values.arch}`);
   const fields = {
     IDENTITY_NAME: values.identity.name,
     PUBLISHER: values.identity.publisher,
     PUBLISHER_DISPLAY_NAME: values.identity.publisherDisplayName,
     VERSION: msixVersion(values.version),
+    ARCHITECTURE: values.arch,
     DISPLAY_NAME: values.displayName,
     DESCRIPTION: values.description,
     EXECUTABLE: values.executable,
@@ -91,6 +99,6 @@ export function renderManifest(template, values) {
   });
 }
 
-export function packageFileName(productName, version) {
-  return `${productName}_${msixVersion(version)}_x64.msix`;
+export function packageFileName(productName, version, arch) {
+  return `${productName}_${msixVersion(version)}_${arch}.msix`;
 }

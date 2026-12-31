@@ -61,7 +61,7 @@ the user sets up the engine that needs it.
 
 TypeAloud does not ship the Nemotron runtime. When the user enables the engine it
 downloads NVIDIA's own **NeMo-Speech.cpp v0.1.0** release archive (macOS arm64
-Metal, or Windows x86_64 CPU) and verifies it against a pinned sha256. Those
+Metal, or Windows x86_64 CPU, also used on ARM64 Windows) and verifies it against a pinned sha256. Those
 archives carry the licenses of everything inside them under
 `share/licenses/nemo-speech/`.
 

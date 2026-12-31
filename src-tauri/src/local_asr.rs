@@ -199,6 +199,23 @@ pub fn llama_zip_asset() -> &'static Asset {
   &WIN_ZIP
 }
 
+// Mirrored on R2 only, so it has no typealoud.app/download (Vercel) URL.
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+static WIN_ZIP: Asset = Asset {
+  rel_path: "llama-win-arm64.zip",
+  urls: &[
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-win-cpu-arm64.zip",
+    "https://models.typealoud.app/runtime/llama.cpp/b12651/llama-b12651-bin-win-cpu-arm64.zip",
+  ],
+  bundled: None,
+  size: 13_190_749,
+  sha256: "756a62761e476536f007c866d46fa14125f6ca32d98cee6af14685659bd9f244",
+};
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+pub fn llama_zip_asset() -> &'static Asset {
+  &WIN_ZIP
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 static LINUX_ZIP: Asset = Asset {
   rel_path: "llama-linux-x64.tar.gz",
@@ -442,8 +459,11 @@ pub fn bin_dir(base: &Path) -> PathBuf {
 
 /// The GPU pack lives beside the CPU one under its own id, so both can be
 /// installed at once and switching back to CPU never re-downloads anything.
+/// Windows on ARM has its own id too: the folder without the suffix may hold the
+/// x64 engine of the x64 app that ran there before (runtime_upgrade.rs).
 fn runtime_bin_dir(base: &Path, runtime: Runtime) -> PathBuf {
   let id = match runtime {
+    Runtime::Cpu if runtime_upgrade::WINDOWS_ARM64 => format!("{LLAMA_BUILD}-arm64"),
     Runtime::Cpu => LLAMA_BUILD.to_string(),
     Runtime::Gpu => format!("{LLAMA_BUILD}-vulkan"),
   };
@@ -3269,11 +3289,12 @@ mod tests {
       fs::File::create(path).unwrap().set_len(a.size).unwrap();
     }
     let current = runtime_cli_path(&base, Runtime::Cpu);
-    let previous = base.join("bin/b9960").join(current.file_name().unwrap());
+    let previous = runtime_upgrade::previous_dir(&base, Runtime::Cpu).join(CLI_NAME);
     let hash = match llama_zip_asset().rel_path {
       "llama-macos-arm64.tar.gz" => "7a8c6b6ae3395e15b5cc330ed2938cc0aa4510905db1189658fd022035734b48",
       "llama-macos-x64.tar.gz" => "d42000ae003fd61d7db50997af0e80f421524e30b534856c66573d064a478c1d",
       "llama-win-x64.zip" => "795333e29cedf9f9ef9ae91324bfa423e338d39d75cc63a8dd76d1686c32ced6",
+      "llama-win-arm64.zip" => "b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d",
       "llama-linux-x64.tar.gz" => "542732e344420ff904c1d72acfeef6341f509232c5d131809421943235a818a2",
       _ => unreachable!(),
     };
@@ -3706,7 +3727,7 @@ mod tests {
     }
   }
 
-  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+  #[cfg(not(all(any(target_os = "linux", target_os = "windows"), target_arch = "aarch64")))]
   #[test]
   fn llama_cpp_archives_try_github_then_r2_then_vercel_in_both_regions() {
     for asset in std::iter::once(llama_zip_asset()).chain(gpu_zip_asset()) {
@@ -3957,8 +3978,9 @@ mod tests {
     ));
     let legacy_onnx = root.join("models/qwen3-asr-0.6b-int8");
     let current_model = root.join("local-asr/models/Qwen3-ASR-0.6B-Q8_0.gguf");
-    let legacy_runtime = root.join("local-asr/bin/b9960");
-    let current_runtime = root.join("local-asr/bin").join(LLAMA_BUILD);
+    let base = root.join("local-asr");
+    let legacy_runtime = runtime_upgrade::previous_dir(&base, Runtime::Cpu);
+    let current_runtime = runtime_bin_dir(&base, Runtime::Cpu);
     fs::create_dir_all(&legacy_onnx).unwrap();
     fs::create_dir_all(current_model.parent().unwrap()).unwrap();
     fs::create_dir_all(&legacy_runtime).unwrap();
@@ -3971,9 +3993,7 @@ mod tests {
     assert!(!legacy_onnx.exists());
     assert!(current_model.exists());
     assert!(current_runtime.exists());
-    if LLAMA_BUILD != "b9960" {
-      assert!(!legacy_runtime.exists());
-    }
+    assert!(!legacy_runtime.exists());
     fs::remove_dir_all(root).unwrap();
   }
 

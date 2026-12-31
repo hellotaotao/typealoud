@@ -6,9 +6,9 @@ import {
   PLACEHOLDER_IDENTITY,
   STARTUP_TASK_ID,
   VC_RUNTIME_FILES,
-  isX64Pe,
   msixVersion,
   packageFileName,
+  peArch,
   renderManifest,
   taskbarIconFiles,
   validateIdentity,
@@ -26,6 +26,7 @@ function render(overrides = {}) {
   return renderManifest(template, {
     identity: PLACEHOLDER_IDENTITY,
     version: tauriConf.version,
+    arch: "x64",
     displayName: tauriConf.productName,
     description: "Voice typing",
     executable: "TypeAloud.exe",
@@ -81,7 +82,16 @@ test("a malformed identity is refused before packing", () => {
 });
 
 test("the package file is named after the product and Store version", () => {
-  assert.equal(packageFileName("TypeAloud", "1.19.3"), "TypeAloud_1.19.3.0_x64.msix");
+  assert.equal(packageFileName("TypeAloud", "1.19.3", "x64"), "TypeAloud_1.19.3.0_x64.msix");
+  assert.equal(packageFileName("TypeAloud", "1.19.3", "arm64"), "TypeAloud_1.19.3.0_arm64.msix");
+});
+
+test("the two packages differ only in the architecture they declare", () => {
+  const [x64, arm64] = [render(), render({ arch: "arm64" })];
+  assert.match(x64, /ProcessorArchitecture="x64"/);
+  assert.equal(arm64, x64.replace('ProcessorArchitecture="x64"', 'ProcessorArchitecture="arm64"'));
+  assert.throws(() => render({ arch: "x86" }));
+  assert.throws(() => render({ arch: undefined }));
 });
 
 test("the startup task the manifest declares is the one the app looks up", () => {
@@ -121,7 +131,7 @@ test("the Windows bundle carries every C++ runtime file under vc-runtime", () =>
   );
 });
 
-test("only a 64-bit x86 Windows file passes as a runtime DLL", () => {
+test("a Windows file is recognized by the architecture it was built for", () => {
   const pe = (machine) => {
     const bytes = Buffer.alloc(0x80);
     bytes.write("MZ");
@@ -130,8 +140,8 @@ test("only a 64-bit x86 Windows file passes as a runtime DLL", () => {
     bytes.writeUInt16LE(machine, 0x44);
     return bytes;
   };
-  assert.equal(isX64Pe(pe(0x8664)), true);
-  assert.equal(isX64Pe(pe(0x14c)), false);
-  assert.equal(isX64Pe(pe(0xaa64)), false);
-  assert.equal(isX64Pe(Buffer.from("not a DLL")), false);
+  assert.equal(peArch(pe(0x8664)), "x64");
+  assert.equal(peArch(pe(0xaa64)), "arm64");
+  assert.equal(peArch(pe(0x14c)), null);
+  assert.equal(peArch(Buffer.from("not a DLL")), null);
 });

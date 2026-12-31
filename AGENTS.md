@@ -145,7 +145,7 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Local ASR models and runtimes try upstreams first, then Cloudflare R2
     (`models.typealoud.app`), then Vercel (`typealoud.app/download`). The two Qwen
     upstreams keep their existing regional order. R2 and Vercel use the same object
-    key. The ARM64 Linux llama.cpp archive is on GitHub and R2 only.
+    key. The ARM64 Linux and Windows llama.cpp archives are on GitHub and R2 only.
     In the Qwen downloader only a final R2 or Vercel source gets up to two more tries
     after a transient failure (network, stall, 5xx, damaged file), never after a 4xx.
     When a download keeps failing, Settings and onboarding offer "Install from files"
@@ -153,13 +153,16 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Qwen gets neither the language setting nor the dictionary prompt (term matching and replacement
     rules still
     apply to its final text).
-  - GPU (Windows) is a separate Vulkan pack and `auto` resolves to CPU. A failing GPU worker
+  - The ARM64 Windows engine lives in `bin/<LLAMA_BUILD>-arm64/`. The folder without the suffix can hold
+    the x64 engine of the x64 app the Store replaced; it stays usable until the ARM64 one is
+    installed, and must never receive ARM64 DLLs.
+  - GPU (Windows x64) is a separate Vulkan pack and `auto` resolves to CPU. A failing GPU worker
     disables GPU for the process and the same recording retries on CPU. With several GPUs a
     process is pinned to one, through both `--device` and `MTMD_BACKEND_DEVICE` (the audio encoder
     ignores `--device`): the one picked in Settings, else the recommended one, which is the first
     device Windows ranks for high performance (DXGI), or by name when DXGI names none.
 - `nemotron_asr.rs` — Nemotron 3.5 streaming engine (NVIDIA `nemo-speech` sidecar), available only
-  on macOS arm64 and Windows x64 (`supported()`). Its batch and live requests carry the saved
+  on macOS arm64 and Windows (`supported()`; on ARM the x64 sidecar runs emulated). Its batch and live requests carry the saved
   `language` (empty means `auto`). Settings enables the language picker for Nemotron and cloud
   engines, and disables it only for Qwen. The dictionary prompt doesn't reach Nemotron.
 - `native_capture.rs` — native capture through cpal (CoreAudio on macOS, ALSA on Linux) that
@@ -467,6 +470,7 @@ still the natural default for events more than one window may want.
   the most real-machine testing.
 - **Windows**: global hotkey, capture and insertion (`enigo`) work end to end, checked by hand on one
   old, slow Windows machine (reported 2026-11-02); expect slow local transcription on weak CPUs.
+  The Store gets an x64 and an ARM64 package (`msix.yml`); the direct installers are x64 only.
 - **Linux**: recording uses native capture (ALSA through cpal), because WebKitGTK's
   `MediaRecorder` supports no format. GNOME 48+ Wayland (GlobalShortcuts + RemoteDesktop portals)
   and X11 input, capture and insertion have been verified only on virtual desktops, not on a real

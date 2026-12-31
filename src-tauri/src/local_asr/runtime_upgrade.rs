@@ -1,19 +1,26 @@
 //! Install replacement runtimes without taking an existing offline engine down.
 use super::*;
 
-const PREVIOUS_BUILD: &str = "b9960";
+pub(super) const WINDOWS_ARM64: bool = cfg!(all(target_os = "windows", target_arch = "aarch64"));
 
-fn previous_dir(base: &Path, runtime: Runtime) -> PathBuf {
+/// Until there was an ARM64 app, Windows on ARM ran the x64 app and engine through
+/// emulation. The Store replaces the app in place, so the ARM64 app keeps using that
+/// engine until its own is installed: there, "previous" is the x64 build of b12651.
+const PREVIOUS_BUILD: &str = if WINDOWS_ARM64 { "b12651" } else { "b9960" };
+
+pub(super) fn previous_dir(base: &Path, runtime: Runtime) -> PathBuf {
   let suffix = if runtime == Runtime::Gpu { "-vulkan" } else { "" };
   base.join("bin").join(format!("{PREVIOUS_BUILD}{suffix}"))
 }
 
 fn previous_hash(runtime: Runtime) -> Option<&'static str> {
-  // SHA-256 pins shipped in v1.22.0. Do not adopt arbitrary old extractions.
+  // SHA-256 pins shipped in v1.22.0 (for ARM64 Windows, the x64 pin shipped until
+  // v1.30.1). Do not adopt arbitrary old extractions.
   match runtime_asset(runtime)?.rel_path {
     "llama-macos-arm64.tar.gz" => Some("7a8c6b6ae3395e15b5cc330ed2938cc0aa4510905db1189658fd022035734b48"),
     "llama-macos-x64.tar.gz" => Some("d42000ae003fd61d7db50997af0e80f421524e30b534856c66573d064a478c1d"),
     "llama-win-x64.zip" => Some("795333e29cedf9f9ef9ae91324bfa423e338d39d75cc63a8dd76d1686c32ced6"),
+    "llama-win-arm64.zip" => Some("b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d"),
     "llama-linux-x64.tar.gz" => Some("542732e344420ff904c1d72acfeef6341f509232c5d131809421943235a818a2"),
     "llama-win-vulkan-x64.zip" => Some("712ccd52eb6d2a77cf79e44d1645f6860990ea9295ca06e2d9609ee741b62616"),
     _ => None,
@@ -268,7 +275,7 @@ mod tests {
     assert!(!base.join("models").exists());
   }
 
-  #[cfg(windows)]
+  #[cfg(all(windows, target_arch = "x86_64"))]
   #[test]
   fn vulkan_and_cpu_upgrades_retire_only_the_pack_that_has_a_replacement() {
     let temp = tempfile::tempdir().unwrap();

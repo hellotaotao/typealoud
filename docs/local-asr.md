@@ -13,9 +13,9 @@ and the measurements. The upstream worker-reuse bug is written up in
 
 | Engine | Model id | Runtime | Platforms | Role |
 |---|---|---|---|---|
-| Qwen3-ASR 0.6B Q8_0 | `qwen3-asr-0.6b-q8_0` | upstream llama.cpp `b12651`, `llama-mtmd-cli` | macOS (Metal); Windows x64, Linux x64 and Linux ARM64 on CPU, optional Vulkan on Windows | Default, recommended |
+| Qwen3-ASR 0.6B Q8_0 | `qwen3-asr-0.6b-q8_0` | upstream llama.cpp `b12651`, `llama-mtmd-cli` | macOS (Metal); Windows and Linux on CPU, x64 and ARM64; optional Vulkan on Windows x64 | Default, recommended |
 | Qwen3-ASR 1.7B Q8_0 | `qwen3-asr-1.7b-q8_0` | same | same | Experimental since 1.15.0. About 2.52 GB to download, about 2.9 GB peak process memory measured on an M4 / 24 GB |
-| Nemotron 3.5 streaming 0.6B Q8_0 | `nemotron-3.5-asr-streaming-0.6b-q8_0` | NVIDIA `nemo-speech` 0.1.0 sidecar (`nemotron_asr.rs`) | macOS arm64 (Metal), Windows x64 (CPU); unavailable elsewhere | Text appears while speaking; noticeably less accurate |
+| Nemotron 3.5 streaming 0.6B Q8_0 | `nemotron-3.5-asr-streaming-0.6b-q8_0` | NVIDIA `nemo-speech` 0.1.0 sidecar (`nemotron_asr.rs`) | macOS arm64 (Metal), Windows (CPU; the x64 build under emulation on ARM); unavailable elsewhere | Text appears while speaking; noticeably less accurate |
 
 Local engineering effort goes into Qwen. In the maintainer's own use Nemotron's accuracy was not
 acceptable as a main engine, so it stays available but is not treated as the answer to Qwen's
@@ -129,8 +129,8 @@ have since been discarded. The figures in this section are what was kept from th
 - Both Qwen sizes keep their regional Hugging Face / ModelScope order, followed by Cloudflare
   R2 (`models.typealoud.app`) and then Vercel (`typealoud.app/download`). Nemotron weights have
   Hugging Face as their only upstream; llama.cpp and NeMo Speech runtimes have GitHub. They all
-  use the same R2 → Vercel fallback, except the ARM64 Linux llama.cpp archive, which is on R2
-  alone. Before changing a pinned asset, publish its byte-identical
+  use the same R2 → Vercel fallback, except the ARM64 Linux and Windows llama.cpp archives, which are
+  on R2 alone. Before changing a pinned asset, publish its byte-identical
   object under the same key to both mirrors and verify SHA-256 and Range on public readback.
   In `model_download`, R2 is `cloudflare_r2`; Vercel keeps the existing `typealoud` label. App
   installers and updates do not use this fallback.
@@ -164,7 +164,7 @@ such files, so on 1.29.0 the engine could not start there: each start raised a s
 boxes while Home still said "Ready" (seen in a clean VM, 2026-12). Installs on machines where
 another program had added the runtime were never affected.
 
-- **Bundled files.** `src-tauri/build.rs` finds the x64 redistributable folder of the newest Visual
+- **Bundled files.** `src-tauri/build.rs` finds the target's redistributable folder (x64 or arm64) of the newest Visual
   Studio through `vswhere` and stages the three files in `src-tauri/target/vc-runtime/`;
   `tauri.windows.conf.json` installs them as `vc-runtime/` beside the app, and `build-msix.mjs` puts
   them in the Store layout. A runtime must be at least as new as the toolset that linked the program.
@@ -358,10 +358,27 @@ repetition loop, which chunking confines to a single chunk.
 - Not yet verified: real multi-minute microphone dictation, seam punctuation, release-tail p50/p95,
   and whether the old 13-minute cliff is gone on real speech.
 
+## Windows on ARM
+
+The Store carries an x64 and an ARM64 package and gives each computer its own. The direct installers
+stay x64, which Windows 11 on ARM runs through emulation.
+
+- **Why a native build.** Measured 2026-12-31 in a 4-core Windows 11 ARM VM on an M4, 0.6B, one process
+  per clip, 4 alternating runs, median time after the model loaded: a 38 s clip took 18.6 s with
+  `win-cpu-x64` (it picked the AVX2 backend) and 6.8 s with `win-cpu-arm64`; an 8.7 s clip took 4.7 s
+  and 2.9 s. The text was identical.
+- **Moving from the x64 app.** The Store replaces the app in place and keeps its data, so the ARM64 app
+  finds the x64 engine in `bin/<LLAMA_BUILD>/`. Its own goes to `bin/<LLAMA_BUILD>-arm64/`, and
+  `runtime_upgrade.rs` treats the x64 one as the previous runtime: it keeps working until the ARM64
+  one is downloaded in the background, and is removed on a later launch. `ensure_vc_runtime` leaves
+  that folder alone, since the DLLs the ARM64 app carries are ARM64.
+- **Nemotron** has no ARM64 Windows build upstream. Its x64 archive carries every DLL it needs and runs
+  emulated, as it did under the x64 app.
+
 ## GPU on Windows
 
 GPU is a packaging choice, not a flag (`AppConfig.local_compute`: `auto` | `cpu` | `gpu`,
-Settings → Transcription, Qwen only). `b9960` defaults `-ngl` to `auto` and offloads every layer by
+Settings → Transcription, Qwen only). x64 only: the ARM64 app offers no GPU pack. `b9960` defaults `-ngl` to `auto` and offloads every layer by
 itself, so the backend is decided by the archive the process starts from. The required pack is
 upstream's `win-cpu-x64`; choosing GPU downloads `win-vulkan-x64` (32.9 MB) into
 `bin/<LLAMA_BUILD>-vulkan/` beside it. Vulkan covers NVIDIA, AMD and Intel in 32.9 MB, where CUDA

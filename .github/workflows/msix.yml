@@ -13,8 +13,20 @@ on:
 
 jobs:
   msix:
-    name: MSIX (Windows x64)
-    runs-on: windows-latest
+    name: MSIX (Windows ${{ matrix.arch }})
+    # Both packages go into one Store submission: the Store gives each computer
+    # the one built for its processor.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -27,7 +39,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -43,14 +55,14 @@ jobs:
           # statistics enabled (build.rs, usage.rs).
           TYPEALOUD_OFFICIAL_BUILD: "1"
           TYPEALOUD_POSTHOG_KEY: ${{ secrets.SAYTYPE_POSTHOG_KEY }}
-        run: npx tauri build --target x86_64-pc-windows-msvc --no-bundle
+        run: npx tauri build --target ${{ matrix.target }} --no-bundle
 
       - name: Pack the MSIX
         env:
           MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
           MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
           MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
-        run: node scripts/build-msix.mjs
+        run: node scripts/build-msix.mjs --arch ${{ matrix.arch }}
 
       # Registers the unpacked layout the way a developer machine would. It
       # proves Windows accepts the manifest (StartupTask and resources.pri
@@ -92,6 +104,6 @@ jobs:
       - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
-          name: msix
+          name: msix-${{ matrix.arch }}
           path: dist/*.msix
           if-no-files-found: error

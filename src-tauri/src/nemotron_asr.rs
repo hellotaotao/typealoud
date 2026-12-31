@@ -82,7 +82,9 @@ static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
   device: "metal",
 });
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+// Upstream has no ARM64 Windows build. The x64 one carries every DLL it needs and
+// runs there through Windows' emulation, as it did under the x64 app.
+#[cfg(target_os = "windows")]
 static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
   asset: Asset {
     rel_path: "runtime/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
@@ -103,7 +105,7 @@ static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
 
 #[cfg(not(any(
   all(target_os = "macos", target_arch = "aarch64"),
-  all(target_os = "windows", target_arch = "x86_64")
+  target_os = "windows"
 )))]
 static RUNTIME: Option<RuntimeSpec> = None;
 
