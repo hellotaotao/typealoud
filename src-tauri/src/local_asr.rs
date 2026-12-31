@@ -215,6 +215,21 @@ pub fn llama_zip_asset() -> &'static Asset {
   &LINUX_ZIP
 }
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+static LINUX_ZIP: Asset = Asset {
+  rel_path: "llama-linux-arm64.tar.gz",
+  urls: &[
+    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-ubuntu-arm64.tar.gz",
+  ],
+  bundled: None,
+  size: 18_813_487,
+  sha256: "b4a8d17e16a1b42f6a1395dc5cd6967ec0d98005eb3be85b7eb893b082306ed4",
+};
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub fn llama_zip_asset() -> &'static Asset {
+  &LINUX_ZIP
+}
+
 /// Optional GPU acceleration pack, downloaded only when the user asks for it.
 /// It is the *same* llama.cpp build as the required CPU pack — upstream ships
 /// one executable per platform and varies only the backend library beside it —
