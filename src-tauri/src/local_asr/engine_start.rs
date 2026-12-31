@@ -156,10 +156,10 @@ mod tests {
       fs::write(source.join(name), "ours").unwrap();
     }
     fs::write(engine.join("vcruntime140.dll"), "already here").unwrap();
-    assert_eq!(copy_missing_files(&source, &engine).unwrap(), 2);
+    assert_eq!(copy_missing_files(&source, &engine).unwrap(), VC_RUNTIME_FILES.len() - 1);
     assert_eq!(fs::read_to_string(engine.join("msvcp140.dll")).unwrap(), "ours");
     assert_eq!(fs::read_to_string(engine.join("vcruntime140.dll")).unwrap(), "already here");
-    assert_eq!(fs::read_dir(&engine).unwrap().count(), 3, "no partial file is left behind");
+    assert_eq!(fs::read_dir(&engine).unwrap().count(), VC_RUNTIME_FILES.len(), "no partial file is left behind");
     assert_eq!(copy_missing_files(&source, &engine).unwrap(), 0);
   }
 
