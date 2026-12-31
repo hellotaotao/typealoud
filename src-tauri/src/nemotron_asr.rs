@@ -39,7 +39,6 @@ static MODEL_ASSET: Asset = Asset {
     "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/1c8deaecc64b91f034d73e08dd8b64625eb3395d/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
     "https://typealoud.app/download/models/nemotron-3.5-asr-streaming-0.6b-q8_0/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
   ],
-  bundled: None,
   size: MODEL_SIZE,
   sha256: MODEL_SHA256,
 };
@@ -74,7 +73,6 @@ static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
       "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz",
       "https://typealoud.app/download/runtime/nemo-speech/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz",
     ],
-    bundled: None,
     size: 3_465_028,
     sha256: "f1dff4f9dd9c96214f8cb78b982812459132df8a4ad1a42409fd94de4a366244",
   },
@@ -92,7 +90,6 @@ static RUNTIME: Option<RuntimeSpec> = Some(RuntimeSpec {
       "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.1.0/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
       "https://typealoud.app/download/runtime/nemo-speech/v0.1.0/nemo-speech-0.1.0-windows-x86_64-cpu.zip",
     ],
-    bundled: None,
     size: 4_730_421,
     sha256: "5e4ea81046012edcd77fd8848de8eefb5a4ba38cc26f52eb544ab184695a75d6",
   },
@@ -1252,7 +1249,6 @@ mod tests {
     assert_eq!(spec.asset.sha256.len(), 64);
     assert!(spec.asset.size > 0);
     assert!(!spec.asset.urls.is_empty());
-    assert!(spec.asset.bundled.is_none(), "the runtime is downloaded, not shipped");
     assert!(spec.exe.starts_with("bin/"));
     assert!(matches!(spec.device, "metal" | "cpu"));
   }

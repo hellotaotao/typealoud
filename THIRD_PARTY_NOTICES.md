@@ -19,7 +19,8 @@ below keep their own licenses.
 | [tauri-plugin-dialog](https://github.com/tauri-apps/plugins-workspace) / [rfd](https://github.com/PolyMeilex/rfd) | 2.8.4 / 0.17.2 | MIT OR Apache-2.0 / MIT | Native open and save dialogs for the Files page |
 | [arboard](https://github.com/1Password/arboard) | 3.6.1 | MIT OR Apache-2.0 | Windows-only, explicit Unicode clipboard copy; default/image features disabled |
 | [clipboard-win](https://github.com/DoumanAsh/clipboard-win) / [error-code](https://github.com/DoumanAsh/error-code) | 5.4.1 / 3.4.0 | BSL-1.0 | Windows clipboard backend and error handling used by arboard |
-| Microsoft Visual C++ Runtime (Windows only) | 14.52 or later, from the build machine's Visual Studio | [Microsoft Visual Studio license terms, distributable code](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) | `vc-runtime/msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`; unmodified, used by the downloaded llama.cpp engine |
+| Microsoft Visual C++ Runtime (Windows only) | 14.52 or later, from the build machine's Visual Studio | [Microsoft Visual Studio license terms, distributable code](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) | `vc-runtime/msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`; unmodified, used by the llama.cpp engine |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b12651) CPU release archive for the app's platform (with Metal on macOS) | b12651 | MIT | Upstream's unmodified archive, embedded in the executable and unpacked into the app data folder with `vendor/llama.cpp/LICENSE`. The Windows archives also carry LLVM's `libomp.dll` (Apache-2.0 with LLVM exceptions) and its license |
 
 `src/views/vendor/vad/PROVENANCE.md` records how the VAD files were obtained and how to update them.
 
@@ -46,9 +47,8 @@ the user sets up the engine that needs it.
 
 ### Qwen3-ASR (default local engine)
 
-- **llama.cpp** `b12651` release archives from
-  [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b12651), under the MIT
-  License. On Windows, choosing GPU also downloads upstream's Vulkan archive.
+- On x64 Windows, choosing GPU downloads upstream's Vulkan archive of the same **llama.cpp** release
+  the app carries, under the MIT License.
 - **Qwen3-ASR 0.6B and 1.7B**, as the [0.6B GGUF conversion](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/tree/b98bf4381df3b400b929dcaff0dc83b6dafe221b)
   and [1.7B GGUF conversion](https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/tree/3b2c29585c2180452ccb14d3b6b58127f352400d). The original models,
   [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) and

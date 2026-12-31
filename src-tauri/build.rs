@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod engine_archive;
+
 fn git(args: &[&str]) -> Option<String> {
   let out = Command::new("git").args(args).output().ok()?;
   if !out.status.success() {
@@ -127,6 +129,8 @@ fn main() {
     .and_then(|s| s.trim().parse::<u64>().ok())
     .unwrap_or(0);
   println!("cargo:rustc-env=TYPEALOUD_BUILD_NUMBER={build_number}");
+
+  engine_archive::stage();
 
   // Before tauri_build, which fails when a bundled resource is missing.
   stage_vc_runtime();

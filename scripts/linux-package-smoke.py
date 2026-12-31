@@ -6,7 +6,7 @@ virtual microphone and expects the words both in History and in the focused
 window. Runs as root in the throwaway container of
 .github/workflows/linux-package-smoke.yml; it writes app data under $HOME.
 
-  linux-package-smoke.py assets <dir>                          download the engine and model
+  linux-package-smoke.py assets <dir>                          download the model
   linux-package-smoke.py run <assets> <clip.wav> <out> <cmd>…  start <cmd> and dictate
 """
 import hashlib
@@ -17,31 +17,28 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import time
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODEL_ID = "qwen3-asr-0.6b-q8_0"
-RUNTIMES = {"x86_64": "llama-linux-x64.tar.gz", "aarch64": "llama-linux-arm64.tar.gz"}
 MODELS = ["models/Qwen3-ASR-0.6B-Q8_0.gguf", "models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"]
 # The end of the clip: a dictation cut short or a dropped chunk fails here too.
 EXPECTED = "ask what you can do for your country"
 
 
-def pinned_assets():
+def pinned_models():
     """The files the app itself downloads, read from its source so the pins cannot drift."""
     source = (ROOT / "src-tauri/src/local_asr.rs").read_text()
-    build = re.search(r'LLAMA_BUILD: &str = "([^"]+)"', source).group(1)
     assets = {}
-    for name in [RUNTIMES[os.uname().machine], *MODELS]:
+    for name in MODELS:
         entry = re.search(
             r'rel_path: "%s",\s*urls: &\[\s*"([^"]+)".*?sha256: "([0-9a-f]{64})"' % re.escape(name),
             source, re.S)
         if not entry:
             sys.exit(f"{name} has no entry in local_asr.rs")
         assets[name] = entry.groups()
-    return build, assets
+    return assets
 
 
 def sha256(path):
@@ -50,7 +47,7 @@ def sha256(path):
 
 
 def fetch_assets(folder):
-    for name, (url, digest) in pinned_assets()[1].items():
+    for name, (url, digest) in pinned_models().items():
         path = folder / name
         if path.exists() and sha256(path) == digest:
             print(f"cached {name}")
@@ -65,25 +62,13 @@ def fetch_assets(folder):
 
 
 def lay_out(assets, data):
-    """What the app's own downloader leaves behind, plus a finished setup."""
-    build, pins = pinned_assets()
+    """The model, as the app's own downloader leaves it, plus a finished setup.
+
+    The engine is left out: the app has to unpack the one it carries."""
     base = data / "local-asr"
     (base / "models").mkdir(parents=True)
     for name in MODELS:
         (base / name).symlink_to((assets / name).resolve())
-    bin_dir = base / "bin" / build
-    bin_dir.mkdir(parents=True)
-    runtime = RUNTIMES[os.uname().machine]
-    with tarfile.open(assets / runtime) as archive:
-        for member in archive:
-            out = bin_dir / pathlib.PurePath(member.name).name
-            if member.issym():
-                out.symlink_to(pathlib.PurePath(member.linkname).name)
-            elif member.isfile():
-                with open(out, "wb") as file:
-                    shutil.copyfileobj(archive.extractfile(member), file)
-                out.chmod(0o755)
-    (bin_dir / ".typealoud-runtime-sha256").write_text(pins[runtime][1])
     (data / "config.json").write_text(json.dumps({
         "shortcut": "Ctrl+Shift",
         "provider": "local",

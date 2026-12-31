@@ -34,13 +34,13 @@ jobs:
           $dir = Join-Path $env:LOCALAPPDATA 'com.tao.typealoud\local-asr'
           "path=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Cache Qwen 0.6B + llama.cpp runtime
+      - name: Cache Qwen 0.6B
         uses: actions/cache@v4
         with:
-          path: ${{ steps.asr_dir.outputs.path }}
-          key: win-local-asr-b12651-05c9e10c-3b5e371a
+          path: ${{ steps.asr_dir.outputs.path }}\models
+          key: win-qwen-0.6b-05c9e10c-3b5e371a
 
-      - name: Ensure Qwen 0.6B and llama.cpp runtime assets
+      - name: Ensure the Qwen 0.6B files (the build embeds the engine)
         shell: pwsh
         env:
           ASR_BASE: ${{ steps.asr_dir.outputs.path }}
@@ -48,8 +48,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $base = $env:ASR_BASE
           $modelsDir = Join-Path $base 'models'
-          $binDir = Join-Path $base 'bin\b12651'
-          New-Item -ItemType Directory -Force -Path $modelsDir, $binDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $modelsDir | Out-Null
 
           function Ensure-File($url, $dest, $expectedSha) {
             if (Test-Path $dest) {
@@ -78,25 +77,6 @@ jobs:
             'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/b98bf4381df3b400b929dcaff0dc83b6dafe221b/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf' `
             (Join-Path $modelsDir 'mmproj-Qwen3-ASR-0.6B-Q8_0.gguf') `
             '3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d'
-
-          $runtimeSha = 'b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d'
-          $stampFile = Join-Path $binDir '.typealoud-runtime-sha256'
-          $cliFile = Join-Path $binDir 'llama-mtmd-cli.exe'
-          if (-not (Test-Path $cliFile) -or -not (Test-Path $stampFile) -or ((Get-Content $stampFile -Raw).Trim() -ne $runtimeSha)) {
-            $zipPath = Join-Path $base 'llama-win-x64.zip'
-            Ensure-File `
-              'https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-win-cpu-x64.zip' `
-              $zipPath `
-              $runtimeSha
-            $unpackDir = Join-Path $base 'unpack-tmp'
-            if (Test-Path $unpackDir) { Remove-Item -Recurse -Force $unpackDir }
-            Expand-Archive -Path $zipPath -DestinationPath $unpackDir -Force
-            Get-ChildItem -Path $unpackDir -Recurse -File | ForEach-Object {
-              Copy-Item -Force $_.FullName (Join-Path $binDir $_.Name)
-            }
-            Remove-Item -Recurse -Force $unpackDir, $zipPath
-            [IO.File]::WriteAllText($stampFile, $runtimeSha)
-          }
 
       - name: Run Windows local ASR subprocess smoke
         run: cargo test --manifest-path src-tauri/Cargo.toml real_subprocess_smoke -- --ignored --nocapture

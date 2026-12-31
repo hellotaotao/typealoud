@@ -1,5 +1,6 @@
 //! Install replacement runtimes without taking an existing offline engine down.
 use super::*;
+use std::sync::LazyLock;
 
 pub(super) const WINDOWS_ARM64: bool = cfg!(all(target_os = "windows", target_arch = "aarch64"));
 
@@ -16,13 +17,13 @@ pub(super) fn previous_dir(base: &Path, runtime: Runtime) -> PathBuf {
 fn previous_hash(runtime: Runtime) -> Option<&'static str> {
   // SHA-256 pins shipped in v1.22.0 (for ARM64 Windows, the x64 pin shipped until
   // v1.30.1). Do not adopt arbitrary old extractions.
-  match runtime_asset(runtime)?.rel_path {
-    "llama-macos-arm64.tar.gz" => Some("7a8c6b6ae3395e15b5cc330ed2938cc0aa4510905db1189658fd022035734b48"),
-    "llama-macos-x64.tar.gz" => Some("d42000ae003fd61d7db50997af0e80f421524e30b534856c66573d064a478c1d"),
-    "llama-win-x64.zip" => Some("795333e29cedf9f9ef9ae91324bfa423e338d39d75cc63a8dd76d1686c32ced6"),
-    "llama-win-arm64.zip" => Some("b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d"),
-    "llama-linux-x64.tar.gz" => Some("542732e344420ff904c1d72acfeef6341f509232c5d131809421943235a818a2"),
-    "llama-win-vulkan-x64.zip" => Some("712ccd52eb6d2a77cf79e44d1645f6860990ea9295ca06e2d9609ee741b62616"),
+  match (runtime, std::env::consts::OS, std::env::consts::ARCH) {
+    (Runtime::Cpu, "macos", "aarch64") => Some("7a8c6b6ae3395e15b5cc330ed2938cc0aa4510905db1189658fd022035734b48"),
+    (Runtime::Cpu, "macos", "x86_64") => Some("d42000ae003fd61d7db50997af0e80f421524e30b534856c66573d064a478c1d"),
+    (Runtime::Cpu, "windows", "x86_64") => Some("795333e29cedf9f9ef9ae91324bfa423e338d39d75cc63a8dd76d1686c32ced6"),
+    (Runtime::Cpu, "windows", "aarch64") => Some("b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d"),
+    (Runtime::Cpu, "linux", "x86_64") => Some("542732e344420ff904c1d72acfeef6341f509232c5d131809421943235a818a2"),
+    (Runtime::Gpu, "windows", "x86_64") => Some("712ccd52eb6d2a77cf79e44d1645f6860990ea9295ca06e2d9609ee741b62616"),
     _ => None,
   }
 }
@@ -44,8 +45,8 @@ pub(super) fn remove_previous(base: &Path, runtime: Runtime) -> Result<()> {
   remove_legacy_dir(&previous_dir(base, runtime))
 }
 
-// Manual downloads and maintenance share one writer per pack, not the inference
-// permit. A network outage must never hold a dictation behind a download.
+// The GPU pack is the only runtime that is downloaded. Manual downloads and
+// maintenance share one writer, not the inference permit. A network outage must never hold a dictation behind a download.
 #[derive(Default)]
 struct InstallGate {
   writer: tokio::sync::Mutex<()>,
@@ -78,29 +79,23 @@ impl InstallGate {
   }
 }
 
-fn install_gate(runtime: Runtime) -> &'static InstallGate {
-  static CPU: OnceLock<InstallGate> = OnceLock::new();
-  static GPU: OnceLock<InstallGate> = OnceLock::new();
-  match runtime { Runtime::Cpu => &CPU, Runtime::Gpu => &GPU }.get_or_init(InstallGate::default)
-}
+static GPU_GATE: LazyLock<InstallGate> = LazyLock::new(InstallGate::default);
 
 pub(super) async fn gpu_install_guard() -> tokio::sync::MutexGuard<'static, ()> {
-  install_gate(Runtime::Gpu).manual().await
+  GPU_GATE.manual().await
 }
 
 // Called with the lock held. Always hash a cached archive too: a matching
 // length alone cannot justify stamping the extracted files as verified.
 async fn install_locked(
-  base: &Path, runtime: Runtime, client: &reqwest::Client, cancel: &CancellationToken,
-  report: &(dyn Fn(u64) + Sync), done: u64, trace: &DownloadTrace,
+  base: &Path, client: &reqwest::Client, cancel: &CancellationToken,
+  report: &(dyn Fn(u64) + Sync), trace: &DownloadTrace,
 ) -> Result<(), DownloadError> {
-  // Downloading again is how the user repairs an engine that cannot start.
-  let repair = runtime == Runtime::Cpu && engine_start::is_broken(base);
-  if runtime_is_installed(base, runtime) && !repair {
-    trace.progress(done + runtime_asset(runtime).map_or(0, |asset| asset.size));
+  let asset = gpu_zip_asset().ok_or_else(unsupported_runtime)?;
+  if runtime_is_installed(base, Runtime::Gpu) {
+    trace.progress(asset.size);
     return Ok(());
   }
-  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
   let prepare = |context: &str, e: std::io::Error| {
     DownloadError::from(Failure::io(Stage::Prepare, context, &e).asset(AssetKind::Runtime))
   };
@@ -118,13 +113,16 @@ async fn install_locked(
       fs::remove_file(&archive).map_err(|e| prepare("could not remove an old runtime archive", e))?;
     }
   }
-  download_asset(report, client, base, asset, AssetKind::Runtime, cancel, done, trace).await?;
+  download_asset(report, client, base, asset, AssetKind::Runtime, cancel, 0, trace).await?;
   let dir = base.to_owned();
   tokio::task::spawn_blocking(move || -> Result<(), Failure> {
     // A previous failed extraction must not supply a missing binary or dylib.
-    remove_legacy_dir(&runtime_bin_dir(&dir, runtime))
+    remove_legacy_dir(&runtime_bin_dir(&dir, Runtime::Gpu))
       .map_err(|e| Failure::anyhow(Stage::Extract, &e).asset(AssetKind::Runtime))?;
-    extract_runtime_archive(&dir, runtime)
+    let file = fs::File::open(dir.join(asset.rel_path)).map_err(|e| {
+      Failure::io(Stage::Extract, "could not open the runtime archive", &e).asset(AssetKind::Runtime)
+    })?;
+    extract_runtime_archive(&dir, Runtime::Gpu, file)
   })
   .await
   .map_err(|e| Failure::new(Stage::Extract, ErrorKind::Internal, e.to_string()).asset(AssetKind::Runtime))??;
@@ -132,61 +130,58 @@ async fn install_locked(
   Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn install(
-  base: &Path, runtime: Runtime, client: &reqwest::Client, cancel: &CancellationToken,
-  report: &(dyn Fn(u64) + Sync), done: u64, trace: &DownloadTrace,
+pub(super) async fn install_gpu(
+  base: &Path, client: &reqwest::Client, cancel: &CancellationToken,
+  report: &(dyn Fn(u64) + Sync), trace: &DownloadTrace,
 ) -> Result<(), DownloadError> {
   let _guard = tokio::select! {
-    guard = install_gate(runtime).manual() => guard,
+    guard = GPU_GATE.manual() => guard,
     _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
   };
-  install_locked(base, runtime, client, cancel, report, done, trace).await
+  install_locked(base, client, cancel, report, trace).await
 }
 
-fn pending(base: &Path, runtime: Runtime) -> bool {
-  !runtime_is_installed(base, runtime) && previous_cli(base, runtime).is_some()
+fn gpu_pending(base: &Path) -> bool {
+  !runtime_is_installed(base, Runtime::Gpu) && previous_cli(base, Runtime::Gpu).is_some()
 }
 
-async fn upgrade_if_installed(base: &Path, runtime: Runtime, client: &reqwest::Client) -> Result<(), String> {
-  if !pending(base, runtime) { return Ok(()); }
-  let (_guard, cancel) = install_gate(runtime).background().ok_or("runtime install busy")?;
+async fn upgrade_gpu_if_installed(base: &Path, client: &reqwest::Client) -> Result<(), String> {
+  if !gpu_pending(base) { return Ok(()); }
+  let (_guard, cancel) = GPU_GATE.background().ok_or("runtime install busy")?;
   // A manual install or removal may have won between the check and try_lock.
-  if !pending(base, runtime) { return Ok(()); }
+  if !gpu_pending(base) { return Ok(()); }
   let trace = DownloadTrace::default();
-  install_locked(base, runtime, client, &cancel, &|_| {}, 0, &trace).await.map_err(|error| error.to_string())
+  install_locked(base, client, &cancel, &|_| {}, &trace).await.map_err(|error| error.to_string())
 }
 
+/// After an app update: the CPU engine comes with the app, the GPU pack is
+/// downloaded again.
 pub(crate) fn start() {
-  tauri::async_runtime::spawn(async {
-    let Ok(base) = local_asr_dir() else { return };
+  let Ok(base) = local_asr_dir() else { return };
+  let cpu_base = base.clone();
+  std::thread::spawn(move || bundled_engine::upgrade(&cpu_base));
+  tauri::async_runtime::spawn(async move {
     let Ok(client) = crate::http::client_builder()
       .connect_timeout(Duration::from_secs(15))
       .build() else { return };
-    loop {
-      let mut retry = false;
-      for runtime in [Runtime::Cpu, Runtime::Gpu] {
-        if let Err(error) = upgrade_if_installed(&base, runtime, &client).await {
-          log::warn!("local-asr: {} runtime upgrade deferred: {error}", runtime.label());
-          retry = true;
-        }
-      }
-      if !retry { return; }
+    while let Err(error) = upgrade_gpu_if_installed(&base, &client).await {
+      log::warn!("local-asr: gpu runtime upgrade deferred: {error}");
       tokio::time::sleep(Duration::from_secs(3600)).await;
     }
   });
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use super::*;
 
-  fn stage_previous(base: &Path, runtime: Runtime) -> PathBuf {
+  pub(in crate::local_asr) fn stage_previous(base: &Path, runtime: Runtime) -> PathBuf {
     let cli = previous_dir(base, runtime).join(CLI_NAME);
     crate::local_asr::tests::stage_test_cli(&cli, previous_hash(runtime).unwrap());
     cli
   }
 
+  #[cfg(all(windows, target_arch = "x86_64"))]
   fn offline_client() -> reqwest::Client {
     crate::http::client_builder()
       .proxy(reqwest::Proxy::all("http://127.0.0.1:0").unwrap())
@@ -206,7 +201,7 @@ mod tests {
       _ = std::future::ready(()) => {}
     }
     assert!(background_network.is_cancelled(), "wake a slow network immediately");
-    assert!(!other_network.is_cancelled(), "independent CPU/Vulkan pack");
+    assert!(!other_network.is_cancelled(), "independent gate");
     drop(writing);
     assert!(gate.background().is_none(), "do not start maintenance ahead of a waiting user");
     let first = manual.await;
@@ -221,10 +216,10 @@ mod tests {
     assert!(gate.background().is_some(), "a cancelled waiter cannot starve retries");
   }
 
+  #[cfg(all(windows, target_arch = "x86_64"))]
   static TEST_PACKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-  // No ARM64 Linux version shipped the previous runtime, so none can be staged there.
-  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+  #[cfg(all(windows, target_arch = "x86_64"))]
   #[tokio::test]
   async fn a_real_background_transfer_yields_to_a_manual_install() {
     use std::sync::Arc;
@@ -239,39 +234,36 @@ mod tests {
     let _packs = TEST_PACKS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
-    let previous = stage_previous(base, Runtime::Cpu);
+    let previous = stage_previous(base, Runtime::Gpu);
     let stalled = Arc::new(StalledDns(tokio::sync::Notify::new()));
     let slow = crate::http::client_builder().no_proxy().dns_resolver(stalled.clone()).build().unwrap();
     let fast = offline_client();
     let cancel = CancellationToken::new();
     let foreground = async {
       stalled.0.notified().await;
-      install(base, Runtime::Cpu, &fast, &cancel, &|_| {}, 0, &DownloadTrace::default()).await
+      install_gpu(base, &fast, &cancel, &|_| {}, &DownloadTrace::default()).await
     };
 
     let (background, manual) = tokio::time::timeout(Duration::from_secs(3), async {
-      tokio::join!(upgrade_if_installed(base, Runtime::Cpu, &slow), foreground)
+      tokio::join!(upgrade_gpu_if_installed(base, &slow), foreground)
     }).await.expect("manual request must not wait for stalled DNS or a network timeout");
     assert_eq!(background.unwrap_err(), "DOWNLOAD_CANCELLED");
     assert!(!matches!(manual.unwrap_err(), DownloadError::Cancelled), "only the background download was cancelled");
-    assert_eq!(usable_cli(base, Runtime::Cpu), Some(previous));
+    assert_eq!(usable_cli(base, Runtime::Gpu), Some(previous));
   }
 
-  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+  #[cfg(all(windows, target_arch = "x86_64"))]
   #[tokio::test]
-  async fn offline_upgrade_preserves_old_cli_and_skips_uninstalled_packs() {
+  async fn offline_upgrade_preserves_the_old_pack_and_skips_an_uninstalled_one() {
     let _packs = TEST_PACKS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
     let client = offline_client();
-    for runtime in [Runtime::Cpu, Runtime::Gpu] {
-      upgrade_if_installed(base, runtime, &client).await.unwrap();
-      if runtime_asset(runtime).is_none() { continue; }
-      let previous = stage_previous(base, runtime);
-      assert!(upgrade_if_installed(base, runtime, &client).await.is_err());
-      assert_eq!(usable_cli(base, runtime).as_ref(), Some(&previous));
-      assert!(!runtime_is_installed(base, runtime));
-    }
+    upgrade_gpu_if_installed(base, &client).await.unwrap();
+    let previous = stage_previous(base, Runtime::Gpu);
+    assert!(upgrade_gpu_if_installed(base, &client).await.is_err());
+    assert_eq!(usable_cli(base, Runtime::Gpu).as_ref(), Some(&previous));
+    assert!(!runtime_is_installed(base, Runtime::Gpu));
     assert!(!base.join("models").exists());
   }
 
@@ -292,27 +284,28 @@ mod tests {
 
   // A cached official archive runs the actual hash, extraction, selection and
   // next-launch cleanup without network access or touching the user's data.
+  #[cfg(all(windows, target_arch = "x86_64"))]
   #[tokio::test]
   #[ignore]
   async fn verified_cached_archive_survives_concurrent_manual_and_automatic_upgrade() {
     let _packs = TEST_PACKS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().join("local-asr");
-    let previous = stage_previous(&base, Runtime::Cpu);
-    let asset = llama_zip_asset();
+    let previous = stage_previous(&base, Runtime::Gpu);
+    let asset = gpu_zip_asset().unwrap();
     fs::copy(std::env::var("TYPEALOUD_TEST_RUNTIME_ARCHIVE").unwrap(), base.join(asset.rel_path)).unwrap();
     let client = offline_client();
     let cancel = CancellationToken::new();
     let trace = DownloadTrace::default();
     let (automatic, manual) = tokio::join!(
-      upgrade_if_installed(&base, Runtime::Cpu, &client),
-      install(&base, Runtime::Cpu, &client, &cancel, &|_| {}, 0, &trace),
+      upgrade_gpu_if_installed(&base, &client),
+      install_gpu(&base, &client, &cancel, &|_| {}, &trace),
     );
     // If the manual request won or cancelled a pending HTTP request,
     // maintenance defers to it; neither interrupts verified extraction.
     assert!(automatic.is_ok() || matches!(automatic.as_ref().map_err(String::as_str), Err("runtime install busy" | "DOWNLOAD_CANCELLED")));
     manual.unwrap();
-    assert_eq!(usable_cli(&base, Runtime::Cpu), Some(runtime_cli_path(&base, Runtime::Cpu)));
+    assert_eq!(usable_cli(&base, Runtime::Gpu), Some(runtime_cli_path(&base, Runtime::Gpu)));
     assert!(previous.exists(), "in-flight workers retain their old files");
     assert!(!base.join("models").exists());
     cleanup_legacy_assets_at(temp.path()).unwrap();

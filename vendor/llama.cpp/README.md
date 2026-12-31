@@ -1,6 +1,6 @@
 # The llama.cpp reset patch — kept as a record, no longer built
 
-TypeAloud downloads the official llama.cpp `b12651` archives. Neither this
+TypeAloud ships the official llama.cpp `b12651` archives unmodified. Neither this
 patch nor a private engine is built or included in the installer.
 [Upstream PR #31165](https://github.com/ggml-org/llama.cpp/pull/31165)
 fixed the batch lifetime described below; the fix is in the pinned build.

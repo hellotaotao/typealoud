@@ -212,6 +212,8 @@ JSON files through Vercel. (Vercel Blob held these files until December 2026.) T
 - `runtime/…`: the llama.cpp and nemo-speech archives, uploaded by hand when a pinned runtime version
   changes (`npx wrangler r2 object put typealoud-models/runtime/llama.cpp/<build>/<file> --file <file>
   --content-type application/octet-stream --cache-control "public, max-age=86400" --remote`, then add the URL beside the GitHub one in `local_asr.rs` / `nemotron_asr.rs`).
+  The llama.cpp CPU archives are here for app versions up to 1.30.1 and as the build's second source
+  (`src-tauri/engine_archive.rs`); newer apps carry the engine.
 - `models/qwen3-asr-0.6b-q8_0/…`: byte-identical copies of the default model's two files (plus
   `LICENSE` and `NOTICE`), the last source `local_asr.rs` tries after Hugging Face and ModelScope have
   both failed, in every time zone. Written by the **Mirror model** workflow
@@ -294,7 +296,7 @@ direct install on the same machine don't share settings, History or downloaded m
 **Submission notes.** `runFullTrust` is a restricted capability and Partner Center asks why it is
 needed: the global hold-to-record hotkey and typing into the focused app. Keep it to two or three
 sentences. The listing needs a privacy policy URL (https://typealoud.app/privacy, which renders this repository's `PRIVACY.md` and is synced from it daily) and should say that
-the first run downloads the speech model and its inference runtime.
+the first run downloads the speech model.
 
 **Testing a package locally** (Windows, Developer Mode on): `node scripts/build-msix.mjs
 --layout-only`, then `Add-AppxPackage -Register src-tauri\target\msix\layout\AppxManifest.xml`.
@@ -309,7 +311,7 @@ the first run downloads the speech model and its inference runtime.
   `scripts/build-msix.mjs` copies them (also as the light-theme variant) and runs `makepri` to
   write `resources.pri`, failing if the index lacks them. Without it Windows draws the icon on a
   coloured plate.
-- *Visual C++ runtime*: the package carries the three files the downloaded engine needs in `vc-runtime/`,
+- *Visual C++ runtime*: the package carries the three files the engine needs in `vc-runtime/`,
   and the app copies them beside the engine (`docs/local-asr.md`). The manifest declares no VCLibs
   dependency; the engine is extracted outside the package, and whether VCLibs would reach it there is
   untested.
@@ -501,7 +503,8 @@ GitHub Releases 托管安装包,也是自动更新的主要来源,在中国大�
 - `runtime/…`:llama.cpp 和 nemo-speech 的运行时包。锁定的运行时版本变了才需要手动重传
   (`npx wrangler r2 object put typealoud-models/runtime/llama.cpp/<版本>/<文件> --file <文件>
   --content-type application/octet-stream --cache-control "public, max-age=86400" --remote`,再到 `local_asr.rs` /
-  `nemotron_asr.rs` 里把新地址加在 GitHub 地址旁边)。
+  `nemotron_asr.rs` 里把新地址加在 GitHub 地址旁边)。其中 llama.cpp 的 CPU 包只供 1.30.1 及以前的版本下载,
+  以及构建时 GitHub 连不上时备用(`src-tauri/engine_archive.rs`);之后的版本自带引擎。
 - `latest.json` 和 `releases/<tag>/…`:由 `release.yml` 的 `mirror` 任务(`scripts/mirror-release.mjs`)在 GitHub
   release 发布之后写入。它复制 macOS 和 Windows 的更新包以及 DMG,逐个下载回来核对 sha256,写一份 macOS 和
   Windows 地址指向镜像的 `latest.json`(Linux 条目保留 GitHub 地址),再删掉上一个版本的文件,所以存储里始终只有
@@ -545,7 +548,7 @@ GitHub 匿名 API 限额(每小时 60 次)按访客 IP 计算,下载按钮碰不
 商店版和直接下载版不共享设置、History 和已下载的模型。
 
 **提交时注意。** `runFullTrust` 是受限能力,Partner Center 会问用途:全局按住录音的热键,以及向当前应用输入文字。
-写两三句即可。商店页面需要隐私政策链接(https://typealoud.app/privacy，显示的就是本仓库的 `PRIVACY.md`，每天自动同步),并写明首次使用会下载语音模型和推理运行时。
+写两三句即可。商店页面需要隐私政策链接(https://typealoud.app/privacy，显示的就是本仓库的 `PRIVACY.md`，每天自动同步),并写明首次使用会下载语音模型。
 
 **本地测试**(Windows,打开开发者模式):`node scripts/build-msix.mjs --layout-only`,然后
 `Add-AppxPackage -Register src-tauri\target\msix\layout\AppxManifest.xml`。

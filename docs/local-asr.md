@@ -103,9 +103,19 @@ have since been discarded. The figures in this section are what was kept from th
 
 ## Assets and runtime
 
-- Nothing ships in the installer. Assets download on demand into `<app-data>/local-asr/`. For 0.6B
-  that is `Qwen3-ASR-0.6B-Q8_0.gguf` (804,749,536 B) plus `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf`
-  (214,392,544 B), about 972 MB, plus the llama.cpp archive. The official repo has no Q4 variant.
+- The llama.cpp CPU engine ships inside every app, installer and Store package alike (since the
+  version after 1.30.1). `src-tauri/engine_archive.rs` pins the release and one SHA-256 per platform;
+  the build fetches the target's archive once into `src-tauri/target/llama-engine/` (GitHub, then R2),
+  checks it, and `local_asr/bundled_engine.rs` embeds it. A macOS universal build holds both slices'
+  archives. It costs 12 to 25 MB per architecture and removes the step that failed most for
+  mainland China: on 2026-12-30 a Windows machine there got the model from ModelScope, then spent most
+  of 25 minutes on a 25 MB engine that GitHub, R2 and Vercel each failed to deliver at first.
+- The engine is unpacked once a Qwen model, either size, is on disk. That is automatic at most once per
+  run, so antivirus removing the program doesn't turn into a loop; Download and Repair in Settings
+  always unpack it again. Download sizes and progress count only the model.
+- Models download on demand into `<app-data>/local-asr/`. For 0.6B that is
+  `Qwen3-ASR-0.6B-Q8_0.gguf` (804,749,536 B) plus `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf` (214,392,544 B),
+  about 972 MB. The official repo has no Q4 variant.
 - Keep 1.7B at Q8_0. Measured 2026-11-20 on an M4 with the app's one-shot arguments: 200 real
   dictation clips (200 different sessions, 46 min, 10,289 characters), the 1.7B language model
   quantized from the official bf16 file with llama-quantize, the Q8_0 mmproj in every run. Character
@@ -128,9 +138,9 @@ have since been discarded. The figures in this section are what was kept from th
   with TypeAloud's identifier. Runtime and updater requests are unchanged.
 - Both Qwen sizes keep their regional Hugging Face / ModelScope order, followed by Cloudflare
   R2 (`models.typealoud.app`) and then Vercel (`typealoud.app/download`). Nemotron weights have
-  Hugging Face as their only upstream; llama.cpp and NeMo Speech runtimes have GitHub. They all
-  use the same R2 → Vercel fallback, except the ARM64 Linux and Windows llama.cpp archives, which are
-  on R2 alone. Before changing a pinned asset, publish its byte-identical
+  Hugging Face as their only upstream; the Vulkan pack and NeMo Speech runtimes have GitHub. They all
+  use the same R2 → Vercel fallback. The llama.cpp CPU archives stay on R2 as the build's second source
+  and for versions up to 1.30.1, which download them. Before changing a pinned asset, publish its byte-identical
   object under the same key to both mirrors and verify SHA-256 and Range on public readback.
   In `model_download`, R2 is `cloudflare_r2`; Vercel keeps the existing `typealoud` label. App
   installers and updates do not use this fallback.
@@ -139,13 +149,13 @@ have since been discarded. The figures in this section are what was kept from th
   punctuation on one real clip. Both sizes also matched their previous conversion on six inputs
   in a resident worker. This checks compatibility, not a general accuracy improvement.
 - Downloads resume with HTTP Range, keep the `.part` file on cancel, and are sha256-checked. The app
-  fetches the archive itself, so there is no quarantine attribute and Gatekeeper never prompts.
+  writes the engine's files itself, so there is no quarantine attribute and Gatekeeper never prompts.
 - The extracted runtime is stamped with its archive's sha256
   (`bin/<LLAMA_BUILD>/.typealoud-runtime-sha256`) and re-extracted on mismatch. A CLI being present
   says nothing about which archive produced it. On upgrade from b9960 the previously verified
-  pack remains usable offline. Startup fetches only replacements for installed packs (CPU and,
-  on Windows, Vulkan), retrying after an hour if offline. No model is downloaded by migration.
-  Once the new archive has passed SHA-256 verification and extraction, new workers use it.
+  pack remains usable. Startup unpacks the app's own CPU engine in the background and, on Windows,
+  downloads a replacement for an installed Vulkan pack, retrying after an hour if offline. No model is
+  downloaded by migration. Once the new engine is unpacked, new workers use it.
   A worker serving an existing recording is left alone; only a subsequent launch removes the
   corresponding old directory, avoiding in-use executable and library races.
 - Assets are separated by canonical model id, and model identity is part of worker reuse, so
@@ -182,7 +192,7 @@ another program had added the runtime were never affected.
   library and no model). If that fails, the model status is `broken`, `engineBlocker` is
   `local-engine-broken`, and the dictation ends in `RETRY_LOCAL_ENGINE` with its recording kept. No
   answer in 10 s is not a verdict. Pressing the shortcut checks again, and Settings offers Repair,
-  which extracts the runtime again.
+  which unpacks the app's engine again.
 
 ## Invocation rules
 
@@ -371,7 +381,7 @@ stay x64, which Windows 11 on ARM runs through emulation.
 - **Moving from the x64 app.** The Store replaces the app in place and keeps its data, so the ARM64 app
   finds the x64 engine in `bin/<LLAMA_BUILD>/`. Its own goes to `bin/<LLAMA_BUILD>-arm64/`, and
   `runtime_upgrade.rs` treats the x64 one as the previous runtime: it keeps working until the ARM64
-  one is downloaded in the background, and is removed on a later launch. `ensure_vc_runtime` leaves
+  one is unpacked in the background, and is removed on a later launch. `ensure_vc_runtime` leaves
   that folder alone, since the DLLs the ARM64 app carries are ARM64.
 - **Nemotron** has no ARM64 Windows build upstream. Its x64 archive carries every DLL it needs and runs
   emulated, as it did under the x64 app.
@@ -381,8 +391,8 @@ stay x64, which Windows 11 on ARM runs through emulation.
 GPU is a packaging choice, not a flag (`AppConfig.local_compute`: `auto` | `cpu` | `gpu`,
 Settings → Transcription, Qwen only). x64 only: the ARM64 app offers no GPU pack. `b9960` defaults `-ngl` to `auto` and offloads every layer by
 itself, so the backend is decided by the archive the process starts from. The required pack is
-upstream's `win-cpu-x64`; choosing GPU downloads `win-vulkan-x64` (32.9 MB) into
-`bin/<LLAMA_BUILD>-vulkan/` beside it. Vulkan covers NVIDIA, AMD and Intel in 32.9 MB, where CUDA
+upstream's `win-cpu-x64`; choosing GPU downloads `win-vulkan-x64` (38.9 MB) into
+`bin/<LLAMA_BUILD>-vulkan/` beside it. Vulkan covers NVIDIA, AMD and Intel in 38.9 MB, where CUDA
 13.3 plus cudart is 553 MB for NVIDIA alone. macOS has no GPU row because upstream's macOS packs
 already use Metal. Linux would need its own verified pack.
 

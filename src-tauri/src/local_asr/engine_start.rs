@@ -195,7 +195,7 @@ mod tests {
     let temp = tempfile::tempdir().unwrap();
     let cli = runtime_cli_path(temp.path(), Runtime::Cpu);
     let install = |script: &str| {
-      crate::local_asr::tests::stage_test_cli(&cli, llama_zip_asset().sha256);
+      crate::local_asr::tests::stage_test_cli(&cli, bundled_engine::SHA256);
       fs::write(&cli, script).unwrap();
       fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
     };

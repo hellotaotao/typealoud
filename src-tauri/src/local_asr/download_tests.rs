@@ -145,7 +145,6 @@ fn asset_for(urls: Vec<String>, body: &[u8]) -> Asset {
   Asset {
     rel_path: "models/download-test.gguf",
     urls: Box::leak(urls.into_boxed_slice()),
-    bundled: None,
     size: body.len() as u64,
     sha256: Box::leak(format!("{:x}", sha2::Sha256::digest(body)).into_boxed_str()),
   }

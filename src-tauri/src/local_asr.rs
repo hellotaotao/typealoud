@@ -33,12 +33,10 @@ pub fn normalize_local_model_id(model: &str) -> &'static str {
     _ => QWEN_MODEL_ID,
   }
 }
-/// Pinned llama.cpp release. Must stay ≥ b9173 (Qwen3-ASR repetition fix,
-/// ggml-org/llama.cpp#22357). Upgrading requires re-verifying CLI flags,
-/// stdout format, all sha256s, and a real-dictation regression.
-// Use upstream's official runtime on every platform. Worker reuse is bounded
-// by one recording session and guarded by contamination detection below.
-pub const LLAMA_BUILD: &str = "b12651";
+/// Pinned in engine_archive.rs, which embeds this release's CPU engine. Upstream's
+/// official runtime on every platform: worker reuse is bounded by one recording
+/// session and guarded by contamination detection below.
+pub const LLAMA_BUILD: &str = env!("TYPEALOUD_LLAMA_BUILD");
 
 pub struct Asset {
   /// Final location under local_asr_dir(). Forward slashes work on Windows.
@@ -47,8 +45,6 @@ pub struct Asset {
   /// The downloader preserves regional upstream priority and inserts R2
   /// before Vercel using the same object key.
   pub urls: &'static [&'static str],
-  /// A runtime carried inside the app instead of fetched from the network.
-  pub bundled: Option<&'static [u8]>,
   pub size: u64,
   pub sha256: &'static str,
 }
@@ -72,7 +68,6 @@ pub const MODEL_ASSETS: &[Asset; 2] = &[
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/e91f54aac13fec518ea926331b1fb660f19b5031/Qwen3-ASR-0.6B-Q8_0.gguf",
       "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/Qwen3-ASR-0.6B-Q8_0.gguf",
     ],
-    bundled: None,
     size: 804_749_536,
     sha256: "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d",
   },
@@ -83,7 +78,6 @@ pub const MODEL_ASSETS: &[Asset; 2] = &[
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/e91f54aac13fec518ea926331b1fb660f19b5031/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
       "https://typealoud.app/download/models/qwen3-asr-0.6b-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
     ],
-    bundled: None,
     size: 214_392_544,
     sha256: "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d",
   },
@@ -97,7 +91,6 @@ pub const LARGE_MODEL_ASSETS: &[Asset; 2] = &[
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/c805fd550277559eeecac313c16f1724c6152122/Qwen3-ASR-1.7B-Q8_0.gguf",
       "https://typealoud.app/download/models/qwen3-asr-1.7b-q8_0/Qwen3-ASR-1.7B-Q8_0.gguf",
     ],
-    bundled: None,
     size: 2_165_035_232,
     sha256: "cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d",
   },
@@ -108,7 +101,6 @@ pub const LARGE_MODEL_ASSETS: &[Asset; 2] = &[
       "https://modelscope.cn/models/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/c805fd550277559eeecac313c16f1724c6152122/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
       "https://typealoud.app/download/models/qwen3-asr-1.7b-q8_0/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
     ],
-    bundled: None,
     size: 355_709_376,
     sha256: "24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883",
   },
@@ -142,111 +134,7 @@ fn qwen_files_present(dir: &Path, model: &str) -> [bool; 2] {
 }
 
 fn qwen_total_bytes(model: &str) -> u64 {
-  qwen_assets(model).iter().map(|asset| asset.size).sum::<u64>() + llama_zip_asset().size
-}
-
-// One llama.cpp archive per platform; only the current platform's entry is
-// used. macOS/Linux releases are gzip-compressed tarballs, Windows is a real
-// zip -- rel_path/urls reflect each asset's actual file extension.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-static MAC_ZIP: Asset = Asset {
-  rel_path: "llama-macos-arm64.tar.gz",
-  urls: &[
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-macos-arm64.tar.gz",
-    "https://typealoud.app/download/runtime/llama.cpp/b12651/llama-b12651-bin-macos-arm64.tar.gz",
-  ],
-  bundled: None,
-  size: 16_644_358,
-  sha256: "264fd872de61679c45ad57e1e21c2a2a54e29b35734ecf3d50f24166447ab8d2",
-};
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub fn llama_zip_asset() -> &'static Asset {
-  &MAC_ZIP
-}
-
-// Intel-Mac slice of the universal binary. Never built by ci.yml (which is
-// aarch64-only for macOS) — only the release's universal-apple-darwin build
-// compiles this arch, so this gap first surfaced at the v1.4.0 release.
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-static MAC_ZIP: Asset = Asset {
-  rel_path: "llama-macos-x64.tar.gz",
-  urls: &[
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-macos-x64.tar.gz",
-    "https://typealoud.app/download/runtime/llama.cpp/b12651/llama-b12651-bin-macos-x64.tar.gz",
-  ],
-  bundled: None,
-  size: 12_434_934,
-  sha256: "34c19771545479a783d3b68c446383ab703033890c052d3ff0b860a5c9f59e56",
-};
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-pub fn llama_zip_asset() -> &'static Asset {
-  &MAC_ZIP
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static WIN_ZIP: Asset = Asset {
-  rel_path: "llama-win-x64.zip",
-  urls: &[
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-win-cpu-x64.zip",
-    "https://typealoud.app/download/runtime/llama.cpp/b12651/llama-b12651-bin-win-cpu-x64.zip",
-  ],
-  bundled: None,
-  size: 25_096_571,
-  sha256: "b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d",
-};
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub fn llama_zip_asset() -> &'static Asset {
-  &WIN_ZIP
-}
-
-// Mirrored on R2 only, so it has no typealoud.app/download (Vercel) URL.
-#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-static WIN_ZIP: Asset = Asset {
-  rel_path: "llama-win-arm64.zip",
-  urls: &[
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-win-cpu-arm64.zip",
-    "https://models.typealoud.app/runtime/llama.cpp/b12651/llama-b12651-bin-win-cpu-arm64.zip",
-  ],
-  bundled: None,
-  size: 13_190_749,
-  sha256: "756a62761e476536f007c866d46fa14125f6ca32d98cee6af14685659bd9f244",
-};
-#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-pub fn llama_zip_asset() -> &'static Asset {
-  &WIN_ZIP
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-static LINUX_ZIP: Asset = Asset {
-  rel_path: "llama-linux-x64.tar.gz",
-  urls: &[
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-ubuntu-x64.tar.gz",
-    "https://typealoud.app/download/runtime/llama.cpp/b12651/llama-b12651-bin-ubuntu-x64.tar.gz",
-  ],
-  bundled: None,
-  size: 23_297_838,
-  sha256: "17b242259181d5b1b1f7719aba27929700a8b0dab39bfaef1b971a992b397b38",
-};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub fn llama_zip_asset() -> &'static Asset {
-  &LINUX_ZIP
-}
-
-// Mirrored on R2 only, so it has no typealoud.app/download (Vercel) URL.
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-static LINUX_ZIP: Asset = Asset {
-  rel_path: "llama-linux-arm64.tar.gz",
-  urls: &[
-    "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-ubuntu-arm64.tar.gz",
-    "https://models.typealoud.app/runtime/llama.cpp/b12651/llama-b12651-bin-ubuntu-arm64.tar.gz",
-  ],
-  bundled: None,
-  size: 18_813_487,
-  sha256: "b4a8d17e16a1b42f6a1395dc5cd6967ec0d98005eb3be85b7eb893b082306ed4",
-};
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub fn llama_zip_asset() -> &'static Asset {
-  &LINUX_ZIP
+  qwen_assets(model).iter().map(|asset| asset.size).sum()
 }
 
 /// Optional GPU acceleration pack, downloaded only when the user asks for it.
@@ -257,7 +145,7 @@ pub fn llama_zip_asset() -> &'static Asset {
 /// `-ngl` to `auto`, so the presence of that one DLL is the whole switch, and
 /// llama.cpp assigns every layer to the GPU on its own.
 ///
-/// Vulkan rather than CUDA/HIP on purpose: 32.9 MB covering NVIDIA, AMD and
+/// Vulkan rather than CUDA/HIP on purpose: 38.9 MB covering NVIDIA, AMD and
 /// Intel, against 553 MB (CUDA 13.3 + its cudart pack) for NVIDIA alone. For a
 /// 0.6B model the vendor SDK's edge does not buy back that download.
 ///
@@ -270,7 +158,6 @@ static GPU_ZIP: Option<Asset> = Some(Asset {
     "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-win-vulkan-x64.zip",
     "https://typealoud.app/download/runtime/llama.cpp/b12651/llama-b12651-bin-win-vulkan-x64.zip",
   ],
-  bundled: None,
   size: 38_939_211,
   sha256: "e58fa9a137d8046c69334005ad6fb3e904ddc7e56f2a61ad1b844335826ef3f4",
 });
@@ -299,18 +186,20 @@ impl Runtime {
   }
 }
 
-fn runtime_asset(runtime: Runtime) -> Option<&'static Asset> {
+/// SHA-256 of the archive this app installs that runtime from.
+fn runtime_sha256(runtime: Runtime) -> Option<&'static str> {
   match runtime {
-    Runtime::Cpu => Some(llama_zip_asset()),
-    Runtime::Gpu => gpu_zip_asset(),
+    Runtime::Cpu => Some(bundled_engine::SHA256),
+    Runtime::Gpu => gpu_zip_asset().map(|asset| asset.sha256),
   }
 }
 
 #[cfg(test)]
 pub fn total_download_bytes() -> u64 {
-  MODEL_ASSETS.iter().map(|a| a.size).sum::<u64>() + llama_zip_asset().size
+  MODEL_ASSETS.iter().map(|a| a.size).sum()
 }
 
+mod bundled_engine;
 pub(crate) mod engine_start;
 pub(crate) mod runtime_upgrade;
 #[cfg(test)]
@@ -441,6 +330,15 @@ fn cleanup_legacy_assets_at(app_data: &Path) -> Result<()> {
     }
   }
 
+  // Versions up to 1.30.1 downloaded the CPU engine and may have left part of its
+  // archive. The GPU pack is still downloaded and resumes from its own.
+  for entry in fs::read_dir(&base).into_iter().flatten().flatten() {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if name.starts_with("llama-") && !name.starts_with("llama-win-vulkan") {
+      let _ = fs::remove_file(entry.path());
+    }
+  }
+
   // Nemotron ran on a privately built macOS runtime through v1.10.x. It now
   // uses upstream's own release under a new id, so the old extraction is dead
   // weight (~10 MB) on every Mac that enabled the engine.
@@ -481,7 +379,7 @@ fn runtime_cli_path(base: &Path, runtime: Runtime) -> PathBuf {
   runtime_bin_dir(base, runtime).join(CLI_NAME)
 }
 
-/// Records which bundled/downloaded archive produced the extracted runtime.
+/// Records which embedded or downloaded archive produced the extracted runtime.
 /// The CLI merely being present is not proof it is the *current* one: a runtime
 /// id can be rebuilt in place (b9960-saytype-reset-v1 shipped once with a
 /// machine-specific rpath that died with the build directory), and without this
@@ -502,8 +400,8 @@ pub(crate) fn read_runtime_stamp(path: &Path) -> Option<String> {
 }
 
 fn write_runtime_stamp(base: &Path, runtime: Runtime) -> Result<(), Failure> {
-  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
-  fs::write(runtime_stamp_path(base, runtime), asset.sha256)
+  let sha256 = runtime_sha256(runtime).ok_or_else(unsupported_runtime)?;
+  fs::write(runtime_stamp_path(base, runtime), sha256)
     .map_err(|e| Failure::io(Stage::Install, "could not mark the runtime installed", &e))
 }
 
@@ -517,15 +415,7 @@ fn verified_cli(cli: &Path, hash: &str) -> bool {
 }
 
 fn runtime_is_installed(base: &Path, runtime: Runtime) -> bool {
-  runtime_asset(runtime).is_some_and(|asset| verified_cli(&runtime_cli_path(base, runtime), asset.sha256))
-}
-
-fn installed_runtime_is_current(base: &Path) -> bool {
-  runtime_is_installed(base, Runtime::Cpu)
-}
-
-fn models_ready_at(dir: &Path) -> bool {
-  qwen_files_present(dir, QWEN_MODEL_ID) == [true, true]
+  runtime_sha256(runtime).is_some_and(|sha256| verified_cli(&runtime_cli_path(base, runtime), sha256))
 }
 
 /// Every start of the engine goes through here.
@@ -571,7 +461,7 @@ pub fn assets_ready_for(model: &str) -> bool {
   match normalize_local_model_id(model) {
     NEMOTRON_MODEL_ID => crate::nemotron_asr::assets_ready(),
     _ => local_asr_dir().map(|dir| {
-      let _ = ensure_bundled_runtime_at(&dir);
+      bundled_engine::ensure(&dir);
       qwen_ready_at(&dir, model)
     }).unwrap_or(false),
   }
@@ -1125,7 +1015,7 @@ pub async fn download_gpu_runtime(
     .build().map_err(|e| e.to_string())?;
   let report = |downloaded| emit_gpu_progress(&app, "downloading", downloaded, None);
   let trace = DownloadTrace::new(gpu_zip_asset().map_or(0, |asset| asset.size));
-  runtime_upgrade::install(&dir, Runtime::Gpu, &client, &cancel, &report, 0, &trace)
+  runtime_upgrade::install_gpu(&dir, &client, &cancel, &report, &trace)
     .await
     .map_err(|error| error.to_string())?;
 
@@ -1371,7 +1261,6 @@ static NEXT_FILE_SESSION: AtomicU64 = AtomicU64::new(FILE_SESSION_BASE);
 pub fn next_file_session_id() -> u64 {
   NEXT_FILE_SESSION.fetch_add(1, Ordering::Relaxed)
 }
-static BUNDLED_RUNTIME_INSTALL: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static RESIDENT_STARTS: AtomicU64 = AtomicU64::new(0);
 
@@ -1869,7 +1758,7 @@ async fn prewarm_resident_worker_inner(
   }
 
   let base = local_asr_dir()?;
-  ensure_bundled_runtime_at(&base).map_err(anyhow::Error::msg)?;
+  bundled_engine::ensure(&base);
   if !qwen_ready_at(&base, model) {
     log::info!("local-asr: prewarm outcome=assets_missing queue_ms={queue_ms}");
     return Ok(ResidentPrewarmOutcome::AssetsMissing);
@@ -2047,7 +1936,7 @@ async fn transcribe_wav_inner_for(
   };
 
   let base = local_asr_dir()?;
-  ensure_bundled_runtime_at(&base).map_err(anyhow::Error::msg)?;
+  bundled_engine::ensure(&base);
   if !qwen_ready_at(&base, model) {
     anyhow::bail!("LOCAL_MODEL_MISSING: local model assets are missing or incomplete");
   }
@@ -2482,9 +2371,7 @@ pub struct ModelStatus {
 fn qwen_status(model: &str, downloading: bool) -> ModelStatus {
   match local_asr_dir() {
     Ok(dir) => {
-      if let Err(error) = ensure_bundled_runtime_at(&dir) {
-        log::warn!("failed to install bundled local ASR runtime: {error}");
-      }
+      bundled_engine::ensure(&dir);
       qwen_status_at(&dir, model, downloading)
     }
     Err(_) => ModelStatus {
@@ -2495,43 +2382,6 @@ fn qwen_status(model: &str, downloading: bool) -> ModelStatus {
   }
 }
 
-fn ensure_bundled_runtime_at(dir: &Path) -> Result<(), Failure> {
-  let asset = llama_zip_asset();
-  let Some(bytes) = asset.bundled else { return Ok(()) };
-  if !models_ready_at(dir) || installed_runtime_is_current(dir) {
-    return Ok(());
-  }
-  let failed = |stage, kind, detail: String| Failure::new(stage, kind, detail).asset(AssetKind::Runtime);
-
-  let _install = BUNDLED_RUNTIME_INSTALL
-    .lock()
-    .map_err(|e| failed(Stage::Install, ErrorKind::Internal, e.to_string()))?;
-  if installed_runtime_is_current(dir) {
-    return Ok(());
-  }
-  if bytes.len() as u64 != asset.size {
-    let detail = format!("bundled runtime size mismatch: {} != {}", bytes.len(), asset.size);
-    return Err(failed(Stage::Verify, ErrorKind::SizeMismatch, detail));
-  }
-  let hash = format!("{:x}", sha2::Sha256::digest(bytes));
-  if hash != asset.sha256 {
-    return Err(failed(Stage::Verify, ErrorKind::HashMismatch, "bundled runtime sha256 mismatch".into()));
-  }
-
-  let archive_path = dir.join(asset.rel_path);
-  let part_path = dir.join(format!("{}.part", asset.rel_path));
-  let io = |stage, context: &str, e: std::io::Error| Failure::io(stage, context, &e).asset(AssetKind::Runtime);
-  if let Some(parent) = archive_path.parent() {
-    fs::create_dir_all(parent).map_err(|e| io(Stage::Prepare, "could not create the runtime folder", e))?;
-  }
-  fs::write(&part_path, bytes).map_err(|e| io(Stage::Write, "could not write the bundled runtime", e))?;
-  crate::settings::rename_replacing(&part_path, &archive_path)
-    .map_err(|e| io(Stage::Finalize, "could not move the bundled runtime into place", e))?;
-  extract_runtime_archive(dir, Runtime::Cpu)?;
-  let _ = fs::remove_file(archive_path);
-  Ok(())
-}
-
 #[cfg(test)]
 fn model_status_at(dir: &Path, downloading: bool) -> ModelStatus {
   qwen_status_at(dir, QWEN_MODEL_ID, downloading)
@@ -2540,9 +2390,7 @@ fn model_status_at(dir: &Path, downloading: bool) -> ModelStatus {
 fn qwen_status_at(dir: &Path, model: &str, downloading: bool) -> ModelStatus {
   let mut downloaded = 0u64;
   let mut complete = true;
-  let zip = llama_zip_asset();
-  // Model files count by exact size; the zip counts as fully downloaded once
-  // the extracted CLI exists (the archive is removed after extraction).
+  // Only the model is downloaded, and its files count by exact size.
   for (a, present) in qwen_assets(model).iter().zip(qwen_files_present(dir, model)) {
     if present {
       downloaded += a.size;
@@ -2553,16 +2401,7 @@ fn qwen_status_at(dir: &Path, model: &str, downloading: bool) -> ModelStatus {
       }
     }
   }
-  if usable_cli(dir, Runtime::Cpu).is_some() {
-    downloaded += zip.size;
-  } else {
-    complete = false;
-    if let Ok(m) = fs::metadata(dir.join(format!("{}.part", zip.rel_path))) {
-      downloaded += m.len().min(zip.size);
-    } else if let Ok(m) = fs::metadata(dir.join(zip.rel_path)) {
-      downloaded += m.len().min(zip.size);
-    }
-  }
+  complete &= usable_cli(dir, Runtime::Cpu).is_some();
   let state = if downloading {
     "downloading"
   } else if complete && engine_start::is_broken(dir) {
@@ -2591,8 +2430,8 @@ fn emit_progress(model: &str, app: &tauri::AppHandle, state: &str, downloaded: u
   );
 }
 
-/// Download all missing assets (resumable), verify sha256, extract the llama
-/// archive, mark the CLI executable. Terminal events are emitted by the COMMAND.
+/// Download all missing model files (resumable), verify sha256, and unpack the
+/// app's own engine beside them. Terminal events are emitted by the COMMAND.
 async fn download_qwen_model(
   model: &str,
   app: tauri::AppHandle,
@@ -2623,8 +2462,10 @@ async fn download_qwen_model(
     emit_progress(model, &app, "downloading", done, None);
   }
 
-  ensure_bundled_runtime_at(&dir)?;
-  runtime_upgrade::install(&dir, Runtime::Cpu, &client, &cancel, &report, done, trace).await?;
+  let base = dir.clone();
+  tokio::task::spawn_blocking(move || bundled_engine::install(&base)).await.map_err(|e| {
+    Failure::new(Stage::Extract, ErrorKind::Internal, e.to_string()).asset(AssetKind::Runtime)
+  })??;
   // Known before "ready" is announced. The files arrived either way, so an
   // engine that still cannot start is not a failed download.
   engine_start::check_at(&dir).await;
@@ -2648,20 +2489,19 @@ async fn download_qwen_model(
 /// macOS/Linux releases are gzip-compressed tarballs; Windows releases are a
 /// real zip (Task 2 finding) -- so the two platforms use different crates.
 #[cfg(unix)]
-fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), Failure> {
+fn extract_runtime_archive(
+  base: &Path, runtime: Runtime, archive: impl std::io::Read + std::io::Seek,
+) -> Result<(), Failure> {
   use std::os::unix::fs::PermissionsExt;
-  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
   let io = |context: &str, e: std::io::Error| Failure::io(Stage::Extract, context, &e).asset(AssetKind::Runtime);
   // tar reports a corrupt archive as an io::Error too; reading it is not a disk problem.
   let corrupt = |e: std::io::Error| {
     Failure::new(Stage::Extract, ErrorKind::ArchiveInvalid, format!("runtime archive is unreadable: {e}"))
       .asset(AssetKind::Runtime)
   };
-  let archive_path = base.join(asset.rel_path);
   let out_dir = runtime_bin_dir(base, runtime);
   fs::create_dir_all(&out_dir).map_err(|e| io("could not create the runtime folder", e))?;
-  let file = fs::File::open(&archive_path).map_err(|e| io("could not open the runtime archive", e))?;
-  let gz = flate2::read::GzDecoder::new(file);
+  let gz = flate2::read::GzDecoder::new(archive);
   let mut archive = tar::Archive::new(gz);
   for entry in archive.entries().map_err(corrupt)? {
     let mut entry = entry.map_err(corrupt)?;
@@ -2730,19 +2570,18 @@ fn ensure_extracted_cli(base: &Path, runtime: Runtime) -> Result<(), Failure> {
 }
 
 #[cfg(windows)]
-fn extract_runtime_archive(base: &Path, runtime: Runtime) -> Result<(), Failure> {
-  let asset = runtime_asset(runtime).ok_or_else(unsupported_runtime)?;
+fn extract_runtime_archive(
+  base: &Path, runtime: Runtime, archive: impl std::io::Read + std::io::Seek,
+) -> Result<(), Failure> {
   let io = |context: &str, e: std::io::Error| Failure::io(Stage::Extract, context, &e).asset(AssetKind::Runtime);
   let corrupt = |e: zip::result::ZipError| match e {
     zip::result::ZipError::Io(e) => io("could not read the runtime archive", e),
     other => Failure::new(Stage::Extract, ErrorKind::ArchiveInvalid, format!("runtime archive is unreadable: {other}"))
       .asset(AssetKind::Runtime),
   };
-  let zip_path = base.join(asset.rel_path);
   let out_dir = runtime_bin_dir(base, runtime);
   fs::create_dir_all(&out_dir).map_err(|e| io("could not create the runtime folder", e))?;
-  let file = fs::File::open(&zip_path).map_err(|e| io("could not open the runtime archive", e))?;
-  let mut archive = zip::ZipArchive::new(file).map_err(corrupt)?;
+  let mut archive = zip::ZipArchive::new(archive).map_err(corrupt)?;
   for i in 0..archive.len() {
     let mut entry = archive.by_index(i).map_err(corrupt)?;
     if entry.is_dir() {
@@ -3066,9 +2905,10 @@ pub fn install_model_files(model: &str, picked: &[PathBuf]) -> Result<ManualInst
     result.rejected
   );
   if result.installed > 0 {
-    // A bundled runtime is laid out once both model files are present.
-    if let Err(error) = ensure_bundled_runtime_at(&dir) {
-      log::warn!("local-asr manual install: bundled runtime not installed: {error}");
+    if result.missing == 0 {
+      if let Err(error) = bundled_engine::install(&dir) {
+        log::warn!("local-asr manual install: engine not installed: {error}");
+      }
     }
   }
   Ok(result)
@@ -3191,8 +3031,7 @@ pub async fn download_model_for(
 }
 
 /// Whether an earlier download left any of this model's own files behind
-/// (whole or partial). The bundled runtime does not count: it is installed
-/// with the app, not downloaded.
+/// (whole or partial). The engine does not count: the app carries it.
 pub fn earlier_download_on_disk(model: &str) -> bool {
   match normalize_local_model_id(model) {
     NEMOTRON_MODEL_ID => crate::nemotron_asr::earlier_download_on_disk(),
@@ -3203,7 +3042,7 @@ pub fn earlier_download_on_disk(model: &str) -> bool {
   }
 }
 
-/// Everything one model needs (weights, audio encoder, runtime), for progress.
+/// Everything one model has to download, for progress.
 pub fn total_bytes_for(model: &str) -> u64 {
   match normalize_local_model_id(model) {
     NEMOTRON_MODEL_ID => crate::nemotron_asr::total_bytes(),
@@ -3289,16 +3128,7 @@ mod tests {
       fs::File::create(path).unwrap().set_len(a.size).unwrap();
     }
     let current = runtime_cli_path(&base, Runtime::Cpu);
-    let previous = runtime_upgrade::previous_dir(&base, Runtime::Cpu).join(CLI_NAME);
-    let hash = match llama_zip_asset().rel_path {
-      "llama-macos-arm64.tar.gz" => "7a8c6b6ae3395e15b5cc330ed2938cc0aa4510905db1189658fd022035734b48",
-      "llama-macos-x64.tar.gz" => "d42000ae003fd61d7db50997af0e80f421524e30b534856c66573d064a478c1d",
-      "llama-win-x64.zip" => "795333e29cedf9f9ef9ae91324bfa423e338d39d75cc63a8dd76d1686c32ced6",
-      "llama-win-arm64.zip" => "b2d794fa7587aba29f654d717ff9b73e31caeabf50a7766692903008bbe0855d",
-      "llama-linux-x64.tar.gz" => "542732e344420ff904c1d72acfeef6341f509232c5d131809421943235a818a2",
-      _ => unreachable!(),
-    };
-    stage_test_cli(&previous, hash);
+    let previous = runtime_upgrade::tests::stage_previous(&base, Runtime::Cpu);
     cleanup_legacy_assets_at(temp.path()).unwrap();
     assert!(previous.exists());
     assert!(assets_ready_at(&base));
@@ -3309,7 +3139,7 @@ mod tests {
     assert!(previous.exists());
     fs::write(previous.with_file_name(RUNTIME_STAMP_FILE), "wrong platform").unwrap();
     assert!(!assets_ready_at(&base));
-    stage_test_cli(&current, llama_zip_asset().sha256);
+    stage_test_cli(&current, bundled_engine::SHA256);
     assert!(assets_ready_at(&base));
     cleanup_legacy_assets_at(temp.path()).unwrap();
     assert!(!previous.exists());
@@ -3325,7 +3155,7 @@ mod tests {
       let dir = temp.path();
       let assets = qwen_assets(model);
       fs::create_dir(dir.join("models")).unwrap();
-      stage_test_cli(&runtime_cli_path(dir, Runtime::Cpu), llama_zip_asset().sha256);
+      stage_test_cli(&runtime_cli_path(dir, Runtime::Cpu), bundled_engine::SHA256);
       for (asset, size) in assets.iter().zip(old) {
         fs::File::create(dir.join(asset.rel_path)).unwrap().set_len(size).unwrap();
       }
@@ -3342,7 +3172,7 @@ mod tests {
       let part = assets[1].part_path(dir);
       assert_ne!(legacy_part, part);
       fs::write(&part, [0u8; 17]).unwrap();
-      assert_eq!(qwen_status_at(dir, model, false).downloaded_bytes, llama_zip_asset().size + 17);
+      assert_eq!(qwen_status_at(dir, model, false).downloaded_bytes, 17);
 
       fs::File::create(dir.join(assets[1].rel_path)).unwrap().set_len(current[1]).unwrap();
       assert_eq!(qwen_files_present(dir, model), [false, true]);
@@ -3359,7 +3189,7 @@ mod tests {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let a = Asset {
-      rel_path: "models/test.gguf", urls: &["https://unused.invalid/"], bundled: None, size: 3,
+      rel_path: "models/test.gguf", urls: &["https://unused.invalid/"], size: 3,
       sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     };
     fs::create_dir(dir.join("models")).unwrap();
@@ -3675,15 +3505,17 @@ mod tests {
   #[test]
   fn manifest_is_filled_and_totals_are_sane() {
     assert_eq!(MODEL_ASSETS.len(), 2);
-    for a in MODEL_ASSETS.iter().chain(std::iter::once(llama_zip_asset())) {
+    for a in MODEL_ASSETS.iter().chain(gpu_zip_asset()) {
       assert_eq!(a.sha256.len(), 64, "{} sha256 must be real", a.rel_path);
       assert!(a.size > 0, "{} size must be real", a.rel_path);
-      assert!(!a.urls.is_empty() || a.bundled.is_some());
+      assert!(!a.urls.is_empty());
     }
     let total = total_download_bytes();
-    // ~1.02GB models + a 10-80MB zip
-    assert!(total > 1_020_000_000 && total < 1_150_000_000, "total = {total}");
-    assert_ne!(LLAMA_BUILD, "<FILL-STEP-1>");
+    assert!(total > 1_010_000_000 && total < 1_030_000_000, "total = {total}");
+    // The GPU pack must be the same release as the embedded CPU engine.
+    if let Some(gpu) = gpu_zip_asset() {
+      assert!(gpu.urls.iter().all(|url| url.contains(&format!("/{LLAMA_BUILD}/llama-{LLAMA_BUILD}-"))));
+    }
   }
 
   #[test]
@@ -3699,10 +3531,8 @@ mod tests {
   }
 
   #[test]
-  fn runtime_archives_list_github_first_with_a_china_mirror() {
-    let mut runtimes = vec![llama_zip_asset()];
-    runtimes.extend(gpu_zip_asset());
-    for a in runtimes {
+  fn the_gpu_pack_lists_github_first_with_a_china_mirror() {
+    if let Some(a) = gpu_zip_asset() {
       assert!(a.urls[0].starts_with("https://github.com/"), "{}", a.rel_path);
       assert!(a.urls.iter().any(|url| is_cn_mirror(url)), "{}", a.rel_path);
     }
@@ -3727,10 +3557,9 @@ mod tests {
     }
   }
 
-  #[cfg(not(all(any(target_os = "linux", target_os = "windows"), target_arch = "aarch64")))]
   #[test]
-  fn llama_cpp_archives_try_github_then_r2_then_vercel_in_both_regions() {
-    for asset in std::iter::once(llama_zip_asset()).chain(gpu_zip_asset()) {
+  fn the_gpu_pack_tries_github_then_r2_then_vercel_in_both_regions() {
+    if let Some(asset) = gpu_zip_asset() {
       let key = asset.urls[1].strip_prefix(VERCEL_DOWNLOAD_PREFIX).unwrap();
       for prefer_cn in [false, true] {
         let sources = ordered_download_sources(asset.urls, prefer_cn);
@@ -3757,7 +3586,6 @@ mod tests {
     Asset {
       rel_path,
       urls: &[],
-      bundled: None,
       size: body.len() as u64,
       sha256: Box::leak(format!("{:x}", sha2::Sha256::digest(body)).into_boxed_str()),
     }
@@ -3984,12 +3812,18 @@ mod tests {
     fs::create_dir_all(&legacy_onnx).unwrap();
     fs::create_dir_all(current_model.parent().unwrap()).unwrap();
     fs::create_dir_all(&legacy_runtime).unwrap();
-    stage_test_cli(&current_runtime.join(CLI_NAME), llama_zip_asset().sha256);
+    stage_test_cli(&current_runtime.join(CLI_NAME), bundled_engine::SHA256);
     fs::write(legacy_onnx.join("encoder.int8.onnx"), b"old").unwrap();
     fs::write(&current_model, b"current").unwrap();
+    let engine_part = base.join("llama-win-x64.zip.part");
+    let gpu_part = base.join("llama-win-vulkan-x64.zip.part");
+    fs::write(&engine_part, b"part").unwrap();
+    fs::write(&gpu_part, b"part").unwrap();
 
     cleanup_legacy_assets_at(&root).unwrap();
 
+    assert!(!engine_part.exists());
+    assert!(gpu_part.exists());
     assert!(!legacy_onnx.exists());
     assert!(current_model.exists());
     assert!(current_runtime.exists());
@@ -4144,9 +3978,7 @@ mod tests {
 
     assert_eq!(model_status_at(dir, true).state, "downloading");
 
-    // Everything in place (incl. executable cli) -> ready. The zip itself is
-    // deleted after extraction, so "ready" ignores it; its bytes count as
-    // downloaded when the cli exists.
+    // Everything in place (incl. executable cli) -> ready.
     for a in MODEL_ASSETS {
       let p = dir.join(a.rel_path);
       fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -4176,8 +4008,7 @@ mod tests {
 
     let temp = tempfile::TempDir::new().unwrap();
     let base = temp.path();
-    let archive_path = base.join(llama_zip_asset().rel_path);
-    fs::create_dir_all(archive_path.parent().unwrap_or(base)).unwrap();
+    let archive_path = base.join("engine.tar.gz");
 
     // A .tar.gz mimicking llama's macOS layout under a top-level folder (to
     // exercise basename-flattening): real versioned dylib + compat symlink + CLI.
@@ -4209,7 +4040,7 @@ mod tests {
       b.into_inner().unwrap().finish().unwrap();
     }
 
-    extract_runtime_archive(base, Runtime::Cpu).unwrap();
+    extract_runtime_archive(base, Runtime::Cpu, fs::File::open(&archive_path).unwrap()).unwrap();
 
     let link = bin_dir(base).join("libllama-common.0.dylib");
     assert!(
@@ -4233,7 +4064,7 @@ mod tests {
   #[ignore]
   fn real_gpu_runtime_decodes() {
     let base = local_asr_dir().expect("assets dir");
-    ensure_bundled_runtime_at(&base).expect("install bundled runtime");
+    bundled_engine::install(&base).expect("unpack the engine");
     assert!(assets_ready_at(&base), "lay out the model assets first");
     let asset = gpu_zip_asset().expect("this platform ships a GPU pack");
 
@@ -4245,7 +4076,7 @@ mod tests {
         );
         fs::copy(&source, &archive).expect("stage the archive");
       }
-      extract_runtime_archive(&base, Runtime::Gpu).expect("extract the GPU runtime");
+      extract_runtime_archive(&base, Runtime::Gpu, fs::File::open(&archive).unwrap()).expect("extract the GPU runtime");
       // download_gpu_runtime removes the archive once extracted; this staging
       // path has to do the same or it leaves 33 MB behind in app data.
       let _ = fs::remove_file(&archive);
@@ -4309,7 +4140,7 @@ mod tests {
   #[ignore]
   fn real_subprocess_smoke() {
     let base = local_asr_dir().expect("assets dir");
-    ensure_bundled_runtime_at(&base).expect("install bundled runtime");
+    bundled_engine::install(&base).expect("unpack the engine");
     assert!(assets_ready_at(&base), "lay out the model assets first");
     let rt = tokio::runtime::Runtime::new().unwrap();
     // 5s of silence WAV (44-byte header + zeros), built inline. Duration
@@ -4452,7 +4283,7 @@ mod tests {
   #[ignore]
   fn real_unicode_and_space_path_smoke() {
     let base = local_asr_dir().expect("assets dir");
-    ensure_bundled_runtime_at(&base).expect("install bundled runtime");
+    bundled_engine::install(&base).expect("unpack the engine");
     assert!(assets_ready_at(&base), "lay out the model assets first");
 
     let tmp = tempfile::tempdir_in(base.parent().expect("app data parent")).expect("temp dir");
@@ -4539,7 +4370,7 @@ mod tests {
   #[ignore]
   fn real_reuse_contamination_rate() {
     let base = local_asr_dir().expect("assets dir");
-    ensure_bundled_runtime_at(&base).expect("install bundled runtime");
+    bundled_engine::install(&base).expect("unpack the engine");
     assert!(assets_ready_at(&base), "lay out the model assets first");
     let path_a = std::env::var("TYPEALOUD_TEST_WAV_A").expect("set TYPEALOUD_TEST_WAV_A");
     let path_b = std::env::var("TYPEALOUD_TEST_WAV_B").expect("set TYPEALOUD_TEST_WAV_B");

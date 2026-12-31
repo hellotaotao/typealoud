@@ -1,6 +1,6 @@
 # Installs the Linux packages CI just built, x86-64 and ARM64, on a clean Ubuntu
 # of the same architecture, starts the app on a virtual X11 desktop and dictates a
-# real recording with Qwen 0.6B.
+# real recording with Qwen 0.6B, on the engine the app itself carries.
 #
 # The maintainer's Ubuntu VM is ARM64 and cannot run the x86-64 packages, so
 # nothing else starts those files before a release. A separate
@@ -99,14 +99,14 @@ jobs:
             dbus-x11 fonts-dejavu-core imagemagick libasound2-plugins openbox \
             pulseaudio pulseaudio-utils xauth xdotool xterm xvfb
 
-      - name: Cache the engine and model
+      - name: Cache the model
         uses: actions/cache@v4
         with:
           path: smoke-assets
           key: linux-smoke-assets-${{ runner.arch }}-${{ hashFiles('src-tauri/src/local_asr.rs') }}
           restore-keys: linux-smoke-assets-${{ runner.arch }}-
 
-      - name: Download the engine, the model and the recording
+      - name: Download the model and the recording
         run: |
           python3 scripts/linux-package-smoke.py assets smoke-assets
           # Public-domain excerpt of Kennedy's 1961 inaugural address, 11 s.

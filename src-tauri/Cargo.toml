@@ -19,6 +19,8 @@ windows-desktop-test = []
 
 [build-dependencies]
 tauri-build = { version = "2.7.3", features = [] }
+# Checks the engine archive the app embeds (engine_archive.rs).
+sha2 = "0.10"
 
 [dependencies]
 anyhow = "1.0"

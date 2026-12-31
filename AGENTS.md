@@ -142,10 +142,14 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
     Visual C++ runtime files missing from the engine's folder, since upstream's archives lack them; don't
     start the CLI any other way. An engine that cannot start (`engine_start.rs`) is reported as model
     state `broken`, blocker `local-engine-broken` and `RETRY_LOCAL_ENGINE`, never as ready.
-  - Local ASR models and runtimes try upstreams first, then Cloudflare R2
+  - The app carries the CPU engine: `src-tauri/engine_archive.rs` pins it and embeds the archive at build
+    time, `local_asr/bundled_engine.rs` unpacks it once a Qwen model of either size is on disk. It is
+    never downloaded by the app, and download sizes and progress don't count it. Models are never
+    bundled. The GPU pack in `local_asr.rs` must be the same llama.cpp release.
+  - Models, the GPU pack and Nemotron's runtime try upstreams first, then Cloudflare R2
     (`models.typealoud.app`), then `typealoud.app/download`, which redirects to R2. The two Qwen
     upstreams keep their existing regional order. R2 and Vercel use the same object
-    key. The ARM64 Linux and Windows llama.cpp archives are on GitHub and R2 only.
+    key.
     In the Qwen downloader only a final R2 or Vercel source gets up to two more tries
     after a transient failure (network, stall, 5xx, damaged file), never after a 4xx.
     When a download keeps failing, Settings and onboarding offer "Install from files"
