@@ -215,13 +215,13 @@ pub fn llama_zip_asset() -> &'static Asset {
   &LINUX_ZIP
 }
 
-// GitHub only: the archive is not on the R2 and Vercel mirrors yet. Once it is, add
-// its typealoud.app URL and drop the ARM64 exceptions in the source-order tests.
+// Mirrored on R2 only, so it has no typealoud.app/download (Vercel) URL.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 static LINUX_ZIP: Asset = Asset {
   rel_path: "llama-linux-arm64.tar.gz",
   urls: &[
     "https://github.com/ggml-org/llama.cpp/releases/download/b12651/llama-b12651-bin-ubuntu-arm64.tar.gz",
+    "https://models.typealoud.app/runtime/llama.cpp/b12651/llama-b12651-bin-ubuntu-arm64.tar.gz",
   ],
   bundled: None,
   size: 18_813_487,
@@ -2390,22 +2390,25 @@ fn windows_user_geo_id() -> i32 {
 }
 
 const VERCEL_DOWNLOAD_PREFIX: &str = "https://typealoud.app/download/";
-const R2_DOWNLOAD_ORIGIN: &str = "https://models.typealoud.app";
+const R2_DOWNLOAD_PREFIX: &str = "https://models.typealoud.app/";
 
 /// Keep the existing regional order among upstreams. R2 and Vercel use the
-/// same object key and are tried only after the upstreams, in every region.
+/// same object key and are tried only after the upstreams, in every region. An
+/// asset lists its Vercel URL, which implies the R2 copy, or its R2 URL alone.
 pub(crate) fn ordered_download_sources(urls: &[&str], prefer_cn: bool) -> Vec<(String, Source)> {
   let (mut upstream, mirrors): (Vec<_>, Vec<_>) = urls.iter().copied()
-    .partition(|url| !url.starts_with(VERCEL_DOWNLOAD_PREFIX));
+    .partition(|url| !url.starts_with(VERCEL_DOWNLOAD_PREFIX) && !url.starts_with(R2_DOWNLOAD_PREFIX));
   if prefer_cn {
     upstream.sort_by_key(|url| !is_cn_mirror(url));
   }
   let mut sources: Vec<_> = upstream.into_iter().map(|url| (url.to_owned(), Source::of(url))).collect();
-  for url in &mirrors {
-    let path = url.strip_prefix(VERCEL_DOWNLOAD_PREFIX).expect("mirror URLs have the download prefix");
-    sources.push((format!("{R2_DOWNLOAD_ORIGIN}/{path}"), Source::CloudflareR2));
+  let (vercel, r2): (Vec<_>, Vec<_>) = mirrors.into_iter().partition(|url| url.starts_with(VERCEL_DOWNLOAD_PREFIX));
+  sources.extend(r2.into_iter().map(|url| (url.to_owned(), Source::CloudflareR2)));
+  for url in &vercel {
+    let path = url.strip_prefix(VERCEL_DOWNLOAD_PREFIX).expect("Vercel URLs have the download prefix");
+    sources.push((format!("{R2_DOWNLOAD_PREFIX}{path}"), Source::CloudflareR2));
   }
-  sources.extend(mirrors.into_iter().map(|url| (url.to_owned(), Source::TypeAloud)));
+  sources.extend(vercel.into_iter().map(|url| (url.to_owned(), Source::TypeAloud)));
   sources
 }
 
@@ -2836,7 +2839,7 @@ async fn download_asset_from_sources(
     // download).
     let retry_mirror = |failure: &Failure, retries: usize| {
       !has_fallback
-        && source == Source::TypeAloud
+        && matches!(source, Source::CloudflareR2 | Source::TypeAloud)
         && retries < MIRROR_RETRY_DELAYS.len()
         && mirror_failure_may_pass(failure)
     };
@@ -3674,7 +3677,6 @@ mod tests {
     }
   }
 
-  #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
   #[test]
   fn runtime_archives_list_github_first_with_a_china_mirror() {
     let mut runtimes = vec![llama_zip_asset()];
@@ -3717,6 +3719,16 @@ mod tests {
           (asset.urls[1].to_owned(), Source::TypeAloud),
         ]);
       }
+    }
+  }
+
+  #[test]
+  fn an_archive_mirrored_on_r2_alone_tries_it_after_github_in_both_regions() {
+    let github = "https://github.com/ggml-org/llama.cpp/releases/download/b12651/x.tar.gz";
+    let r2 = "https://models.typealoud.app/runtime/llama.cpp/b12651/x.tar.gz";
+    for prefer_cn in [false, true] {
+      let sources = ordered_download_sources(&[github, r2], prefer_cn);
+      assert_eq!(sources, [(github.to_owned(), Source::GitHub), (r2.to_owned(), Source::CloudflareR2)]);
     }
   }
 

@@ -129,8 +129,8 @@ have since been discarded. The figures in this section are what was kept from th
 - Both Qwen sizes keep their regional Hugging Face / ModelScope order, followed by Cloudflare
   R2 (`models.typealoud.app`) and then Vercel (`typealoud.app/download`). Nemotron weights have
   Hugging Face as their only upstream; llama.cpp and NeMo Speech runtimes have GitHub. They all
-  use the same R2 → Vercel fallback, except the ARM64 Linux llama.cpp archive, which is not on the
-  mirrors yet. Before changing a pinned asset, publish its byte-identical
+  use the same R2 → Vercel fallback, except the ARM64 Linux llama.cpp archive, which is on R2
+  alone. Before changing a pinned asset, publish its byte-identical
   object under the same key to both mirrors and verify SHA-256 and Range on public readback.
   In `model_download`, R2 is `cloudflare_r2`; Vercel keeps the existing `typealoud` label. App
   installers and updates do not use this fallback.

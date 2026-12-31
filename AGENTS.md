@@ -145,8 +145,8 @@ cloud provider (OpenRouter/OpenAI), and inserts the text into the focused app.
   - Local ASR models and runtimes try upstreams first, then Cloudflare R2
     (`models.typealoud.app`), then Vercel (`typealoud.app/download`). The two Qwen
     upstreams keep their existing regional order. R2 and Vercel use the same object
-    key. The ARM64 Linux llama.cpp archive is not mirrored yet and comes from GitHub only.
-    In the Qwen downloader only the final Vercel source gets up to two more tries
+    key. The ARM64 Linux llama.cpp archive is on GitHub and R2 only.
+    In the Qwen downloader only a final R2 or Vercel source gets up to two more tries
     after a transient failure (network, stall, 5xx, damaged file), never after a 4xx.
     When a download keeps failing, Settings and onboarding offer "Install from files"
     (`install_model_files`), which accepts Qwen files only if their size and SHA-256 match.
