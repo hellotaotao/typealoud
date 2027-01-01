@@ -483,8 +483,8 @@ still the natural default for events more than one window may want.
   `TypeAloud-Win11`. Both guests are ARM64; the Ubuntu guest installs the ARM64 packages from CI's
   `typealoud-Linux-ARM64` artifact or a release. The deb and AppImage of both architectures are tested by
   `linux-package-smoke.yml` after every successful CI run on main: it installs them on a clean
-  Ubuntu of the same architecture, dictates a recording with Qwen 0.6B on an X11 desktop and checks
-  History and the inserted
+  Ubuntu of the same architecture, starts the engine with only the package's dependencies, dictates an
+  English and a Chinese recording with Qwen 0.6B on an X11 desktop and checks History and the inserted
   text (`gh workflow run linux-package-smoke.yml` repeats it on the latest packages). Wayland, the
   rpm and the in-app model download are outside it.
 - **macOS-only native APIs must be `#[cfg(target_os = "macos")]`-gated**, or the Windows/Linux CI and

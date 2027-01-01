@@ -1,30 +1,38 @@
 #!/usr/bin/env python3
 """End-to-end check of a built Linux package on an X11 desktop without a screen.
 
-Starts the installed app, holds the record shortcut, plays a speech clip into a
-virtual microphone and expects the words both in History and in the focused
-window. Runs as root in the throwaway container of
+Starts the installed app and, for an English and a Chinese speech clip, holds the
+record shortcut, plays the clip into a virtual microphone and expects the words
+both in History and in the focused window. Runs as root in the throwaway container of
 .github/workflows/linux-package-smoke.yml; it writes app data under $HOME.
 
-  linux-package-smoke.py assets <dir>                          download the model
-  linux-package-smoke.py run <assets> <clip.wav> <out> <cmd>…  start <cmd> and dictate
+  linux-package-smoke.py engine                               start the engine the app carries
+  linux-package-smoke.py assets <dir>                         download the model
+  linux-package-smoke.py run <assets> <clips> <out> <cmd>…    start <cmd> and dictate
 """
 import hashlib
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODEL_ID = "qwen3-asr-0.6b-q8_0"
 MODELS = ["models/Qwen3-ASR-0.6B-Q8_0.gguf", "models/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"]
-# The end of the clip: a dictation cut short or a dropped chunk fails here too.
-EXPECTED = "ask what you can do for your country"
+# The end of each clip: a dictation cut short or a dropped chunk fails here too.
+# English is typed key by key, Chinese is pasted, so both ways in are covered.
+CLIPS = {
+    "english.wav": "ask what you can do for your country",
+    "chinese.wav": "广州市房地产中介协会分析",
+}
 
 
 def pinned_models():
@@ -44,6 +52,28 @@ def pinned_models():
 def sha256(path):
     with open(path, "rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def start_engine():
+    """Run before the test tools are installed: they pull in libraries, such as
+    libgomp1, that a package forgot to ask for."""
+    source = (ROOT / "src-tauri/engine_archive.rs").read_text()
+    build = re.search(r'LLAMA_BUILD: &str = "([^"]+)"', source)[1]
+    suffix, digest = re.search(
+        r'\("linux", "%s", "([^"]+)", "([0-9a-f]{64})"\)' % platform.machine(), source).groups()
+    url = f"https://github.com/ggml-org/llama.cpp/releases/download/{build}/llama-{build}-bin-{suffix}"
+    with tempfile.TemporaryDirectory() as folder:
+        archive = pathlib.Path(folder) / "engine.tar.gz"
+        with urllib.request.urlopen(url, timeout=60) as reply, open(archive, "wb") as file:
+            shutil.copyfileobj(reply, file, 1 << 20)
+        if sha256(archive) != digest:
+            sys.exit(f"SHA-256 mismatch for {url}")
+        with tarfile.open(archive) as tar:
+            tar.extractall(folder, filter="data")
+        engine = next(pathlib.Path(folder).rglob("llama-mtmd-cli"))
+        if subprocess.run([engine, "--version"]).returncode:
+            sys.exit("the engine does not start with the libraries installed so far")
+    print("ok: the engine starts")
 
 
 def fetch_assets(folder):
@@ -96,10 +126,10 @@ def wait_for(what, check, seconds, app=None):
 
 
 def words(text):
-    return " ".join(re.findall(r"[a-z']+", text.lower()))
+    return " ".join(re.findall(r"[a-z']+|[\u4e00-\u9fff]", text.lower()))
 
 
-def run(assets, clip, out, command):
+def run(assets, clips, out, command):
     out.mkdir(parents=True, exist_ok=True)
     data = pathlib.Path.home() / ".local/share/com.tao.typealoud"
     if data.exists():
@@ -117,6 +147,11 @@ def run(assets, clip, out, command):
     window_manager = subprocess.Popen(["openbox"])
 
     typed = out / "typed.txt"
+    typed.touch()
+
+    def typed_text():
+        return typed.read_text(errors="replace")  # may be read halfway through a character
+
     app_log = open(out / "app-output.txt", "w")
     app = subprocess.Popen(command, stdout=app_log, stderr=subprocess.STDOUT)
     editor = None
@@ -128,20 +163,14 @@ def run(assets, clip, out, command):
         subprocess.run(["import", "-window", "root", str(out / "main-window.png")])
 
         # Unbuffered terminal input, so every typed character lands in the file.
+        # xterm has no Ctrl+Shift+V of its own; other terminals paste with it.
         editor = subprocess.Popen(
-            ["xterm", "-T", "smoke-editor", "-e", "sh", "-c", f"stty -icanon -echo; cat > '{typed}'"])
+            ["xterm", "-u8", "-T", "smoke-editor",
+             "-xrm", "*VT100.translations: #override Ctrl Shift <Key>V: insert-selection(CLIPBOARD)",
+             "-e", "sh", "-c", f"stty -icanon -echo; cat > '{typed}'"])
         window = wait_for("the editor window",
                           lambda: output("xdotool", "search", "--onlyvisible", "--name", "^smoke-editor$"), 20)
         subprocess.run(["xdotool", "windowactivate", "--sync", window.split()[0]], check=True)
-
-        subprocess.run(["xdotool", "keydown", "ctrl", "keydown", "shift"], check=True)
-        try:
-            time.sleep(3)
-            subprocess.run(["import", "-window", "root", str(out / "recording.png")])
-            subprocess.run(["paplay", "--device=mic", str(clip)], check=True)
-            time.sleep(1)
-        finally:
-            subprocess.run(["xdotool", "keyup", "shift", "keyup", "ctrl"], check=True)
 
         def history():
             try:
@@ -149,17 +178,31 @@ def run(assets, clip, out, command):
             except (FileNotFoundError, ValueError):
                 return []
 
-        entry = wait_for("a History entry", history, 240, app)[0]
-        print(f"History: {json.dumps(entry, ensure_ascii=False)}")
-        if not entry.get("success") or EXPECTED not in words(entry.get("text") or ""):
-            sys.exit(f"the transcript should contain: {EXPECTED}")
-        wait_for("the whole text in the focused window",
-                 lambda: typed.exists() and typed.read_text().strip() == entry["text"].strip(), 30, app)
+        for name, expected in CLIPS.items():
+            known = {entry["id"] for entry in history()}
+            before = typed_text()
+            subprocess.run(["xdotool", "keydown", "ctrl", "keydown", "shift"], check=True)
+            try:
+                time.sleep(3)
+                subprocess.run(["import", "-window", "root", str(out / f"{pathlib.Path(name).stem}.png")])
+                subprocess.run(["paplay", "--device=mic", str(clips / name)], check=True)
+                time.sleep(1)
+            finally:
+                subprocess.run(["xdotool", "keyup", "shift", "keyup", "ctrl"], check=True)
+
+            entry = wait_for(f"a History entry for {name}",
+                             lambda: [e for e in history() if e["id"] not in known], 240, app)[0]
+            print(f"History: {json.dumps(entry, ensure_ascii=False)}")
+            if not entry.get("success") or words(expected) not in words(entry.get("text") or ""):
+                sys.exit(f"the transcript of {name} should contain: {expected}")
+            wait_for("the whole text in the focused window",
+                     lambda: typed_text()[len(before):].strip() == entry["text"].strip(), 30, app)
+            time.sleep(3)  # the app gives the clipboard back after a paste
         print("PASS")
     finally:
         subprocess.run(["import", "-window", "root", str(out / "end.png")])
         if typed.exists():
-            print(f"typed: {typed.read_text()!r}")
+            print(f"typed: {typed_text()!r}")
         for name in ["logs", "transcription-history.json"]:
             source = data / name
             if source.is_dir():
@@ -172,7 +215,9 @@ def run(assets, clip, out, command):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "assets":
+    if sys.argv[1:] == ["engine"]:
+        start_engine()
+    elif len(sys.argv) == 3 and sys.argv[1] == "assets":
         fetch_assets(pathlib.Path(sys.argv[2]))
     elif len(sys.argv) > 5 and sys.argv[1] == "run":
         run(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), sys.argv[5:])

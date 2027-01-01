@@ -1,6 +1,6 @@
 # Installs the Linux packages CI just built, x86-64 and ARM64, on a clean Ubuntu
-# of the same architecture, starts the app on a virtual X11 desktop and dictates a
-# real recording with Qwen 0.6B, on the engine the app itself carries.
+# of the same architecture, starts the app on a virtual X11 desktop and dictates an
+# English and a Chinese recording with Qwen 0.6B, on the engine the app itself carries.
 #
 # The maintainer's Ubuntu VM is ARM64 and cannot run the x86-64 packages, so
 # nothing else starts those files before a release. A separate
@@ -86,12 +86,16 @@ jobs:
         if: matrix.package == 'AppImage'
         run: |
           apt-get install -y --no-install-recommends \
-            libasound2t64 libegl1 libfontconfig1 libfreetype6 libfribidi0 libgbm1 libgl1 libgles2 libharfbuzz0b
+            libasound2t64 libegl1 libfontconfig1 libfreetype6 libfribidi0 libgbm1 libgl1 libgles2 libgomp1 libharfbuzz0b
           image=$(find "$PWD/packages" -name '*.AppImage')
           chmod +x "$image"
           "$image" --appimage-extract > /dev/null
           LD_LIBRARY_PATH=$PWD/squashfs-root/usr/lib ldd squashfs-root/usr/bin/typealoud | tee /tmp/ldd.txt
           ! grep "not found" /tmp/ldd.txt
+
+      # Before the test tools too: they bring in libraries a package forgot to ask for.
+      - name: Start the engine the app carries
+        run: python3 scripts/linux-package-smoke.py engine
 
       - name: Install the virtual desktop
         run: |
@@ -106,13 +110,18 @@ jobs:
           key: linux-smoke-assets-${{ runner.arch }}-${{ hashFiles('src-tauri/src/local_asr.rs') }}
           restore-keys: linux-smoke-assets-${{ runner.arch }}-
 
-      - name: Download the model and the recording
+      - name: Download the model and the recordings
         run: |
           python3 scripts/linux-package-smoke.py assets smoke-assets
+          mkdir clips
           # Public-domain excerpt of Kennedy's 1961 inaugural address, 11 s.
-          curl -fsSL --retry 3 -o clip.wav \
+          curl -fsSL --retry 3 -o clips/english.wav \
             https://raw.githubusercontent.com/ggml-org/whisper.cpp/c331e9ca30b539cb5104150cabd654b6d6cd011c/samples/jfk.wav
-          test "$(git hash-object clip.wav)" = 3184d372cd2f8b804d3a540c70ec50d927b335d2
+          test "$(git hash-object clips/english.wav)" = 3184d372cd2f8b804d3a540c70ec50d927b335d2
+          # One sentence of AISHELL-1 (Beijing Shell Shell Technology, Apache-2.0), 4 s.
+          curl -fsSL --retry 3 -o clips/chinese.wav \
+            https://raw.githubusercontent.com/wenet-e2e/wenet/70a3c34fea4a04462842a700c841b283393a32b8/test/resources/aishell-BAC009S0724W0121.wav
+          test "$(git hash-object clips/chinese.wav)" = 0f1d46b3ed59c86f6a77dbeaecbb4c8ffa147b83
 
       - name: Dictate with the installed app
         run: |
@@ -120,7 +129,7 @@ jobs:
           mkdir -p -m 700 "$XDG_RUNTIME_DIR"
           if [ "${{ matrix.package }}" = deb ]; then app=/usr/bin/typealoud; else app=$PWD/squashfs-root/AppRun; fi
           xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
-            python3 scripts/linux-package-smoke.py run smoke-assets clip.wav smoke-output "$app"
+            python3 scripts/linux-package-smoke.py run smoke-assets clips smoke-output "$app"
 
       - name: Upload screenshots and logs
         if: always()
