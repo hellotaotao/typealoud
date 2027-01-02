@@ -34,7 +34,7 @@ try:
         k, _, v = a.partition(":")
         if k == "wait": time.sleep(float(v)); continue
         if k == "text":
-            for i in range(0, len(v), 50): vb("keyboardputstring", v[i:i + 50]); time.sleep(.25)  # longer strings overflow the keyboard queue
+            for i in range(0, len(v), 20): vb("keyboardputstring", v[i:i + 20]); time.sleep(.3)  # longer strings overflow the keyboard queue
         elif k == "key": combo(v)
         elif k == "down": vb("keyboardputscancode", *[p for x in v.split("+") for p in SC[x].split()])
         elif k == "up": vb("keyboardputscancode", *[p for x in reversed(v.split("+")) for p in rel(SC[x])])

@@ -57,6 +57,8 @@ tests the packages on X11 with a model it supplies.
    ```
 6. Dictate English in the practice field and Chinese in the text editor, holding Ctrl+Shift+Space.
    Then install the deb through App Center, which asks for the guest's password.
+   Turn the screen lock off first (`gsettings set org.gnome.desktop.session idle-delay 0`): locking
+   cancels the password dialog and App Center then shows "Installing" forever.
 
 Firefox on ARM64 Linux reports `Linux x86_64`, so the website cannot tell those computers apart.
 
