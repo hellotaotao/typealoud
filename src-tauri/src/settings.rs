@@ -471,7 +471,19 @@ impl SettingsPayload {
 }
 
 fn data_base_dir() -> Option<PathBuf> {
-  dirs::data_local_dir().or_else(dirs::data_dir)
+  let base = dirs::data_local_dir().or_else(dirs::data_dir)?;
+  Some(match crate::platform::package_family_name() {
+    Some(family) => packaged_data_base(&base, &family),
+    None => base,
+  })
+}
+
+/// Where Windows really keeps what the Store package writes to `%LOCALAPPDATA%`.
+/// Only the app sees those files under the usual path: the engines it starts
+/// run outside the package and find neither their DLLs nor the model there
+/// (RELEASING.md, "Microsoft Store").
+fn packaged_data_base(local_app_data: &Path, family: &str) -> PathBuf {
+  local_app_data.join("Packages").join(family).join("LocalCache").join("Local")
 }
 
 pub fn app_data_dir() -> Result<PathBuf> {
@@ -788,6 +800,13 @@ pub fn update_auto_launch(enabled: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn the_store_package_uses_the_real_folder_behind_local_app_data() {
+    let family = "27082helloTaoTao.TypeALOUD_sr9r8m6hpawrc";
+    let base = packaged_data_base(Path::new("Local"), family);
+    assert_eq!(base, ["Local", "Packages", family, "LocalCache", "Local"].iter().collect::<PathBuf>());
+  }
+
   #[test]
   fn only_a_saved_success_restores_the_microphone_before_startup() {
     let path = std::env::temp_dir().join(format!("typealoud-mic-ok-{}.json", std::process::id()));

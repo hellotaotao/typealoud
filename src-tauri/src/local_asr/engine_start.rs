@@ -72,7 +72,10 @@ async fn launches(cli: &Path) -> bool {
     .status();
   match tokio::time::timeout(CHECK_TIMEOUT, run).await {
     Ok(Ok(status)) => {
-      if !status.success() {
+      if status.success() {
+        // msix.yml waits for this line.
+        log::info!(target: "typealoud_lifecycle", "local-engine check event=started");
+      } else {
         log::warn!("local-asr: the engine cannot start ({status})");
       }
       status.success()

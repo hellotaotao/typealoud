@@ -290,9 +290,15 @@ Without them the package gets a placeholder identity that only works for local t
 **What differs at run time.** Nothing is compiled differently. `platform::is_store_install` asks
 Windows whether the process has package identity; when it does, `updater.rs` reports the
 `storeManaged` status, never checks `latest.json`, and the update controls disappear. The Store
-version must end in `.0`, so `1.19.3` is submitted as `1.19.3.0`. App data written under `%APPDATA%`
+version must end in `.0`, so `1.19.3` is submitted as `1.19.3.0`. App data written under `%LOCALAPPDATA%`
 is redirected into the package's private folder and removed on uninstall, so the Store install and a
 direct install on the same machine don't share settings, History or downloaded models.
+
+Only the app itself sees redirected files under the usual path. Programs it starts run outside the
+package, so in 1.31.0 the Qwen engine found none of its DLLs (`0xC0000135`) on any computer without a
+direct install's data folder. `settings::app_data_dir` therefore returns the real folder,
+`%LOCALAPPDATA%\Packages\<family name>\LocalCache\Local\com.tao.typealoud`; build every path handed to
+another program from it. `msix.yml` starts the engine from the registered package to check this.
 
 **Submission notes.** `runFullTrust` is a restricted capability and Partner Center asks why it is
 needed: the global hold-to-record hotkey and typing into the focused app. Keep it to two or three
@@ -545,8 +551,13 @@ GitHub 匿名 API 限额(每小时 60 次)按访客 IP 计算,下载按钮碰不
 
 **运行时的差别。** 编译上没有任何不同。`platform::is_store_install` 问 Windows 当前进程有没有包身份;有的话
 `updater.rs` 报 `storeManaged` 状态,不再检查 `latest.json`,更新按钮也随之隐藏。商店要求版本号以 `.0` 结尾,所以
-`1.19.3` 提交为 `1.19.3.0`。写到 `%APPDATA%` 的数据会被重定向到包的私有目录,卸载时一并删除,因此同一台机器上的
+`1.19.3` 提交为 `1.19.3.0`。写到 `%LOCALAPPDATA%` 的数据会被重定向到包的私有目录,卸载时一并删除,因此同一台机器上的
 商店版和直接下载版不共享设置、History 和已下载的模型。
+
+被重定向的文件只有应用自己能按原路径看到。它启动的程序运行在包外,所以 1.31.0 的千问引擎在没有直接下载版数据目录的
+电脑上找不到自己的 DLL(`0xC0000135`)。因此 `settings::app_data_dir` 返回真实目录
+`%LOCALAPPDATA%\Packages\<包系列名>\LocalCache\Local\com.tao.typealoud`,凡是交给其他程序的路径都从它拼出来。
+`msix.yml` 会从注册好的包里启动一次引擎来检查这一点。
 
 **提交时注意。** `runFullTrust` 是受限能力,Partner Center 会问用途:全局按住录音的热键,以及向当前应用输入文字。
 写两三句即可。商店页面需要隐私政策链接(https://typealoud.app/privacy，显示的就是本仓库的 `PRIVACY.md`，每天自动同步),并写明首次使用会下载语音模型。

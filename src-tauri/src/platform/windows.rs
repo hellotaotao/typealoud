@@ -73,6 +73,18 @@ pub fn has_package_identity() -> bool {
   package_identity_from_code(code)
 }
 
+#[cfg(windows)]
+pub fn package_family_name() -> Option<String> {
+  use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+
+  // PACKAGE_FAMILY_NAME_MAX_LENGTH is 64, plus the terminating null.
+  let mut name = [0u16; 65];
+  let mut length = name.len() as u32;
+  let code = unsafe { GetCurrentPackageFamilyName(&mut length, name.as_mut_ptr()) };
+  // The returned length counts the terminating null.
+  (code == 0 && length > 1).then(|| String::from_utf16_lossy(&name[..length as usize - 1]))
+}
+
 fn package_identity_from_code(code: u32) -> bool {
   const ERROR_SUCCESS: u32 = 0;
   const ERROR_INSUFFICIENT_BUFFER: u32 = 122;

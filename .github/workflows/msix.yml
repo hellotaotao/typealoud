@@ -101,6 +101,47 @@ jobs:
           }
           Write-Host "The packaged app detected its package identity and its startup task."
 
+      # Engines the app starts run outside the package, where files the app wrote
+      # to AppData exist only under their real path. 1.31.0 passed them the other
+      # one and no Store install could dictate locally. Empty files of the right
+      # size stand in for the model: they make the app unpack its bundled engine
+      # and start it once at launch, which needs the engine's DLLs but no model.
+      - name: Start the local engine from the package
+        shell: pwsh
+        run: |
+          [xml]$manifest = Get-Content src-tauri\target\msix\layout\AppxManifest.xml
+          $package = Get-AppxPackage -Name $manifest.Package.Identity.Name
+          $unpackaged = Join-Path $env:LOCALAPPDATA "com.tao.typealoud"
+          if (Test-Path $unpackaged) { throw "$unpackaged exists and would hide the problem this step looks for." }
+          $data = Join-Path $env:LOCALAPPDATA "Packages\$($package.PackageFamilyName)\LocalCache\Local\com.tao.typealoud"
+          $models = New-Item -ItemType Directory -Force (Join-Path $data "local-asr\models")
+          $source = Get-Content src-tauri\src\local_asr.rs -Raw
+          foreach ($name in "Qwen3-ASR-0.6B-Q8_0.gguf", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf") {
+            $asset = [regex]::Match($source, "rel_path: `"models/$([regex]::Escape($name))`"[\s\S]*?\bsize: ([\d_]+)")
+            if (-not $asset.Success) { throw "No size for $name in local_asr.rs." }
+            $path = Join-Path $models $name
+            New-Item -ItemType File -Force $path | Out-Null
+            fsutil sparse setflag $path
+            $file = [IO.File]::OpenWrite($path)
+            $file.SetLength([long]($asset.Groups[1].Value -replace "_", ""))
+            $file.Close()
+          }
+          '{"provider":"local","model":"qwen3-asr-0.6b-q8_0","usageStats":false}' | Set-Content (Join-Path $data "config.json") -Encoding utf8NoBOM
+          Start-Process "shell:AppsFolder\$($package.PackageFamilyName)!TypeAloud"
+          $log = Join-Path $data "logs\TypeAloud.log"
+          $started = $false
+          foreach ($attempt in 1..30) {
+            Start-Sleep -Seconds 2
+            $started = [bool](Select-String $log -SimpleMatch "local-engine check event=started" -Quiet)
+            if ($started -or (Select-String $log -SimpleMatch "the engine cannot start" -Quiet)) { break }
+          }
+          Get-Process TypeAloud -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $started) {
+            Get-Content $log -Tail 40
+            throw "The packaged app could not start its local engine."
+          }
+          Write-Host "The packaged app started its local engine."
+
       - name: Upload the package
         uses: actions/upload-artifact@v7
         with:

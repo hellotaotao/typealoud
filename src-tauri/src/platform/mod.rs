@@ -84,6 +84,15 @@ pub fn is_store_install() -> bool {
   false
 }
 
+/// The Store package's family name, which names its private data folder.
+/// `None` for every other install.
+pub fn package_family_name() -> Option<String> {
+  #[cfg(windows)]
+  return windows::package_family_name();
+  #[cfg(not(windows))]
+  None
+}
+
 /// Windows only: the kind of proxy downloads go through (`env`, `manual`,
 /// `auto_config`, `none`), for the anonymous download diagnostics. `None`
 /// elsewhere, where it is not recorded.
