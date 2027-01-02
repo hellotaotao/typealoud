@@ -216,8 +216,9 @@ another program had added the runtime were never affected.
   [2048, 16384]. The old fixed `-c 2048` failed past roughly 2 minutes of audio, with
   `failed to decode audio`, or `failed to decode token` when the audio fit but audio plus text did not.
 - **`-p "a"` is mandatory.** An empty prompt drops the CLI into interactive mode, where it hangs.
-  Otherwise the prompt is ignored: four very different prompts produced byte-identical output. So
-  there is no `condition_on_previous_text` equivalent and no way to carry context between chunks.
+  Otherwise this user-turn prompt is ignored: four very different prompts produced byte-identical
+  output. The system prompt (`-sys`) does change the output, but TypeAloud doesn't use it; see
+  [Dictionary words in the system prompt](#dictionary-words-in-the-system-prompt-rejected-2027-01-02).
 - `--fit off` skips repeated device fitting. `--no-warmup` skips llama.cpp's dummy warmup; on a
   Windows i5-7400 a 3.2 s clip went from 5.40 s to 4.62 s. Both flags are passed on the resident and
   the one-shot path.
@@ -452,7 +453,7 @@ type, but `--list-devices` doesn't print it.
 
 ## Limits
 
-- Qwen takes no language parameter (it auto-detects) and has no dictionary channel. Nemotron's batch
+- Qwen gets no language parameter (it auto-detects) and no dictionary words (see below). Nemotron's batch
   and live requests carry the saved `language` (empty means `auto`). Settings enables language
   selection for Nemotron and cloud engines, and disables it only for Qwen; whether Nemotron
   follows the parameter hasn't been checked.
@@ -470,6 +471,52 @@ type, but `--list-devices` doesn't print it.
   transcription does, so `file_transcription.rs` ends a segment at every pause of 1 s or more.
   The same file then took 16 segments instead of 8 and lost nothing; 6 minutes of real dictation
   took 23 s in a release build on an M4 (decode of the M4A: 72 ms).
+
+## Dictionary words in the system prompt: rejected (2027-01-02)
+
+Qwen3-ASR reads context from the system turn, and the pinned `llama-mtmd-cli` can already send it
+(`-sys "term, term"`, applied again after each `/clear`). It was measured and left out: it changes
+words that were transcribed correctly, including words unrelated to the dictionary.
+
+Setup: M4, `b12651`, resident worker with the app's arguments, 61 real dictation clips (922 s), each
+decoded without a system prompt, with a real 18-term dictionary, and with 101 unrelated terms added
+(119). Right and wrong were judged from the text, not by listening. Spacing and capitals are not counted.
+
+| Dictionary terms newly written, 18-term list | Right | Wrong |
+|---|---|---|
+| 0.6B | 3 (OpenRouter, 千问, TypeAloud) | 1 (CloudKit → Claude Kit) |
+| 1.7B | 1 (TypeAloud) | 1 (CloudKit → Claude Kit) |
+
+- **Collateral changes.** 0.6B: "AI 润色" → "AI 冲色", "什么版本号" → "什么过版本号". 1.7B: "Rush Tour
+  和 Asics" → "Rush Tool 和 Essex". With 119 terms, 0.6B turned "留给用户的" into "留给我。的" and 1.7B
+  turned "润色" into "运算".
+- **Wording doesn't fix it.** A bare list, a `Vocabulary:` prefix, a full sentence and a Chinese
+  "热词：" prefix all gave Claude Kit for the real CloudKit clip on both models. Every wording except the
+  bare list also returned nothing for a one-word utterance ("嗯", "Continue", "Stop") on at least one model.
+- **Synthesized speech looks better than real use.** Of 12 sentences with one dictionary term each, the
+  bare list raised correct ones from 7 to 9 (0.6B) and from 6 to 10 (1.7B), but 0.6B wrote one term
+  (Avanade) as another (Accenture).
+- **Side benefit.** On 30 silent or noise-only clips, made-up text fell from 16 (0.6B) and 24 (1.7B) to
+  0 with either list. The VAD gate already stops most such clips before they reach the engine.
+
+What others report agrees:
+
+- The [technical report](https://arxiv.org/html/2601.21337v2) says the model uses system-prompt context as
+  background knowledge. A project contributor calls the feature experimental, with no guarantee of a stable
+  effect ([Qwen3-ASR #13](https://github.com/QwenLM/Qwen3-ASR/issues/13)).
+- Users report similar-sounding speech turning into listed words, and the list itself appearing in the output
+  ([#186](https://github.com/QwenLM/Qwen3-ASR/issues/186),
+  [#106](https://github.com/QwenLM/Qwen3-ASR/issues/106),
+  [#140](https://github.com/QwenLM/Qwen3-ASR/issues/140)). The list never leaked in our runs.
+- [A comparison](https://arxiv.org/html/2608.05759) of three speech LLMs, Qwen3-ASR 1.7B among them, found
+  that context helps with rare words, but 250 irrelevant terms raise the error rate on those words by
+  39–570% over a list without them. Qwen held up with 10. Most of a personal dictionary is irrelevant to
+  any one dictation.
+
+So dictionary words keep being applied after transcription: `terms.rs`, the automatic replacements, and AI
+polish for sound-alikes. Measure again if Qwen releases open weights with better context biasing, or if
+something can first pick the few terms likely to be in a clip. That filter would still have to keep
+CloudKit and Claude apart.
 
 ## Open measurements
 
