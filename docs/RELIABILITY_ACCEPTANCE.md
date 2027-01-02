@@ -33,6 +33,33 @@ Current priority and scope: [Product pathway](PRODUCT_PATHWAY.md).
 
 Run relevant cases on both engines and supported target hardware; Qwen chunk accounting is not a Nemotron requirement. Do not disrupt the maintainer's active recording or permissions to automate these cases. Fault injection belongs in tests or a separate test instance.
 
+## Website install check on the Ubuntu VM
+
+Walks a new Linux user's path from typealoud.app to a first dictation. Run it after a release. Nothing
+else covers the website, the in-app model download and Wayland together: `linux-package-smoke.yml`
+tests the packages on X11 with a model it supplies.
+
+1. Shut `TypeAloud-Ubuntu` down, keep its current disk with `VBoxManage snapshot ... take`, then
+   restore `clean-ubuntu`. Snapshot only while it is off: on 2027-01-03 VirtualBox crashed during a live one.
+2. Turn the real microphone off (`VBoxManage controlvm TypeAloud-Ubuntu audioin off`). Recording from
+   VirtualBox's emulated sound card locks up the guest's kernel, even with plain `arecord`.
+3. Drive the guest with `scripts/vm-input.py`. In Firefox, open typealoud.app and check that the main
+   button opens `/download#linux`, then download every Linux package there and compare SHA-256 with the
+   release's asset digests.
+4. Run the AppImage with the page's own commands. In setup, untick usage statistics, pick Qwen, allow
+   the shortcut and typing.
+5. Create a virtual microphone, and check that a recording of it is not silent before blaming the app:
+   ```bash
+   pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=vmic media.class=Audio/Source/Virtual object.linger=true audio.position=[MONO] }'
+   pw-metadata 0 default.configured.audio.source '{ "name": "vmic" }'   # wpctl set-default refuses it
+   pw-play -P '{ node.autoconnect=false node.name=spk }' speech.wav &
+   sleep 0.3; for p in $(pw-link -o | grep ^spk:); do pw-link $p vmic:input_MONO; done
+   ```
+6. Dictate English in the practice field and Chinese in the text editor, holding Ctrl+Shift+Space.
+   Then install the deb through App Center, which asks for the guest's password.
+
+Firefox on ARM64 Linux reports `Linux x86_64`, so the website cannot tell those computers apart.
+
 ## Report template
 
 ```text
