@@ -132,8 +132,8 @@ jobs:
           $started = $false
           foreach ($attempt in 1..30) {
             Start-Sleep -Seconds 2
-            $started = [bool](Select-String $log -SimpleMatch "local-engine check event=started" -Quiet)
-            if ($started -or (Select-String $log -SimpleMatch "the engine cannot start" -Quiet)) { break }
+            $started = [bool](Select-String -Path $log -SimpleMatch -Pattern "local-engine check event=started" -Quiet -ErrorAction SilentlyContinue)
+            if ($started -or (Select-String -Path $log -SimpleMatch -Pattern "the engine cannot start" -Quiet -ErrorAction SilentlyContinue)) { break }
           }
           Get-Process TypeAloud -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $started) {
