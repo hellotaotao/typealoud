@@ -234,7 +234,8 @@ The job needs three secrets: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_
 two come from an R2 API token (Cloudflare dashboard: R2 → Manage API tokens) with Object Read & Write
 on `typealoud-models` only; without them the job warns and skips. `updater.rs` reads one manifest at a time and stops when it says "no update", unless another
 manifest already announced an update. If the `mirror` job fails, mainland clients keep seeing the
-previous version until it is re-run: `gh run rerun <run-id> --failed`, or locally
+previous version until it is re-run: `gh run rerun <run-id> --failed`,
+`gh workflow run mirror-release.yml` (mirrors the latest release with the scripts on main), or locally
 `node scripts/mirror-release.mjs vX.Y.Z` with the same three variables set. A failed manifest request or a
 package that fails to download or verify moves the check to the other manifest. The updater skips a
 package URL that has already failed in that check. Both requests use a 15 s connect timeout and a
@@ -514,7 +515,7 @@ GitHub Releases 托管安装包,也是自动更新的主要来源,在中国大�
 排第一;模型下载器用的是同一套排序。无论从哪边下载,更新包都要过 minisign 校验。
 
 这个任务需要三个 secret:`R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。后两个来自 R2 API
-令牌(Cloudflare 后台:R2 → Manage API tokens),权限选 Object Read & Write,只限 `typealoud-models`;没配的话任务只给警告并跳过。`updater.rs` 一次只读一份清单，读到「没有更新」就停，除非前一份清单已报告有更新。`mirror` 任务失败时，大陆用户会一直看到上一个版本，直到重跑：`gh run rerun <run-id> --failed`，或者本地执行
+令牌(Cloudflare 后台:R2 → Manage API tokens),权限选 Object Read & Write,只限 `typealoud-models`;没配的话任务只给警告并跳过。`updater.rs` 一次只读一份清单，读到「没有更新」就停，除非前一份清单已报告有更新。`mirror` 任务失败时，大陆用户会一直看到上一个版本，直到重跑：`gh run rerun <run-id> --failed`，或 `gh workflow run mirror-release.yml`（用 main 上的脚本重传最新正式版），或者本地执行
 带上这三个变量运行 `node scripts/mirror-release.mjs vX.Y.Z`。清单请求失败，或更新包下载失败、校验不过，就换另一份清单；同一轮已经失败过的包链接不再重试。两类请求都在连接超过 15 秒或连续 30 秒没有数据时超时。开启使用统计时，检查后下载了更新、检查或下载失败、试了备用源，或安装失败，都会发 `app_update` 事件。大陆境内的实际连通性和速度还没有实测过。
 
 **计划中的官网下载按钮(还没做)。** 官网保持纯静态前端、不要后端,这样也不需要 ICP 备案:只有托管在大陆的站点

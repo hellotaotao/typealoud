@@ -1,0 +1,32 @@
+name: Mirror release
+
+# Copies the latest published release to TypeAloud's R2 bucket again, with the scripts on main.
+# release.yml does this itself after every release; run this by hand to repair the mirror or to
+# check the R2_* secrets (RELEASING.md, "Distribution"). It takes no version on purpose: mirroring
+# an older one would move mainland clients back.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Mirror the latest release
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/mirror-release.mjs "$(gh release view --json tagName --jq .tagName)"
