@@ -26,7 +26,6 @@ jobs:
           - os: windows-latest
             label: Windows
             target: x86_64-pc-windows-msvc
-          # Not in release.yml: the ARM64 app reaches users through the Store only.
           - os: windows-11-arm
             label: Windows-ARM64
             target: aarch64-pc-windows-msvc

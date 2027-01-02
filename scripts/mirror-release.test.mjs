@@ -12,6 +12,7 @@ const manifest = {
     "darwin-x86_64": { signature: "sig-mac", url: `${gh}/TypeAloud_universal.app.tar.gz` },
     "windows-x86_64": { signature: "sig-exe", url: `${gh}/TypeAloud_1.19.0_x64-setup.exe` },
     "windows-x86_64-msi": { signature: "sig-msi", url: `${gh}/TypeAloud_1.19.0_x64_en-US.msi` },
+    "windows-aarch64": { signature: "sig-arm", url: `${gh}/TypeAloud_1.19.0_arm64-setup.exe` },
     "linux-x86_64": { signature: "sig-linux", url: `${gh}/TypeAloud_1.19.0_amd64.AppImage` },
   },
 };
@@ -39,6 +40,7 @@ test("the mirrored manifest moves macOS and Windows packages and nothing else", 
 test("every mirrored package is copied once, along with the dmg", () => {
   const assets = ["latest.json", "TypeAloud_1.19.0_universal.dmg", "TypeAloud_1.19.0_amd64.deb", "TypeAloud_universal.app.tar.gz.sig"];
   assert.deepEqual(mirroredAssetNames(manifest, assets), [
+    "TypeAloud_1.19.0_arm64-setup.exe",
     "TypeAloud_1.19.0_universal.dmg",
     "TypeAloud_1.19.0_x64-setup.exe",
     "TypeAloud_1.19.0_x64_en-US.msi",

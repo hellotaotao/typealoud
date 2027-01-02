@@ -9,12 +9,12 @@ hand.
 
 ## What the workflow does
 
-Pushing a tag shaped like `vX.Y.Z` runs a **matrix of four builds**:
+Pushing a tag shaped like `vX.Y.Z` runs a **matrix of five builds**:
 
 1. **macOS**: a **universal** binary (Intel + Apple Silicon) via
    `tauri build --target universal-apple-darwin`, signed with Developer ID, notarized and stapled,
    **if** the signing secrets are configured (see [One-time setup](#one-time-setup)).
-2. **Windows**: NSIS `.exe` + `.msi`. **Linux**: AppImage, deb, rpm, once for x86-64 and
+2. **Windows**: NSIS `.exe` + `.msi`. **Linux**: AppImage, deb, rpm. Each once for x86-64 and
    once for ARM64 (built on an ARM64 runner). Both are unsigned, and neither is
    verified on real machines.
 3. Every leg emits minisign-signed **auto-update artifacts** and merges them into one `latest.json`.
@@ -337,11 +337,11 @@ TypeAloud 面向 **macOS、Windows、Linux** 三平台发布安装包到项目�
 
 ## workflow 做了什么
 
-推送形如 `vX.Y.Z` 的 tag 会触发**四个并行的构建**:
+推送形如 `vX.Y.Z` 的 tag 会触发**五个并行的构建**:
 
 1. **macOS**:通过 `tauri build --target universal-apple-darwin` 构建**通用**二进制(Intel + Apple
    Silicon),用 Developer ID 签名、公证并 staple,**前提是**配置了签名 secrets(见[一次性配置](#一次性配置))。
-2. **Windows**:NSIS `.exe` + `.msi`;**Linux**:AppImage、deb、rpm,x86-64 和 ARM64 各一套(ARM64 在
+2. **Windows**:NSIS `.exe` + `.msi`;**Linux**:AppImage、deb、rpm。两个系统都是 x86-64 和 ARM64 各一套(ARM64 在
    ARM64 机器上构建)。两者都没签名,也都没在真机上验证过。
 3. 每条腿都产出 minisign 签名的**自动更新产物**,并合并成一个 `latest.json`。`createUpdaterArtifacts`
    只写在 `tauri.release.conf.json` 里,所以本地构建永远不需要更新密钥。

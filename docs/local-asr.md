@@ -386,8 +386,9 @@ repetition loop, which chunking confines to a single chunk.
 
 ## Windows on ARM
 
-The Store carries an x64 and an ARM64 package and gives each computer its own. The direct installers
-stay x64, which Windows 11 on ARM runs through emulation.
+The Store carries an x64 and an ARM64 package and gives each computer its own. The direct
+installers come in both from the version after 1.31.0. An x64 app installed earlier on an ARM computer
+keeps updating to x64, which Windows runs through emulation, until the ARM64 installer replaces it.
 
 - **Why a native build.** Measured 2026-12-31 in a 4-core Windows 11 ARM VM on an M4, 0.6B, one process
   per clip, 4 alternating runs, median time after the model loaded: a 38 s clip took 18.6 s with

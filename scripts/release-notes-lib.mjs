@@ -69,12 +69,12 @@ Write the release notes as an honest, user-facing record of what changed:
 
 Pick the one installer for your platform:
 - **macOS** — the \`.dmg\`
-- **Windows** — the \`_x64-setup.exe\` (or \`.msi\`)
+- **Windows** — the \`_x64-setup.exe\` (or \`.msi\`) for Intel/AMD computers, \`_arm64-setup.exe\` for ARM
 - **Linux** — the \`.AppImage\` (portable), \`.deb\` (Debian/Ubuntu), or \`.rpm\` (Fedora/RHEL). \`amd64\`/\`x86_64\` files are for Intel/AMD computers, \`arm64\`/\`aarch64\` for ARM
 
 The remaining files (\`*.sig\`, \`latest.json\`, \`*.app.tar.gz\`) are used by the built-in auto-updater — you don't need to download them.
 
-（各平台任选一个安装：macOS 下 \`.dmg\`，Windows 下 \`_x64-setup.exe\` 或 \`.msi\`，Linux 下 \`.AppImage\`/\`.deb\`/\`.rpm\`（\`amd64\`/\`x86_64\` 用于 Intel/AMD 电脑，\`arm64\`/\`aarch64\` 用于 ARM 电脑）。带 \`.sig\`、\`latest.json\`、\`*.app.tar.gz\` 的是自动更新用的，无需下载。）
+（各平台任选一个安装：macOS 下 \`.dmg\`，Windows 下 \`_x64-setup.exe\` 或 \`.msi\`（ARM 电脑用 \`_arm64-setup.exe\`），Linux 下 \`.AppImage\`/\`.deb\`/\`.rpm\`（\`amd64\`/\`x86_64\` 用于 Intel/AMD 电脑，\`arm64\`/\`aarch64\` 用于 ARM 电脑）。带 \`.sig\`、\`latest.json\`、\`*.app.tar.gz\` 的是自动更新用的，无需下载。）
 
 Output the raw Markdown only — no code fences around the whole document, no preamble, no commentary.`;
 

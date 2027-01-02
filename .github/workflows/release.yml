@@ -2,7 +2,7 @@ name: Release
 
 # Runs on a tag like v1.0.90, or by hand from the Actions tab ("Run workflow" on main), which
 # tags the version already committed on main and releases it. Then: a matrix (macOS universal DMG, signed and
-# notarized; Windows NSIS/MSI; Linux AppImage/deb/rpm for x86-64 and for ARM64) that uploads minisign-signed updater
+# notarized; Windows NSIS/MSI and Linux AppImage/deb/rpm, each for x86-64 and for ARM64) that uploads minisign-signed updater
 # artifacts and a merged latest.json into a draft Release. Once every leg has uploaded and the
 # notes are written, the publish job turns the draft into the latest Release, which is what makes
 # the new version visible to the auto-update endpoint. Publishing only after all legs finish means
@@ -86,6 +86,10 @@ jobs:
             label: Windows
             rust-targets: x86_64-pc-windows-msvc
             build-args: --target x86_64-pc-windows-msvc --config src-tauri/tauri.release.conf.json
+          - os: windows-11-arm
+            label: Windows-ARM64
+            rust-targets: aarch64-pc-windows-msvc
+            build-args: --target aarch64-pc-windows-msvc --config src-tauri/tauri.release.conf.json
           - os: ubuntu-22.04
             label: Linux
             rust-targets: x86_64-unknown-linux-gnu
@@ -208,8 +212,8 @@ jobs:
       # The installers are already in the draft here, but a failed leg keeps the
       # draft unpublished.
       - name: Check that the Windows installers carry the C++ runtime
-        if: matrix.label == 'Windows'
-        run: node scripts/check-windows-bundle.mjs
+        if: startsWith(matrix.label, 'Windows')
+        run: node scripts/check-windows-bundle.mjs ${{ matrix.label == 'Windows' && 'x64' || 'arm64' }}
 
   release-notes:
     # Fills the release body with AI-generated bilingual notes covering
@@ -271,7 +275,7 @@ jobs:
           RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
         run: |
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
-          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64 linux-aarch64; do
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64; do
             if ! jq -e --arg p "$platform" '.platforms[$p] | .url and .signature' latest.json >/dev/null; then
               echo "::error::latest.json has no ${platform} entry. Re-run that platform's release job; it adds the entry and this job runs again."
               missing=1

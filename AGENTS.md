@@ -475,7 +475,7 @@ still the natural default for events more than one window may want.
   the most real-machine testing.
 - **Windows**: global hotkey, capture and insertion (`enigo`) work end to end, checked by hand on one
   old, slow Windows machine (reported 2026-11-02); expect slow local transcription on weak CPUs.
-  The Store gets an x64 and an ARM64 package (`msix.yml`); the direct installers are x64 only.
+  The Store gets an x64 and an ARM64 package (`msix.yml`); the direct installers cover both from the version after 1.31.0.
 - **Linux**: recording uses native capture (ALSA through cpal), because WebKitGTK's
   `MediaRecorder` supports no format. GNOME 48+ Wayland (GlobalShortcuts + RemoteDesktop portals)
   and X11 input, capture and insertion have been verified only on virtual desktops, not on a real
