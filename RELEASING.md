@@ -221,9 +221,9 @@ JSON files through Vercel. (Vercel Blob held these files until December 2026.) T
   Face, checks size and sha256, uploads them and reads them back. Run it again only when the pinned
   revision changes.
 - `latest.json` and `releases/<tag>/…`: written by the `mirror` job of `release.yml`
-  (`scripts/mirror-release.mjs`) after the GitHub release is published. It copies the macOS and Windows
+  (`scripts/mirror-release.mjs`) after the GitHub release is published. It copies every platform's
   updater packages and the DMG, checks each one reads back with the same sha256, writes a `latest.json`
-  whose macOS and Windows URLs point at the mirror (Linux entries keep their GitHub URLs), and deletes
+  whose URLs all point at the mirror, and deletes
   the previous release's files, so the bucket holds one release.
 
 The app lists both manifests in `tauri.conf.json`. `updater.rs` puts the mirror first on machines set
@@ -507,8 +507,8 @@ GitHub Releases 托管安装包,也是自动更新的主要来源,在中国大�
   `nemotron_asr.rs` 里把新地址加在 GitHub 地址旁边)。其中 llama.cpp 的 CPU 包只供 1.30.1 及以前的版本下载,
   以及构建时 GitHub 连不上时备用(`src-tauri/engine_archive.rs`);之后的版本自带引擎。
 - `latest.json` 和 `releases/<tag>/…`:由 `release.yml` 的 `mirror` 任务(`scripts/mirror-release.mjs`)在 GitHub
-  release 发布之后写入。它复制 macOS 和 Windows 的更新包以及 DMG,逐个下载回来核对 sha256,写一份 macOS 和
-  Windows 地址指向镜像的 `latest.json`(Linux 条目保留 GitHub 地址),再删掉上一个版本的文件,所以存储里始终只有
+  release 发布之后写入。它复制所有平台的更新包以及 DMG,逐个下载回来核对 sha256,写一份地址全部
+  指向镜像的 `latest.json`,再删掉上一个版本的文件,所以存储里始终只有
   一个版本。
 
 `tauri.conf.json` 里两份清单都列着。`updater.rs` 在系统时区是大陆时区的机器上把镜像排第一,其他地方 GitHub

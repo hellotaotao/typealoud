@@ -420,8 +420,8 @@ pub async fn check_and_download(app: &AppHandle) -> UpdateStatus {
   // A source announced an update. A later manifest that knows no update (a
   // mirror still on the previous version) must not turn this into "up to date".
   let mut update_announced = false;
-  // Package URLs that already failed. The mirror's manifest keeps GitHub's
-  // Linux URLs, so it can name the very package that just failed.
+  // Package URLs that already failed. Two manifests can name the same package
+  // (the mirror's Linux entries did up to 1.31.0), and trying it twice is no use.
   let mut failed_packages: Vec<tauri::Url> = Vec::new();
 
   for endpoint in manifest_endpoints(app, prefer_cn) {

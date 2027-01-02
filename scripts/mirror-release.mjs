@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copies a published release's macOS and Windows packages to the
+// Copies a published release's packages, for every platform, to the
 // mainland-China mirror (the R2 bucket behind models.typealoud.app and
 // typealoud.app/download) and writes the mirror's own latest.json there.
 // Run by release.yml after the GitHub release is published; safe to re-run.

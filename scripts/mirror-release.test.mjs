@@ -14,10 +14,11 @@ const manifest = {
     "windows-x86_64-msi": { signature: "sig-msi", url: `${gh}/TypeAloud_1.19.0_x64_en-US.msi` },
     "windows-aarch64": { signature: "sig-arm", url: `${gh}/TypeAloud_1.19.0_arm64-setup.exe` },
     "linux-x86_64": { signature: "sig-linux", url: `${gh}/TypeAloud_1.19.0_amd64.AppImage` },
+    "linux-x86_64-deb": { signature: "sig-deb", url: `${gh}/TypeAloud_1.19.0_amd64.deb` },
   },
 };
 
-test("the mirrored manifest moves macOS and Windows packages and nothing else", () => {
+test("the mirrored manifest moves every package and nothing else", () => {
   const mirrored = mirrorManifest(manifest, "v1.19.0");
   assert.equal(
     mirrored.platforms["darwin-aarch64"].url,
@@ -27,7 +28,10 @@ test("the mirrored manifest moves macOS and Windows packages and nothing else", 
     mirrored.platforms["windows-x86_64"].url,
     "https://typealoud.app/download/releases/v1.19.0/TypeAloud_1.19.0_x64-setup.exe",
   );
-  assert.deepEqual(mirrored.platforms["linux-x86_64"], manifest.platforms["linux-x86_64"]);
+  assert.equal(
+    mirrored.platforms["linux-x86_64"].url,
+    "https://typealoud.app/download/releases/v1.19.0/TypeAloud_1.19.0_amd64.AppImage",
+  );
   for (const [platform, entry] of Object.entries(mirrored.platforms)) {
     assert.equal(entry.signature, manifest.platforms[platform].signature, platform);
   }
@@ -40,6 +44,8 @@ test("the mirrored manifest moves macOS and Windows packages and nothing else", 
 test("every mirrored package is copied once, along with the dmg", () => {
   const assets = ["latest.json", "TypeAloud_1.19.0_universal.dmg", "TypeAloud_1.19.0_amd64.deb", "TypeAloud_universal.app.tar.gz.sig"];
   assert.deepEqual(mirroredAssetNames(manifest, assets), [
+    "TypeAloud_1.19.0_amd64.AppImage",
+    "TypeAloud_1.19.0_amd64.deb",
     "TypeAloud_1.19.0_arm64-setup.exe",
     "TypeAloud_1.19.0_universal.dmg",
     "TypeAloud_1.19.0_x64-setup.exe",
