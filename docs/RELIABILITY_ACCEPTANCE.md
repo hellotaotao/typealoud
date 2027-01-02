@@ -44,8 +44,9 @@ tests the packages on X11 with a model it supplies.
 2. Turn the real microphone off (`VBoxManage controlvm TypeAloud-Ubuntu audioin off`). Recording from
    VirtualBox's emulated sound card locks up the guest's kernel, even with plain `arecord`.
 3. Drive the guest with `scripts/vm-input.py`. In Firefox, open typealoud.app and check that the main
-   button opens `/download#linux`, then download every Linux package there and compare SHA-256 with the
-   release's asset digests.
+   button downloads the x64 deb (Firefox reports x64 even on this ARM64 guest) and that its menu offers
+   the other deb and rpm packages. Then follow the menu's last link to `/download#linux`, download every
+   Linux package there and compare SHA-256 with the release's asset digests.
 4. Run the AppImage with the page's own commands. In setup, untick usage statistics, pick Qwen, allow
    the shortcut and typing.
 5. Create a virtual microphone, and check that a recording of it is not silent before blaming the app:
